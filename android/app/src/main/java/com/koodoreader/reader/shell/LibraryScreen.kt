@@ -140,6 +140,13 @@ fun LibraryScreen(
             }.first { it.isNotEmpty() }
         }
     }
+    // The reading progress is written by the reader screens, so the shelf has
+    // to pull it again whenever it comes back to the foreground — otherwise a
+    // "reading progress" sort would still show the values from the last
+    // visit to the library.
+    LaunchedEffect(Unit) {
+        viewModel.refreshProgress()
+    }
     var draggingKey by remember { mutableStateOf<String?>(null) }
 
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
@@ -482,7 +489,13 @@ fun LibraryScreen(
             } else if (shelf.viewGrid) {
                 LazyVerticalGrid(
                     state = gridState,
-                    columns = GridCells.Adaptive(minSize = 80.dp),
+                    // 104dp minimum, not 80dp: with an 80dp floor a 360dp
+                    // phone fits FOUR columns (~74dp each), which is too
+                    // narrow for a title line plus the author — the tile
+                    // dropped to the compact tier, lost the progress badge
+                    // and showed the title in a smaller style. Three columns
+                    // of ~104dp is the readable minimum.
+                    columns = GridCells.Adaptive(minSize = 104.dp),
                     modifier = Modifier.fillMaxSize(),
                     // Grid metrics: 16dp screen margin, 12dp between
                     // columns, 16dp between rows (a cover is a tall block, so
@@ -746,38 +759,70 @@ private fun SortSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        SortField.entries.forEach { field ->
-            val selected = current.field == field
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .selectable(
-                        selected = selected,
-                        role = Role.RadioButton,
-                        onClick = {
-                            if (selected) onToggleDirection() else onSelectField(field)
-                        },
-                    )
-                    .padding(horizontal = SpaceTokens.lg.dp, vertical = SpaceTokens.md.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = selected, onClick = null)
-                Text(
-                    text = t(field.labelKey),
-                    style = MaterialTheme.typography.bodyMedium,
+        Column(modifier = Modifier.padding(bottom = SpaceTokens.lg.dp)) {
+            Text(
+                text = t("Sort by"),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(
+                    horizontal = SpaceTokens.lg.dp,
+                    vertical = SpaceTokens.sm.dp,
+                ),
+            )
+            SortField.entries.forEach { field ->
+                val selected = current.field == field
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .padding(start = SpaceTokens.md.dp),
-                )
-                if (selected) {
-                    Icon(
-                        imageVector = if (current.ascending) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                        contentDescription = if (current.ascending) t("Ascending") else t("Descending"),
-                        tint = MaterialTheme.colorScheme.primary,
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (selected) onToggleDirection() else onSelectField(field)
+                            },
+                        )
+                        .padding(horizontal = SpaceTokens.lg.dp, vertical = SpaceTokens.sm.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = selected, onClick = null)
+                    Text(
+                        text = t(field.labelKey),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = SpaceTokens.md.dp),
                     )
+                    if (selected) {
+                        // The arrow shows WHICH order is active, so the row
+                        // itself states the direction instead of leaving the
+                        // user to infer it from the list.
+                        Icon(
+                            imageVector = if (current.ascending) {
+                                Icons.Default.KeyboardArrowUp
+                            } else {
+                                Icons.Default.KeyboardArrowDown
+                            },
+                            contentDescription = if (current.ascending) {
+                                t("Ascending")
+                            } else {
+                                t("Descending")
+                            },
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
+            // Tapping the active row flips the direction — say so, otherwise
+            // the arrow looks like a static decoration.
+            Text(
+                text = t("Tap the selected item to reverse the order"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    horizontal = SpaceTokens.lg.dp,
+                    vertical = SpaceTokens.sm.dp,
+                ),
+            )
         }
     }
 }

@@ -79,6 +79,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = LibraryPrefs(app)
     private val recentBooks = RecentBooks(SharedRecentPrefs(app))
     private val progressPrefs = ReaderProgressPrefs(app)
+
+    /**
+     * The recent-reading index as a flow.
+     *
+     * It has to be a flow, not a plain read: [libraryBooks] sorts by
+     * "recently read", and opening a book changes that index. With a plain
+     * read the list was never re-sorted — the shelf kept the order it had
+     * before the book was opened, which read as "sorting does not work".
+     */
+    private val _recentMillis = MutableStateFlow(recentBooks.recentMillis())
+    private val recentMillis: StateFlow<Map<String, Long>> = _recentMillis
     private val importReconciliation = viewModelScope.async(Dispatchers.IO) {
         val booksDir = File(app.filesDir, "books")
         val rows = db.bookDao().observeAll().first()
@@ -133,24 +144,43 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     )
     val shelf: StateFlow<ShelfUiState> = _shelf
 
+    /**
+     * Reading progress per book, as a flow.
+     *
+     * The progress is written when the reader saves a position, so it has to
+     * be a flow for the "reading progress" sort to see it change.
+     */
+    private val _progressFractions = MutableStateFlow(progressPrefs.allFractions())
+    private val progressFractions: StateFlow<Map<String, Double>> = _progressFractions
+
     /** Books the shelf shows (trashed excluded, sorted, optional favorites filter). */
     val libraryBooks: StateFlow<List<BookEntity>> =
-        combine(books, _shelf) { list, s ->
+        combine(books, _shelf, recentMillis, progressFractions) { list, s, recent, progress ->
             val byKey = list.associateBy { it.key }
-            val sortable = list.map { SortableBook(it.key, it.name, it.author, it.format, it.size) }
+            val sortable = list.map {
+                SortableBook(
+                    it.key, it.name, it.author, it.format, it.size,
+                    progressFraction = progress[it.key]?.toFloat(),
+                )
+            }
             val visible = LibraryLogic.visibleKeys(sortable, s.trashed)
             var keys = LibraryLogic.sortedKeys(
                 visible,
                 s.sort,
                 s.manualOrder,
-                recentBooks.recentMillis(),
+                recent,
             )
             if (s.favoritesOnly) keys = keys.filter { it in s.favorites }
             val shelfKeys = s.activeShelf?.let { s.shelves[it]?.toSet() }
             if (shelfKeys != null) keys = keys.filter { it in shelfKeys }
             val entities = keys.mapNotNull { byKey[it] }
             val matched = LibraryLogic.filterByQuery(
-                entities.map { SortableBook(it.key, it.name, it.author, it.format, it.size) },
+                entities.map {
+                    SortableBook(
+                        it.key, it.name, it.author, it.format, it.size,
+                        progressFraction = progress[it.key]?.toFloat(),
+                    )
+                },
                 s.searchQuery,
             ).map { it.key }.toSet()
             entities.filter { it.key in matched }
@@ -164,6 +194,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun markRecentOpened(bookKey: String) {
         recentBooks.markOpened(bookKey, System.currentTimeMillis())
+        // Re-publish the index so a "recently read" shelf re-sorts right away.
+        _recentMillis.value = recentBooks.recentMillis()
+    }
+
+    /**
+     * Re-read the reading progress from the store.
+     *
+     * The reader writes the progress when it saves a position, which happens
+     * in the reader screens — not here. So the shelf has to pull the values
+     * again when it comes back to the foreground, otherwise a "reading
+     * progress" sort would still show the values from the last visit.
+     */
+    fun refreshProgress() {
+        _progressFractions.value = progressPrefs.allFractions()
     }
 
     // ------------------------------------------------------------------
@@ -233,8 +277,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             toggleSortDirection()
             return
         }
-        val largestFirst = field == SortField.ADDED || field == SortField.SIZE
-        updateShelf { it.copy(sort = SortSpec(field, ascending = !largestFirst)) }
+        // Each field starts in the order a reader expects:
+        //  - ADDED / SIZE / LAST_READ: newest / largest / most recently read
+        //    first (the desktop's default order);
+        //  - NAME / AUTHOR / FORMAT: A→Z.
+        // "ascending" means the ascending order of the FIELD's natural key,
+        // so "recently read" ascending is oldest-read-first, which is the
+        // reverse of the default.
+        val descendingFirst = field == SortField.ADDED ||
+            field == SortField.SIZE ||
+            field == SortField.LAST_READ
+        updateShelf { it.copy(sort = SortSpec(field, ascending = !descendingFirst)) }
     }
 
     fun toggleSortDirection() = updateShelf {
@@ -313,6 +366,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     recentBooks.remove(k)
                 }
             }
+            _recentMillis.value = recentBooks.recentMillis()
             updateShelf {
                 val t = LibraryLogic.restore(targets, it.trashed)
                 prefs.setTrashed(t.trashed)

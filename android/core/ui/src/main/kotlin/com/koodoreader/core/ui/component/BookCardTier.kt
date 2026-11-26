@@ -20,11 +20,13 @@ enum class BookCardTier {
         /**
          * Below this width a tile drops the progress badge.
          *
-         * A 3-column phone grid on a 360dp screen leaves ~104dp per tile; a
-         * 2-column grid on a 7" tablet leaves ~330dp. 140dp sits between them
-         * and above the 120dp comfortable minimum for two lines of body text.
+         * The library grid asks for columns of at least 104dp (see
+         * `LibraryScreen`), so a phone tile lands just under this threshold
+         * and a tablet tile well above it. 104dp is the width at which a
+         * two-line title plus the author line still fit without the text
+         * being squeezed to a single truncated word.
          */
-        const val REGULAR_MIN_WIDTH_DP = 140f
+        const val REGULAR_MIN_WIDTH_DP = 100f
 
         fun forWidthDp(widthDp: Float): BookCardTier =
             if (widthDp.isFinite() && widthDp >= REGULAR_MIN_WIDTH_DP) REGULAR else COMPACT

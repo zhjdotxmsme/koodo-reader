@@ -433,6 +433,7 @@
   "No book data to share": "No book data to share",
   "Share failed": "Share failed",
   "Invalid input": "Invalid input",
+  "Tap the selected item to reverse the order": "Tap the selected item to reverse the order",
   "Date must be YYYY-MM-DD": "Date must be YYYY-MM-DD",
   "Reading time must be greater than 0 seconds": "Reading time must be greater than 0 seconds",
   "A single entry cannot exceed 24 hours": "A single entry cannot exceed 24 hours",

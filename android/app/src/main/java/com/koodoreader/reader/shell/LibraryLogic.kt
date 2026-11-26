@@ -16,6 +16,8 @@ data class SortableBook(
     val author: String?,
     val format: String?,
     val size: Long? = null,
+    /** Reading progress 0..1, or null when the book was never opened. */
+    val progressFraction: Float? = null,
 )
 
 /** [labelKey] is the desktop i18n key (react-i18next parity, see en.json). */
@@ -27,6 +29,7 @@ enum class SortField(val labelKey: String) {
     ADDED("Sort by Date"),
     LAST_READ("Recently read"),
     SIZE("File size"),
+    PROGRESS("Reading progress"),
 }
 
 data class SortSpec(val field: SortField, val ascending: Boolean) {
@@ -77,12 +80,30 @@ object LibraryLogic {
                 sorted.map { b -> b.key }
             }
             SortField.LAST_READ -> {
+                // Desktop parity (`handleFetchBooks`, sortField "recentRead"):
+                // the most recently read book comes FIRST, and a book that was
+                // never opened goes LAST. `ascending` reverses that whole
+                // list, which is what the desktop's "Ascend" toggle does.
+                //
+                // Never-read books get Long.MIN_VALUE so they share a bucket
+                // and land at the end; they must not be mixed in with the
+                // books that were read long ago, or the order reads as random.
                 val c = compareByDescending<SortableBook> { recentMillis[it.key] ?: Long.MIN_VALUE }
                     .thenBy { it.key }
                 val sorted = if (spec.ascending) base.sortedWith(c.reversed()) else base.sortedWith(c)
                 sorted.map { it.key }
             }
             SortField.SIZE -> base.sortedWith(longComparator(spec.ascending) { it.size }).map { it.key }
+            SortField.PROGRESS -> base.sortedWith(
+                // Progress is a fraction; a book never opened counts as 0, the
+                // same as the desktop (`locationObj[obj].percentage || 0`).
+                Comparator<SortableBook> { a, b ->
+                    val pa = a.progressFraction ?: 0f
+                    val pb = b.progressFraction ?: 0f
+                    val c = pa.compareTo(pb)
+                    if (spec.ascending) c else -c
+                },
+            ).map { it.key }
         }
     }
 
@@ -187,7 +208,17 @@ object LibraryLogic {
         }
     }
 
-    /** Text field compare with nulls LAST in both directions; direction inside. */
+    /**
+     * Text field compare with nulls LAST in both directions; direction inside.
+     *
+     * The comparison is a NATURAL order: digit runs compare by value, so
+     * "Book 2" sorts before "Book 10". The desktop compares with
+     * `localeCompare(..., { numeric: true })`; a plain lexicographic compare
+     * put "Book 10" first, which read as "the sort is broken".
+     *
+     * Case and accents are ignored for the ordering (the desktop uses
+     * `sensitivity: "base"`), so equal names fall back to the key tiebreak.
+     */
     private inline fun textComparator(
         ascending: Boolean,
         crossinline selector: (SortableBook) -> String?,
@@ -199,9 +230,56 @@ object LibraryLogic {
             va == null -> 1
             vb == null -> -1
             else -> {
-                val c = va.compareTo(vb, ignoreCase = true)
+                val c = compareNatural(va, vb)
                 if (ascending) c else -c
             }
         }
     }
+
+    /**
+     * Compare two strings in natural order: digit runs compare by value, the
+     * rest compares case- and accent-insensitively.
+     *
+     * Implemented here rather than with `java.text.Collator` because the
+     * numeric collation needs a `RuleBasedCollator` rule string, which the
+     * platform does not expose in a usable form — and because the rule has
+     * to behave the same on every device locale.
+     */
+    private fun compareNatural(a: String, b: String): Int {
+        var i = 0
+        var j = 0
+        while (i < a.length && j < b.length) {
+            val ca = a[i]
+            val cb = b[j]
+            if (ca.isDigit() && cb.isDigit()) {
+                // Compare the whole digit run by value; leading zeros do not
+                // change the value ("01" == "1"), so they only matter for the
+                // tiebreak.
+                val startA = i
+                val startB = j
+                while (i < a.length && a[i].isDigit()) i++
+                while (j < b.length && b[j].isDigit()) j++
+                val numA = a.substring(startA, i).trimStart('0')
+                val numB = b.substring(startB, j).trimStart('0')
+                val lenA = if (numA.isEmpty()) 0 else numA.length
+                val lenB = if (numB.isEmpty()) 0 else numB.length
+                if (lenA != lenB) return lenA - lenB
+                if (numA != numB) return numA.compareTo(numB)
+                continue
+            }
+            val la = lowerCaseOf(ca)
+            val lb = lowerCaseOf(cb)
+            if (la != lb) return la.compareTo(lb)
+            i++
+            j++
+        }
+        // One string ran out: the shorter one comes first.
+        return (a.length - i) - (b.length - j)
+    }
+
+    /** Case-insensitive, accent-insensitive fold of one character. */
+    private fun lowerCaseOf(c: Char): String =
+        java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)
+            .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+            .lowercase()
 }

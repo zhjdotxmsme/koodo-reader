@@ -189,6 +189,103 @@ async function main() {
         String(host.results.find((r) => r.id === 'n1').error),
     );
 
+    // ── the initial navigation ──────────────────────────────────────────────
+    // `View.open()` only mounts the renderer; it does not navigate. Without
+    // an explicit first navigation the book opened on an EMPTY page until
+    // the reader scrolled. `open()` must therefore drive `view.init()`.
+
+    const navCalls = [];
+    const navEngine = createFoliateEngine({
+        log: sink.log,
+        view: {
+            renderer: { setStyles() {}, primaryIndex: 0 },
+            open: async () => { navCalls.push('open'); },
+            init: async (opts) => { navCalls.push('init:' + JSON.stringify(opts)); },
+        },
+        fetchFile: async () => ({ name: 'n', text: async () => '' }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+    });
+    await navEngine.open('http://127.0.0.1:9/__books__/n.epub', 'epub');
+    check(
+        'open navigates to the first page',
+        navCalls.some((c) => c.indexOf('init:') === 0),
+        JSON.stringify(navCalls),
+    );
+    check(
+        'initial navigation asks for the text start',
+        navCalls.some((c) => c.indexOf('showTextStart":true') >= 0),
+        JSON.stringify(navCalls),
+    );
+
+    // A book that has no `init` (older engine) must still open without
+    // throwing — the navigation is an enhancement, not a hard requirement.
+    let openedWithoutInit = false
+    const noInitEngine = createFoliateEngine({
+        log: sink.log,
+        view: {
+            renderer: { setStyles() {}, primaryIndex: 0 },
+            open: async () => { openedWithoutInit = true; },
+        },
+        fetchFile: async () => ({ name: 'n', text: async () => '' }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+    });
+    await noInitEngine.open('http://127.0.0.1:9/__books__/n.epub', 'epub');
+    check(
+        'open survives a view without init',
+        noInitEngine.isOpen,
+        'the engine should still hold the open book',
+    );
+
+    // `goToIndex` navigates by spine index; a string target would be
+    // resolved as a CFI or an href and resolve to nothing.
+    const indexed = [];
+    const indexEngine = createFoliateEngine({
+        log: sink.log,
+        view: {
+            renderer: { setStyles() {}, primaryIndex: 0 },
+            open: async () => {},
+            init: async () => {},
+            goTo: async (target) => { indexed.push(target); },
+        },
+        fetchFile: async () => ({ name: 'n', text: async () => '' }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+    });
+    await indexEngine.open('http://127.0.0.1:9/__books__/n.epub', 'epub');
+    await indexEngine.goToIndex(0);
+    check(
+        'goToIndex navigates by index',
+        indexed.some((t) => t && typeof t === 'object' && t.index === 0),
+        JSON.stringify(indexed),
+    );
+
+    // `hasContent` reports whether a page is actually loaded: the paginator
+    // keeps `primaryIndex` at -1 until a section has been shown.
+    const contentEngine = createFoliateEngine({
+        log: sink.log,
+        view: {
+            renderer: { setStyles() {}, primaryIndex: -1 },
+            open: async () => {},
+            init: async () => {},
+        },
+        fetchFile: async () => ({ name: 'n', text: async () => '' }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+    });
+    await contentEngine.open('http://127.0.0.1:9/__books__/n.epub', 'epub');
+    eq('hasContent is false before a page loads', contentEngine.hasContent(), false);
+
+    const loadedEngine = createFoliateEngine({
+        log: sink.log,
+        view: {
+            renderer: { setStyles() {}, primaryIndex: 3 },
+            open: async () => {},
+            init: async () => {},
+        },
+        fetchFile: async () => ({ name: 'n', text: async () => '' }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+    });
+    await loadedEngine.open('http://127.0.0.1:9/__books__/n.epub', 'epub');
+    eq('hasContent is true once a page is loaded', loadedEngine.hasContent(), true);
+
     await engine.setAppearance({ bg: '#fff', fg: '#111', fontSize: 18 });
     eq('setAppearance records fontSize', engine.appearance.fontSize, 18);
 

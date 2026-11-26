@@ -68,8 +68,58 @@ class LibraryLogicTest {
     }
 
     @Test
-    fun `manual order appends unknown keys chronologically`() {
-        val books = listOf(b("k1"), b("k2"), b("k3"), b("k4"))
+    fun `name sort is a natural order so Book 2 comes before Book 10`() {
+        // The desktop compares with `localeCompare(..., { numeric: true })`.
+        // A plain lexicographic compare put "Book 10" first, which read as a
+        // broken sort.
+        val books = listOf(
+            b("k1", name = "Book 10"),
+            b("k2", name = "Book 2"),
+            b("k3", name = "Book 1"),
+        )
+        val asc = LibraryLogic.sortedKeys(books, SortSpec(SortField.NAME, ascending = true))
+        assertEquals(listOf("k3", "k2", "k1"), asc)
+    }
+
+    @Test
+    fun `recently read sort puts the most recent first and never-read books last`() {
+        // Desktop parity: the recently-read list comes first, the books that
+        // were never opened follow.
+        val books = listOf(
+            b("k1"),
+            b("k2"),
+            b("k3"),
+        )
+        val recent = mapOf("k2" to 300L, "k3" to 100L)
+        val desc = LibraryLogic.sortedKeys(
+            books,
+            SortSpec(SortField.LAST_READ, ascending = false),
+            recentMillis = recent,
+        )
+        assertEquals(listOf("k2", "k3", "k1"), desc)
+        val asc = LibraryLogic.sortedKeys(
+            books,
+            SortSpec(SortField.LAST_READ, ascending = true),
+            recentMillis = recent,
+        )
+        assertEquals(listOf("k1", "k3", "k2"), asc)
+    }
+
+    @Test
+    fun `recently read sort is stable when nothing was ever read`() {
+        // With an empty index every book ties, so the order falls back to the
+        // key — the list must still be deterministic.
+        val books = listOf(b("k1"), b("k2"), b("k3"))
+        val keys = LibraryLogic.sortedKeys(
+            books,
+            SortSpec(SortField.LAST_READ, ascending = false),
+            recentMillis = emptyMap(),
+        )
+        assertEquals(listOf("k1", "k2", "k3"), keys)
+    }
+
+    @Test
+    fun `manual order appends unknown keys chronologically`() {        val books = listOf(b("k1"), b("k2"), b("k3"), b("k4"))
         val keys = LibraryLogic.sortedKeys(
             books,
             SortSpec(SortField.MANUAL, ascending = true),

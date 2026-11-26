@@ -148,6 +148,30 @@ class FoliateHostBridge(
         runJs(method = "goTo", args = listOf(JSONObject.quote(target)))
     }
 
+    /**
+     * Navigate to a spine index (0 = the first section).
+     *
+     * The engine's `goTo` resolves a STRING target as a CFI or an href, so a
+     * numeric index has to go through its own entry point — a string "0"
+     * would be looked up as a link and resolve to nothing.
+     */
+    fun goToIndex(index: Int) {
+        if (index < 0) return
+        runJs(method = "goToIndex", args = listOf(index.toString()))
+    }
+
+    /**
+     * Whether the reader currently shows content.
+     *
+     * Used to detect a resume CFI that did not resolve: the engine swallows
+     * an out-of-range navigation, so the page stays empty and only this check
+     * can tell "still loading" from "navigated nowhere".
+     */
+    fun hasContent(): Boolean {
+        val raw = runJs(method = "hasContent", args = emptyList())
+        return raw.trim().equals("true", ignoreCase = true)
+    }
+
     fun nextPage() {
         runJsFireAndForget(method = "next", args = emptyList())
     }

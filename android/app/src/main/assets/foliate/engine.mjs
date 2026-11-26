@@ -546,6 +546,22 @@ export function createFoliateEngine(options) {
         if (view && view.renderer && typeof view.renderer.setStyles === 'function') {
             view.renderer.setStyles(appearanceCss(appearance));
         }
+        // Load the first page. `View.open()` only mounts the renderer; it does
+        // NOT navigate, so without this the book stays on an empty first page
+        // until the reader scrolls. `View.init()` is the upstream entry point
+        // for exactly this: it resolves a saved location when there is one and
+        // otherwise walks to the first section that carries text.
+        //
+        // The Kotlin side navigates itself when it has a resume CFI (see
+        // NativeEpubScreen), so this only covers the "no saved position" case;
+        // a later `goTo` overrides it.
+        if (view && typeof view.init === 'function') {
+            try {
+                await view.init({ lastLocation: null, showTextStart: true })
+            } catch (e) {
+                log('warn', 'initial navigation failed: ' + e)
+            }
+        }
         if (view && typeof view.addEventListener === 'function') {
             view.addEventListener('relocate', (ev) => {
                 const detail = (ev && ev.detail) || {};
@@ -578,6 +594,31 @@ export function createFoliateEngine(options) {
             await view.goTo(target);
         }
         return { ok: true };
+    }
+
+    // Navigate by spine index. `goTo` resolves a string as a CFI or an href,
+    // so a numeric index needs its own entry point.
+    async function goToIndex(index) {
+        requireBook();
+        const i = Number(index);
+        if (!Number.isInteger(i) || i < 0) return { ok: false };
+        lastTarget = { index: i };
+        if (view && typeof view.goTo === 'function') {
+            await view.goTo({ index: i });
+        }
+        return { ok: true };
+    }
+
+    // Whether the reader shows content. A navigation that resolved to an
+    // out-of-range index is swallowed by the paginator, leaving the page
+    // empty — this tells the host that the reader is showing nothing.
+    function hasContent() {
+        if (!view || !view.renderer) return false
+        // `primaryIndex` is the spine index of the view the reader is on; it
+        // stays -1 until a section has actually been loaded.
+        const index = view.renderer.primaryIndex
+        if (typeof index === 'number') return index >= 0
+        return false
     }
 
     async function next() {
@@ -903,6 +944,8 @@ export function createFoliateEngine(options) {
         open,
         toc,
         goTo,
+        goToIndex,
+        hasContent,
         next,
         prev,
         search,
@@ -929,6 +972,8 @@ export const METHODS = [
     'open',
     'toc',
     'goTo',
+    'goToIndex',
+    'hasContent',
     'next',
     'prev',
     'search',

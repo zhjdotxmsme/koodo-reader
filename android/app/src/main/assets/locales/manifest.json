@@ -14,12 +14,12 @@
   ],
   "source": {
     "en": {
-      "keys": 1599,
-      "sha256": "c3eccc4b63bd631a7dc708901ce8bbaad0a5cbf287db70bd4dabc5c0dce07d92"
+      "keys": 1600,
+      "sha256": "43488c7930efe522365a519044730c8aaf588b28f3863175efef4dd42356b13a"
     },
     "zh-CN": {
-      "keys": 1623,
-      "sha256": "1c8bfc41081d81e4a429ab10dc1de0dc105b82332107f7593ba8771ae4037f98"
+      "keys": 1624,
+      "sha256": "0b805ca55a9a7dbe81a095b6fc348669a5b7136364f83d6e0e6fe7b7799988e2"
     },
     "zh-TW": {
       "keys": 1328,
@@ -58,5 +58,5 @@
       "sha256": "acc77a3cf523593579ffdab1547e86ff8bb1ae71a0423a5c4654f4286bd42c73"
     }
   },
-  "syncedAt": "2026-11-25T01:38:02.910Z"
+  "syncedAt": "2026-11-26T07:33:24.611Z"
 }

@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -74,11 +76,15 @@ data class BookCardModel(
      */
     val progressFraction: Float? = null,
 ) {
-    /** `"Author · FORMAT"`, skipping blanks — the subtitle rule the library used. */
-    val subtitle: String
-        get() = listOfNotNull(author, formatLabel)
-            .filter { it.isNotBlank() }
-            .joinToString(" · ")
+    /**
+     * The author alone, or null when the book has none.
+     *
+     * The author and the format are rendered on separate lines: the author
+     * is content, the format is a tag, and one muted "author · format" line
+     * read as a single grey smear.
+     */
+    val authorLine: String?
+        get() = author?.takeIf { it.isNotBlank() }
 }
 
 /**
@@ -157,16 +163,18 @@ fun KoodoBookCard(
                     )
                 }
                 // Reading progress, bottom-right: which books are half-read.
-                // Suppressed on a compact tile — at ~104dp a badge covers a
-                // third of the artwork and hides the cover it annotates.
+                // A percentage badge needs room, and at ~104dp it covered a
+                // third of the artwork — so the progress is a slim bar along
+                // the bottom edge of the cover instead, which reads at any
+                // tile size and never hides the picture.
                 model.progressFraction
-                    ?.takeIf { it > 0f && tier == BookCardTier.REGULAR }
+                    ?.takeIf { it > 0f }
                     ?.let { fraction ->
-                        CoverBadge(
-                            text = formatProgressBadge(fraction),
+                        CoverProgressBar(
+                            fraction = fraction,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(SpaceTokens.BADGE_EDGE_INSET.dp),
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth(),
                         )
                     }
                 if (model.isFavorite) {
@@ -183,19 +191,35 @@ fun KoodoBookCard(
             Text(
                 text = model.title,
                 style = titleStyle,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = SpaceTokens.COVER_TO_TEXT.dp),
             )
-            Text(
-                text = model.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
-            )
+            // The author and the format are different kinds of information:
+            // the author is content, the format is a tag. Rendering them on
+            // one muted line made the tile read as a single grey smear, so
+            // the author keeps the line and the format becomes a small
+            // uppercase tag beside the progress badge.
+            model.authorLine?.let { author ->
+                Text(
+                    text = author,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                )
+            }
+            model.formatLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                )
+            }
         }
         menu(this)
     }
@@ -254,17 +278,32 @@ fun KoodoBookRow(
                 Text(
                     text = model.title,
                     style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = model.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
-                )
+                // Author and format get their own lines for the same reason
+                // as on the tile: one muted line of "author · format" read as
+                // a grey smear.
+                model.authorLine?.let { author ->
+                    Text(
+                        text = author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                    )
+                }
+                model.formatLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                    )
+                }
             }
             if (model.isFavorite) {
                 Icon(
@@ -280,6 +319,36 @@ fun KoodoBookRow(
 
 /** Cover phases: shimmer while decoding, art when decoded, else placeholder. */
 private enum class CoverPhase { LOADING, READY, FAILED }
+
+/**
+ * Reading progress as a slim bar along the bottom edge of the cover.
+ *
+ * A percentage badge needed a corner of its own and, on a phone-sized tile,
+ * covered a third of the artwork. A bar reads at any size, never hides the
+ * picture, and still answers "how far did I get?" at a glance.
+ */
+@Composable
+private fun CoverProgressBar(
+    fraction: Float,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    Box(
+        modifier = modifier
+            .height(PROGRESS_BAR_HEIGHT)
+            .background(Color.Black.copy(alpha = 0.28f)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(clamped)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.primary),
+        )
+    }
+}
+
+/** Height of the cover progress bar, in dp. */
+private val PROGRESS_BAR_HEIGHT = 3.dp
 
 /** Cover art, shimmer while loading, or the deterministic placeholder when
  *  nothing decoded (resolution failed / no cover at all). */

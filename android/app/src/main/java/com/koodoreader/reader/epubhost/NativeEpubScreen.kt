@@ -657,7 +657,17 @@ fun NativeEpubScreen(
                 val items = foliateBridge.toc()
                 val resume = initialCfi?.takeIf { it.isNotBlank() }
                     ?: progressPrefs.cfiOf(bookKey)
-                if (!resume.isNullOrBlank()) foliateBridge.goTo(resume)
+                if (!resume.isNullOrBlank()) {
+                    foliateBridge.goTo(resume)
+                    // A stale CFI (the book was re-imported, or the spine
+                    // changed) resolves to an out-of-range index, and the
+                    // engine then navigates nowhere — the reader would sit on
+                    // an empty page. Detect that and fall back to the start.
+                    if (!foliateBridge.hasContent()) {
+                        AppLog.w("NativeEpub", "resume cfi did not resolve, restarting at the top")
+                        foliateBridge.goToIndex(0)
+                    }
+                }
                 items
             }
         }

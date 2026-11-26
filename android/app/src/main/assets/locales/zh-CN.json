@@ -841,6 +841,7 @@
   "No book data to share": "没有可分享的书籍数据",
   "Share failed": "分享失败",
   "Invalid input": "输入无效",
+  "Tap the selected item to reverse the order": "点击已选中的项可反转排序方向",
   "Date must be YYYY-MM-DD": "日期格式必须为 YYYY-MM-DD",
   "Reading time must be greater than 0 seconds": "阅读时长必须大于 0 秒",
   "A single entry cannot exceed 24 hours": "单次阅读时长不能超过 24 小时",
