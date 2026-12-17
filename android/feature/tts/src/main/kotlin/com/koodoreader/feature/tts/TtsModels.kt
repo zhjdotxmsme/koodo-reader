@@ -58,6 +58,15 @@ object TtsConfigKeys {
 
     /** Android-only: sentence chunk-length override for [TtsSentenceSplitter]. */
     const val CHUNK_LENGTH = "ttsChunkLength"
+
+    /** Android-only: [TtsSynthesisEngineId] wire value of the synthesis engine. */
+    const val SYNTHESIS_ENGINE = "ttsSynthesisEngine"
+
+    /** Android-only: assign dialogue roles to voices from [VOICE_POOL]. */
+    const val MULTI_ROLE = "ttsMultiRole"
+
+    /** Android-only: comma-separated voice ids used by [TtsMultiRole]. */
+    const val VOICE_POOL = "ttsVoicePool"
 }
 
 /**
@@ -125,6 +134,15 @@ data class TtsConfig(
     val volume: Float = 1.0f,
     /** `0` = derive from the detected language (desktop `splitSentences` default). */
     val chunkLength: Int = 0,
+    /**
+     * Which synthesizer produces the audio: [TtsSynthesisEngineId]'s wire value.
+     * `"system"` keeps the platform `TextToSpeech` path.
+     */
+    val synthesisEngine: String = TtsSynthesisEngineId.SYSTEM.wireValue,
+    /** Assign dialogue speakers to voices from [voicePool] (cloud engines). */
+    val multiRole: Boolean = false,
+    /** Voice ids available to [TtsMultiRole], in pool order. */
+    val voicePool: List<String> = emptyList(),
 ) {
 
     /** True when speaking goes through the platform synthesizer rather than a desktop plugin. */
@@ -150,11 +168,20 @@ data class TtsConfig(
         pitch = if (pitch.isNaN()) TtsPitch.DEFAULT else pitch.coerceIn(TtsPitch.MIN, TtsPitch.MAX),
         volume = if (volume.isNaN()) 1.0f else volume.coerceIn(0.0f, 1.0f),
         chunkLength = chunkLength.coerceIn(0, MAX_CHUNK_LENGTH),
+        synthesisEngine = synthesisEngine.trim()
+            .ifEmpty { TtsSynthesisEngineId.SYSTEM.wireValue },
+        voicePool = voicePool.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_VOICE_POOL),
     )
 
     companion object {
         /** Upper bound for [chunkLength]; long enough for a paragraph, short enough to stay responsive. */
         const val MAX_CHUNK_LENGTH = 600
+
+        /** How many distinct dialogue voices the pool keeps. */
+        const val MAX_VOICE_POOL = 8
 
         /** Desktop first-run defaults: no voice picked yet, system engine, normal speed. */
         val DEFAULT = TtsConfig()
@@ -215,11 +242,17 @@ data class TtsUtterance(
     val charStart: Int,
     /** Offset of [text] in the chapter text, exclusive. */
     val charEnd: Int,
+    /**
+     * Voice slot for this sentence, assigned by [TtsMultiRole] (0 = the base
+     * voice). Only cloud engines with a [TtsConfig.voicePool] use it.
+     */
+    val voiceIndex: Int = 0,
 ) {
     init {
         require(index >= 0) { "index must be >= 0 (was $index)" }
         require(charStart >= 0) { "charStart must be >= 0 (was $charStart)" }
         require(charEnd >= charStart) { "charEnd ($charEnd) must be >= charStart ($charStart)" }
+        require(voiceIndex >= 0) { "voiceIndex must be >= 0 (was $voiceIndex)" }
     }
 
     /** Length of the highlighted span. */

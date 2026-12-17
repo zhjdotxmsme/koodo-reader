@@ -1695,5 +1695,15 @@
   "Paper slip": "Paper slip",
   "Bubble": "Bubble",
   "Sticky note": "Sticky note",
-  "Classic": "Classic"
+  "Classic": "Classic",
+  "No table of contents": "No table of contents",
+  "Cloud synthesis": "Cloud synthesis",
+  "Voice ID": "Voice ID",
+  "App ID": "App ID",
+  "Secret key": "Secret key",
+  "Voice pool (comma separated)": "Voice pool (comma separated)",
+  "Multi-role voices": "Multi-role voices",
+  "Sleep timer": "Sleep timer",
+  "Chapter end": "Chapter end",
+  "Off": "Off"
 }

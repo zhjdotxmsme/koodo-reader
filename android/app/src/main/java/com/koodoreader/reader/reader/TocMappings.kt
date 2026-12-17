@@ -43,11 +43,31 @@ object TocMappings {
         items: List<com.koodoreader.reader.epubhost.FoliateHostBridge.TocItem>,
     ): List<TocItem> = items.mapIndexed { index, item ->
         TocItem(
-            id = item.href.ifEmpty { "toc-$index" },
-            title = item.label,
+            // Several entries commonly point at the same href; the index suffix
+            // keeps the panel's lazy-list keys unique (duplicate keys crash it).
+            id = "${item.href.ifEmpty { "toc" }}#$index",
+            title = item.label.ifEmpty { item.href }.ifEmpty { "·" },
             level = item.depth + 1,
             href = item.href,
             cfi = item.cfi.ifEmpty { null },
+        )
+    }
+
+    /**
+     * A [ReaderSession]'s flat chapter list.
+     *
+     * [ReaderSession] only exposes a count and a label per chapter, so the id is
+     * the chapter order as a string; the caller maps it back with
+     * `pageOfChapter(id.toInt())`.
+     */
+    fun fromSessionChapters(
+        chapterCount: Int,
+        label: (Int) -> String,
+    ): List<TocItem> = (0 until chapterCount).map { order ->
+        TocItem(
+            id = order.toString(),
+            title = label(order).ifEmpty { "${order + 1}" },
+            level = 1,
         )
     }
 

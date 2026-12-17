@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -77,8 +78,13 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
     private lateinit var configRepository: TtsConfigRepository
     private lateinit var resumeController: BookmarkResumeController
     private lateinit var mediaSession: MediaSessionController
-    private lateinit var speaker: AndroidTtsSpeaker
+    private lateinit var systemSpeaker: AndroidTtsSpeaker
+    private lateinit var cloudSpeaker: CloudTtsSpeaker
+    private lateinit var router: RoutedTtsSpeaker
     private lateinit var session: TtsSessionController
+
+    /** Sleep timer / stop-at-chapter-end, checked periodically while playing. */
+    private val sleepTimer = TtsSleepTimer()
 
     private var tts: TextToSpeech? = null
     private var lastConfig: TtsConfig = TtsConfig.DEFAULT
@@ -116,9 +122,33 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         engineProvider = EngineEnumerator(this)
         configRepository = TtsConfigRepository(DataStoreTtsConfigStore.from(this))
         resumeController = BookmarkResumeController(DataStoreTtsResumeStore.from(this))
-        speaker = AndroidTtsSpeaker()
+        systemSpeaker = AndroidTtsSpeaker()
+        // Cloud playback mirrors the system path: one utterance at a time,
+        // completion reported back into the same session.
+        cloudSpeaker = CloudTtsSpeaker(
+            engineFactory = { TtsHostRuntime.engineFactory },
+            engineId = { TtsSynthesisEngineId.fromWire(lastConfig.synthesisEngine) },
+            voiceForUtteranceId = ::voiceForUtteranceId,
+            player = MediaPlayerAudioChunkPlayer(java.io.File(cacheDir, "tts")),
+            scope = scope,
+            onUtteranceDone = {
+                // Synthesis runs off the main thread; the session is main-thread only.
+                mainHandler.post {
+                    session.onUtteranceDone()
+                    onChapterMaybeFinished()
+                    refreshUi()
+                }
+            },
+            onUtteranceError = { _, message ->
+                mainHandler.post {
+                    session.onUtteranceError(message)
+                    refreshUi()
+                }
+            },
+        )
+        router = RoutedTtsSpeaker(systemSpeaker, cloudSpeaker)
         session = TtsSessionController(
-            speaker = speaker,
+            speaker = router,
             resumeSink = resumeController.sink(scope) { readingPositionProvider?.invoke() },
         )
         mediaSession = MediaSessionController(this, stateProvider = { session.state }) { dispatch(it) }
@@ -128,8 +158,19 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             val config = configRepository.current()
             lastConfig = config
             lastAppliedEnginePackage = config.enginePackage
+            router.route = TtsSynthesisEngineId.fromWire(config.synthesisEngine)
             session.applyConfig(config)
             createEngine(config)
+        }
+        // Sleep timer: one check per 15 s while the service lives.
+        scope.launch {
+            while (true) {
+                delay(15_000)
+                if (sleepTimer.checkExpired() && session.state == TtsPlaybackState.PLAYING) {
+                    dispatch(TtsMediaCommand.PAUSE)
+                    sleepTimer.cancel()
+                }
+            }
         }
     }
 
@@ -178,11 +219,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             mainHandler.post {
                 utteranceStartedAt = System.currentTimeMillis()
                 session.onUtteranceDone()
-                if (session.chapterFinished) {
-                    // End of chapter: the reader turns the page (desktop `rendition.nextChapter()`).
-                    pendingChapterJump = 1
-                    hostCommandListener?.invoke(TtsMediaCommand.NEXT)
-                }
+                onChapterMaybeFinished()
                 refreshUi()
             }
         }
@@ -200,6 +237,23 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
     private fun onSynthesisError(utteranceId: String?, errorCode: Int) {
         session.onUtteranceError("synthesis failed (code=$errorCode) for $utteranceId")
         refreshUi()
+    }
+
+    /**
+     * End of a chapter: stop when the sleep timer expired or "stop at chapter
+     * end" is on, otherwise ask the reader for the next chapter (desktop
+     * `rendition.nextChapter()`). The reader still owns the last-chapter case.
+     */
+    private fun onChapterMaybeFinished() {
+        if (!session.chapterFinished) return
+        if (sleepTimer.checkExpired() || sleepTimer.stopAtChapterEnd) {
+            sleepTimer.cancel()
+            dispatch(TtsMediaCommand.STOP)
+            stopForegroundCompat()
+        } else {
+            pendingChapterJump = 1
+            hostCommandListener?.invoke(TtsMediaCommand.NEXT)
+        }
     }
 
     private fun createEngine(config: TtsConfig) {
@@ -344,9 +398,12 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             val config = configRepository.current()
             lastConfig = config
             session.applyConfig(config)
-            val utterances = TtsSentenceSplitter.splitWithOffsets(
-                text,
-                config.chunkLength.takeIf { it > 0 },
+            val utterances = applyMultiRole(
+                TtsSentenceSplitter.splitWithOffsets(
+                    text,
+                    config.chunkLength.takeIf { it > 0 },
+                ),
+                config,
             )
             val start = if (startIndex == AUTO_RESUME) {
                 resumeController.restore(bookKey, utterances.map { it.text }).sentenceIndex
@@ -375,7 +432,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             lastConfig = config
             session.applyConfig(config)
             val sentenceSource = TextSourceSentenceSource(source, config.chunkLength, decode)
-            val utterances = sentenceSource.utterances()
+            val utterances = applyMultiRole(sentenceSource.utterances(), config)
             val start = if (autoResume) resumeController.restore(bookKey, sentenceSource).sentenceIndex else 0
             session.load(bookKey, bookTitle, chapterTitle, utterances, start)
             refreshUi()
@@ -404,7 +461,25 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
     fun snapshot(): TtsPlaybackSnapshot = session.snapshot(positionMs())
 
     /** State for the Compose control sheet (pure value, see [TtsControlUiState]). */
-    fun controlState(): TtsControlUiState = TtsControlUiState.of(snapshot(), lastConfig, engineLabel())
+    fun controlState(): TtsControlUiState = TtsControlUiState.of(
+        snapshot(),
+        lastConfig,
+        engineLabel(),
+        sleepTimerRemainingMs = sleepTimer.remainingMs(),
+        stopAtChapterEnd = sleepTimer.stopAtChapterEnd,
+    )
+
+    /** Arms the sleep timer; `<= 0` cancels it. */
+    fun armSleepTimer(minutes: Int) {
+        sleepTimer.armMinutes(minutes)
+        refreshUi()
+    }
+
+    /** Stops playback when the current chapter ends. */
+    fun setStopAtChapterEnd(enabled: Boolean) {
+        sleepTimer.setStopAtChapterEnd(enabled)
+        refreshUi()
+    }
 
     /** The state machine itself, so the reader can read/replace the queue synchronously. */
     fun sessionController(): TtsSessionController = session
@@ -417,6 +492,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         scope.launch {
             val config = configRepository.update(transform)
             lastConfig = config
+            router.route = TtsSynthesisEngineId.fromWire(config.synthesisEngine)
             session.applyConfig(config)
             tts?.setSpeechRate(config.voiceSpeed)
             tts?.setPitch(config.pitch)
@@ -576,10 +652,42 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         )
     }
 
-    private fun engineLabel(): String = TtsEngineResolver
-        .describeResolution(engineProvider, lastConfig.enginePackage)
-        .packageName
-        ?: TtsVoiceCatalog.SYSTEM_LABEL
+    private fun engineLabel(): String {
+        val synthesis = TtsSynthesisEngineId.fromWire(lastConfig.synthesisEngine)
+        if (synthesis != TtsSynthesisEngineId.SYSTEM) return synthesis.displayName
+        return TtsEngineResolver
+            .describeResolution(engineProvider, lastConfig.enginePackage)
+            .packageName
+            ?: TtsVoiceCatalog.SYSTEM_LABEL
+    }
+
+    /**
+     * Assigns dialogue speakers to voice slots when the user enabled
+     * multi-role and configured a pool. Narration keeps slot 0.
+     */
+    private fun applyMultiRole(
+        utterances: List<TtsUtterance>,
+        config: TtsConfig,
+    ): List<TtsUtterance> {
+        if (!config.multiRole || config.voicePool.size < 2) return utterances
+        val roles = TtsMultiRole.assign(utterances.map { it.text }, config.voicePool.size)
+        return utterances.mapIndexed { i, utterance ->
+            utterance.copy(voiceIndex = roles[i].voiceIndex)
+        }
+    }
+
+    /** Voice of the utterance the cloud engine is about to speak (`bookKey:index`). */
+    private fun voiceForUtteranceId(utteranceId: String): TtsVoice {
+        val index = utteranceId.substringAfterLast(':').toIntOrNull() ?: 0
+        val voiceIndex = session.utterances.getOrNull(index)?.voiceIndex ?: 0
+        val pool = lastConfig.voicePool
+        val id = if (pool.isNotEmpty()) pool[voiceIndex % pool.size] else lastConfig.voiceName
+        return TtsVoice(
+            id = id.ifBlank { "default" },
+            name = id,
+            locale = lastConfig.voiceLocale.ifBlank { "en-US" },
+        )
+    }
 
     /** Milliseconds since the current utterance started; drives the lock-screen position. */
     private fun positionMs(): Long = when (session.state) {

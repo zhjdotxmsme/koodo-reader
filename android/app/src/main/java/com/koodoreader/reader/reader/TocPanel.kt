@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.koodoreader.core.importer.TocItem
+import com.koodoreader.reader.shell.t
 
 /**
  * The reader's directory panel.
@@ -40,6 +41,18 @@ fun TocPanel(
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier = modifier) {
+        if (items.isEmpty()) {
+            item {
+                Text(
+                    text = t("No table of contents"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                )
+            }
+        }
         items(items, key = { it.id }) { item ->
             TocRow(
                 item = item,

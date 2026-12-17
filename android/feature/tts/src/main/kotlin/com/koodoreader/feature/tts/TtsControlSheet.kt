@@ -57,6 +57,10 @@ fun TtsControlSheet(
     onPitchChange: (Float) -> Unit = {},
     onVolumeChange: (Float) -> Unit = {},
     onVoiceClick: () -> Unit = {},
+    /** Arms the sleep timer in minutes; `0` cancels it. */
+    onSleepTimer: (Int) -> Unit = {},
+    /** Toggles "stop at the end of the chapter". */
+    onStopAtChapterEnd: (Boolean) -> Unit = {},
     translate: (String) -> String = { it },
 ) {
     AlertDialog(
@@ -143,6 +147,32 @@ fun TtsControlSheet(
                     valueRange = 0f..1f,
                     onValueChange = onVolumeChange,
                 )
+
+                // Sleep timer: off / 15 / 30 / 60 minutes / stop at chapter end.
+                Text(
+                    text = translate("Sleep timer") + ": " + if (state.sleepTimerRemainingMs < 0) {
+                        translate("Off")
+                    } else {
+                        "${(state.sleepTimerRemainingMs / 60_000) + 1} " + translate("min")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { onSleepTimer(0) }) { Text(translate("Off")) }
+                    TextButton(onClick = { onSleepTimer(15) }) { Text("15") }
+                    TextButton(onClick = { onSleepTimer(30) }) { Text("30") }
+                    TextButton(onClick = { onSleepTimer(60) }) { Text("60") }
+                    TextButton(onClick = { onStopAtChapterEnd(!state.stopAtChapterEnd) }) {
+                        Text(
+                            (if (state.stopAtChapterEnd) "✓ " else "") +
+                                translate("Chapter end"),
+                        )
+                    }
+                }
             }
         },
         confirmButton = {

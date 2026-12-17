@@ -52,6 +52,9 @@ object TtsConfigCodec {
         TtsConfigKeys.PITCH,
         TtsConfigKeys.VOLUME,
         TtsConfigKeys.CHUNK_LENGTH,
+        TtsConfigKeys.SYNTHESIS_ENGINE,
+        TtsConfigKeys.MULTI_ROLE,
+        TtsConfigKeys.VOICE_POOL,
     )
 
     /** Serialises [config] (normalised first) into the flat string map. */
@@ -66,6 +69,9 @@ object TtsConfigCodec {
             TtsConfigKeys.PITCH to formatFloat(c.pitch),
             TtsConfigKeys.VOLUME to formatFloat(c.volume),
             TtsConfigKeys.CHUNK_LENGTH to c.chunkLength.toString(),
+            TtsConfigKeys.SYNTHESIS_ENGINE to c.synthesisEngine,
+            TtsConfigKeys.MULTI_ROLE to c.multiRole.toString(),
+            TtsConfigKeys.VOICE_POOL to c.voicePool.joinToString(","),
         )
     }
 
@@ -87,6 +93,13 @@ object TtsConfigCodec {
         volume = parseFloatOr(values[TtsConfigKeys.VOLUME], 1.0f),
         chunkLength = values[TtsConfigKeys.CHUNK_LENGTH]?.trim()?.toIntOrNull()
             ?.coerceIn(0, TtsConfig.MAX_CHUNK_LENGTH) ?: 0,
+        synthesisEngine = values[TtsConfigKeys.SYNTHESIS_ENGINE].orEmpty()
+            .ifBlank { TtsSynthesisEngineId.SYSTEM.wireValue },
+        multiRole = values[TtsConfigKeys.MULTI_ROLE]?.trim().equals("true", ignoreCase = true),
+        voicePool = values[TtsConfigKeys.VOICE_POOL].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() },
     ).normalized()
 
     private fun parseFloatOr(raw: String?, fallback: Float): Float {

@@ -202,6 +202,10 @@ data class TtsControlUiState(
     val engineLabel: String,
     /** Error key while the session is in ERROR, else `""`. */
     val errorKey: String,
+    /** Milliseconds left on the sleep timer; `-1` when none is armed. */
+    val sleepTimerRemainingMs: Long = -1L,
+    /** True when playback stops at the end of the chapter. */
+    val stopAtChapterEnd: Boolean = false,
 ) {
     companion object {
 
@@ -222,6 +226,8 @@ data class TtsControlUiState(
             snapshot: TtsPlaybackSnapshot,
             config: TtsConfig,
             engineLabel: String = TtsVoiceCatalog.labelFor(config.voiceEngine),
+            sleepTimerRemainingMs: Long = -1L,
+            stopAtChapterEnd: Boolean = false,
         ): TtsControlUiState {
             val paused = snapshot.state == TtsPlaybackState.PAUSED ||
                 snapshot.state == TtsPlaybackState.STOPPED
@@ -255,6 +261,8 @@ data class TtsControlUiState(
                 } else {
                     ""
                 },
+                sleepTimerRemainingMs = sleepTimerRemainingMs,
+                stopAtChapterEnd = stopAtChapterEnd,
             )
         }
     }

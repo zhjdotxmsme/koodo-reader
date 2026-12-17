@@ -13,10 +13,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -35,14 +37,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.koodoreader.feature.tts.DataStoreTtsConfigStore
 import com.koodoreader.feature.tts.EngineEnumerator
 import com.koodoreader.feature.tts.TtsConfig
 import com.koodoreader.feature.tts.TtsConfigRepository
+import com.koodoreader.feature.tts.TtsCredentialKeys
+import com.koodoreader.feature.tts.TtsCredentials
 import com.koodoreader.feature.tts.TtsEngineKind
 import com.koodoreader.feature.tts.TtsEngineOption
+import com.koodoreader.feature.tts.TtsHostRuntime
+import com.koodoreader.feature.tts.TtsSynthesisEngineId
 import com.koodoreader.feature.tts.TtsVoiceCatalog
 import kotlinx.coroutines.launch
 
@@ -81,6 +89,30 @@ fun TtsSettingsRoute(onBack: () -> Unit) {
     var voiceEntries by remember { mutableStateOf<List<TtsEngineOption>>(emptyList()) }
     var voiceEntriesLoaded by remember { mutableStateOf(false) }
 
+    // Cloud synthesis (P1-3): engine selection, voice pool and credentials.
+    val credentials = remember { TtsHostRuntime.credentialStore }
+    var synthesisEngine by remember { mutableStateOf(TtsSynthesisEngineId.SYSTEM.wireValue) }
+    var cloudVoiceName by remember { mutableStateOf("") }
+    var voicePool by remember { mutableStateOf("") }
+    var multiRole by remember { mutableStateOf(false) }
+    var apiKey by remember { mutableStateOf("") }
+    var endpoint by remember { mutableStateOf("") }
+    var region by remember { mutableStateOf("") }
+    var appId by remember { mutableStateOf("") }
+    var secretKey by remember { mutableStateOf("") }
+    var credentialsSaved by remember { mutableStateOf(false) }
+
+    fun loadCredentialFields(id: TtsSynthesisEngineId) {
+        val store = credentials
+        val loadedCredentials = store?.let { TtsCredentialKeys.load(it, id) }
+        apiKey = loadedCredentials?.apiKey.orEmpty()
+        endpoint = loadedCredentials?.endpoint.orEmpty()
+        region = loadedCredentials?.region.orEmpty()
+        appId = store?.let { TtsCredentialKeys.loadExtra(it, id, "appId") }.orEmpty()
+        secretKey = store?.let { TtsCredentialKeys.loadExtra(it, id, "secretKey") }.orEmpty()
+        credentialsSaved = false
+    }
+
     LaunchedEffect(repository) {
         val config = repository.current()
         rate = config.voiceSpeed
@@ -88,6 +120,11 @@ fun TtsSettingsRoute(onBack: () -> Unit) {
         volume = config.volume
         currentEngine = config.voiceEngine
         currentEnginePackage = config.enginePackage
+        synthesisEngine = config.synthesisEngine
+        cloudVoiceName = config.voiceName
+        voicePool = config.voicePool.joinToString(", ")
+        multiRole = config.multiRole
+        loadCredentialFields(TtsSynthesisEngineId.fromWire(config.synthesisEngine))
         loaded = true
     }
 
@@ -145,6 +182,45 @@ fun TtsSettingsRoute(onBack: () -> Unit) {
             }
             currentEngine = option.engine
             currentEnginePackage = if (option.kind == TtsEngineKind.ANDROID_ENGINE) option.packageName else ""
+        }
+    }
+
+    fun selectSynthesisEngine(id: TtsSynthesisEngineId) {
+        synthesisEngine = id.wireValue
+        loadCredentialFields(id)
+        scope.launch { repository.update { it.copy(synthesisEngine = id.wireValue) } }
+    }
+
+    /** Persists the cloud settings and the per-engine credentials. */
+    fun saveCloud() {
+        scope.launch {
+            val id = TtsSynthesisEngineId.fromWire(synthesisEngine)
+            repository.update { current ->
+                current.copy(
+                    synthesisEngine = synthesisEngine,
+                    voiceName = cloudVoiceName.trim(),
+                    voicePool = voicePool.split(',')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() },
+                    multiRole = multiRole,
+                )
+            }
+            credentials?.let { store ->
+                TtsCredentialKeys.save(
+                    store,
+                    id,
+                    TtsCredentials(
+                        apiKey = apiKey.trim(),
+                        endpoint = endpoint.trim(),
+                        region = region.trim(),
+                        extra = mapOf(
+                            "appId" to appId.trim(),
+                            "secretKey" to secretKey.trim(),
+                        ),
+                    ),
+                )
+            }
+            credentialsSaved = true
         }
     }
 
@@ -221,6 +297,30 @@ fun TtsSettingsRoute(onBack: () -> Unit) {
                 currentEngine = currentEngine,
                 currentEnginePackage = currentEnginePackage,
                 onSelect = { selectEngine(it) },
+            )
+
+            Spacer(Modifier.height(16.dp))
+            CloudSynthesisSection(
+                synthesisEngine = synthesisEngine,
+                onEngineSelect = { selectSynthesisEngine(it) },
+                voiceName = cloudVoiceName,
+                onVoiceNameChange = { cloudVoiceName = it },
+                voicePool = voicePool,
+                onVoicePoolChange = { voicePool = it },
+                multiRole = multiRole,
+                onMultiRoleChange = { multiRole = it },
+                apiKey = apiKey,
+                onApiKeyChange = { apiKey = it },
+                endpoint = endpoint,
+                onEndpointChange = { endpoint = it },
+                region = region,
+                onRegionChange = { region = it },
+                appId = appId,
+                onAppIdChange = { appId = it },
+                secretKey = secretKey,
+                onSecretKeyChange = { secretKey = it },
+                saved = credentialsSaved,
+                onSave = { saveCloud() },
             )
         }
     }
@@ -342,3 +442,99 @@ private fun optionMatches(
 /** `1.25x` style label for the rate value. */
 private fun formatRate(value: Float): String =
     if (value == value.toInt().toFloat()) "${value.toInt()}x" else "${value}x"
+
+/**
+ * Cloud synthesis settings: the synthesis engine, its credentials and the
+ * multi-role voice pool. Credentials go to the encrypted store
+ * ([TtsHostRuntime.credentialStore]), never to the plain config.
+ */
+@Composable
+private fun CloudSynthesisSection(
+    synthesisEngine: String,
+    onEngineSelect: (TtsSynthesisEngineId) -> Unit,
+    voiceName: String,
+    onVoiceNameChange: (String) -> Unit,
+    voicePool: String,
+    onVoicePoolChange: (String) -> Unit,
+    multiRole: Boolean,
+    onMultiRoleChange: (Boolean) -> Unit,
+    apiKey: String,
+    onApiKeyChange: (String) -> Unit,
+    endpoint: String,
+    onEndpointChange: (String) -> Unit,
+    region: String,
+    onRegionChange: (String) -> Unit,
+    appId: String,
+    onAppIdChange: (String) -> Unit,
+    secretKey: String,
+    onSecretKeyChange: (String) -> Unit,
+    saved: Boolean,
+    onSave: () -> Unit,
+) {
+    val engine = TtsSynthesisEngineId.fromWire(synthesisEngine)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(t("Cloud synthesis"), style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(4.dp))
+        TtsSynthesisEngineId.entries.forEach { option ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = engine == option,
+                        role = Role.RadioButton,
+                        onClick = { onEngineSelect(option) },
+                    )
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RadioButton(selected = engine == option, onClick = null)
+                Text(option.displayName, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        if (engine == TtsSynthesisEngineId.SYSTEM) return@Column
+
+        CredentialField(t("Voice ID"), voiceName, onVoiceNameChange)
+        CredentialField(t("API key"), apiKey, onApiKeyChange, password = true)
+        CredentialField(t("Endpoint"), endpoint, onEndpointChange)
+        CredentialField(t("Region"), region, onRegionChange)
+        if (engine == TtsSynthesisEngineId.VOLCENGINE) {
+            CredentialField(t("App ID"), appId, onAppIdChange)
+        }
+        if (engine == TtsSynthesisEngineId.POLLY) {
+            CredentialField(t("Secret key"), secretKey, onSecretKeyChange, password = true)
+        }
+        CredentialField(t("Voice pool (comma separated)"), voicePool, onVoicePoolChange)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = multiRole, onCheckedChange = onMultiRoleChange)
+            Text(t("Multi-role voices"), style = MaterialTheme.typography.bodyLarge)
+        }
+        TextButton(onClick = onSave) {
+            Text(if (saved) "✓ ${t("Save")}" else t("Save"))
+        }
+    }
+}
+
+/** One labelled text field; [password] masks keys. */
+@Composable
+private fun CredentialField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    password: Boolean = false,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = if (password) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+    )
+}

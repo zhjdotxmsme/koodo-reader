@@ -32,16 +32,15 @@ object SyncObfuscation {
     const val MAGIC = "KRSYNC1"
 
     /**
-     * Default in-repo secret. Real deployments pass the per-install secret
-     * from the app layer ([SyncPrefs.secret]); this keeps the module usable in
-     * JVM tests and from hosts that have no preferences yet.
+     * The per-install secret is supplied by the caller ([SyncPrefs.secret] in
+     * the app). There is deliberately no in-repo default: a missing secret
+     * must be a compile error, not a silent fallback to a public key.
      */
-    const val DEFAULT_SECRET: String = "koodo-reader-sync"
 
     /** True when [text] carries our magic header (cheap prefix check). */
     fun isObfuscated(text: String): Boolean = text.startsWith(MAGIC)
 
-    fun encode(payload: ByteArray, secret: String = DEFAULT_SECRET): ByteArray {
+    fun encode(payload: ByteArray, secret: String): ByteArray {
         val key = secret.toByteArray(Charsets.UTF_8)
         require(key.isNotEmpty()) { "obfuscation secret must not be empty" }
         val xored = xor(payload, key)
@@ -59,7 +58,7 @@ object SyncObfuscation {
      * @throws SyncObfuscationException blob is not ours, truncated, or made
      *   with a different secret length.
      */
-    fun decode(blob: ByteArray, secret: String = DEFAULT_SECRET): ByteArray {
+    fun decode(blob: ByteArray, secret: String): ByteArray {
         val text = blob.toString(Charsets.UTF_8)
         if (!text.startsWith(MAGIC)) throw SyncObfuscationException("not an obfuscated sync blob")
         val headerEnd = text.indexOf(':', MAGIC.length)

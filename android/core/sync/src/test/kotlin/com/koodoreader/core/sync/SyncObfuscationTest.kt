@@ -9,19 +9,21 @@ import org.junit.jupiter.api.Test
 
 class SyncObfuscationTest {
 
+    private val secret = "test-install-secret"
+
     private val payload = SyncSnapshotCodec
         .encode(SyncSnapshot.fixture())
         .toByteArray(Charsets.UTF_8)
 
     @Test
     fun `encode-decode round-trips the snapshot bytes`() {
-        val blob = SyncObfuscation.encode(payload)
-        assertArrayEquals(payload, SyncObfuscation.decode(blob))
+        val blob = SyncObfuscation.encode(payload, secret)
+        assertArrayEquals(payload, SyncObfuscation.decode(blob, secret))
     }
 
     @Test
     fun `encoded blob does not leak plain json`() {
-        val blob = SyncObfuscation.encode(payload).toString(Charsets.UTF_8)
+        val blob = SyncObfuscation.encode(payload, secret).toString(Charsets.UTF_8)
         // Title/CFI strings from the fixture must not appear verbatim.
         assertFalse(blob.contains("Title"))
         assertFalse(blob.contains("epubcfi"))
@@ -30,11 +32,11 @@ class SyncObfuscationTest {
     }
 
     @Test
-    fun `custom secret round-trips and differs from default`() {
+    fun `different secrets produce different blobs`() {
         val blob = SyncObfuscation.encode(payload, "device-secret-42")
         assertArrayEquals(payload, SyncObfuscation.decode(blob, "device-secret-42"))
-        val defaultBlob = SyncObfuscation.encode(payload)
-        assertFalse(blob.contentEquals(defaultBlob))
+        val otherBlob = SyncObfuscation.encode(payload, secret)
+        assertFalse(blob.contentEquals(otherBlob))
     }
 
     @Test
@@ -48,24 +50,24 @@ class SyncObfuscationTest {
     @Test
     fun `decode rejects plain json`() {
         assertThrows(SyncObfuscationException::class.java) {
-            SyncObfuscation.decode(payload)
+            SyncObfuscation.decode(payload, secret)
         }
     }
 
     @Test
     fun `decode rejects truncated and corrupt blobs`() {
-        val blob = SyncObfuscation.encode(payload)
+        val blob = SyncObfuscation.encode(payload, secret)
         assertThrows(SyncObfuscationException::class.java) {
-            SyncObfuscation.decode(blob.copyOfRange(0, 8))
+            SyncObfuscation.decode(blob.copyOfRange(0, 8), secret)
         }
         val corrupted = blob.toString(Charsets.UTF_8)
             .replaceRange(SyncObfuscation.MAGIC.length + 2, SyncObfuscation.MAGIC.length + 3, "!")
-        assertThrows(Exception::class.java) { SyncObfuscation.decode(corrupted.toByteArray()) }
+        assertThrows(Exception::class.java) { SyncObfuscation.decode(corrupted.toByteArray(), secret) }
     }
 
     @Test
     fun `empty payload round-trips`() {
-        val blob = SyncObfuscation.encode(ByteArray(0))
-        assertEquals(0, SyncObfuscation.decode(blob).size)
+        val blob = SyncObfuscation.encode(ByteArray(0), secret)
+        assertEquals(0, SyncObfuscation.decode(blob, secret).size)
     }
 }

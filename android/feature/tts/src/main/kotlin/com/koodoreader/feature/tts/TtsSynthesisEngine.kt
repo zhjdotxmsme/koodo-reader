@@ -80,15 +80,33 @@ object TtsCredentialKeys {
     fun endpoint(id: TtsSynthesisEngineId): String = "p3.tts.cred.${id.wireValue}.endpoint"
     fun region(id: TtsSynthesisEngineId): String = "p3.tts.cred.${id.wireValue}.region"
 
+    /** Provider-specific extra (e.g. Polly `secretKey`, Volcengine `appId`). */
+    fun extra(id: TtsSynthesisEngineId, name: String): String =
+        "p3.tts.cred.${id.wireValue}.extra.$name"
+
+    fun loadExtra(store: TtsCredentialStore, id: TtsSynthesisEngineId, name: String): String? =
+        store.get(extra(id, name))
+
+    fun saveExtra(store: TtsCredentialStore, id: TtsSynthesisEngineId, name: String, value: String) {
+        if (value.isBlank()) store.remove(extra(id, name)) else store.put(extra(id, name), value)
+    }
+
+    /** Extras persisted by [save] when the caller provides them. */
+    private val EXTRA_NAMES = listOf("appId", "secretKey", "cluster")
+
     fun load(store: TtsCredentialStore, id: TtsSynthesisEngineId): TtsCredentials = TtsCredentials(
         apiKey = store.get(apiKey(id)).orEmpty(),
         endpoint = store.get(endpoint(id)).orEmpty(),
         region = store.get(region(id)).orEmpty(),
+        extra = EXTRA_NAMES.mapNotNull { name ->
+            store.get(extra(id, name))?.let { name to it }
+        }.toMap(),
     )
 
     fun save(store: TtsCredentialStore, id: TtsSynthesisEngineId, credentials: TtsCredentials) {
         store.put(apiKey(id), credentials.apiKey)
         store.put(endpoint(id), credentials.endpoint)
         store.put(region(id), credentials.region)
+        for ((name, value) in credentials.extra) saveExtra(store, id, name, value)
     }
 }

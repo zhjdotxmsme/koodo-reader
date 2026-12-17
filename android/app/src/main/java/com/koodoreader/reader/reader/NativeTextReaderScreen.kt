@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +28,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,8 +79,18 @@ fun NativeTextReaderScreen(
      * the last line of every page is laid out under the gesture bar.
      */
     contentInsets: ReaderContentInsets = ReaderContentInsets(0.dp, 0.dp),
+    /** Block index of the sentence the TTS engine is speaking, or null. */
+    ttsHighlightBlock: Int? = null,
 ) {
     val density = LocalDensity.current.density
+    val haptics = LocalHapticFeedback.current
+    // TTS follows the same band rendering as note highlights; a translucent
+    // primary tint tells it apart from a user's highlight colour.
+    val ttsHighlightColor = (MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+        .toArgb().toLong() and 0xFFFFFFFFL)
+
+    fun withTtsHighlight(colors: Map<Int, Long>): Map<Int, Long> =
+        ttsHighlightBlock?.let { colors + (it to ttsHighlightColor) } ?: colors
     val measurer = remember(density) { AndroidTextMeasurer(density) }
     val viewModel = remember(loader, measurer) {
         TextReaderViewModel(loader, annotationStore, measurer)
@@ -203,6 +217,9 @@ fun NativeTextReaderScreen(
                 val turnController = rememberPageTurnController(
                     transition = pageTransition,
                     onTurn = { forward ->
+                        // Light tick per actual turn (a queued turn ticks when
+                        // it runs, not when it is requested).
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (forward) viewModel.goNext() else viewModel.goPrevious()
                         readerView = viewModel.readerView()
                         onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
@@ -258,11 +275,13 @@ fun NativeTextReaderScreen(
                         view = view,
                         canGoNext = view.hasNextPage || viewModel.hasNextChapter(),
                         canGoPrevious = view.hasPrevPage || viewModel.hasPreviousChapter(),
-                        highlightBlockColors = NativeNoteHighlights.blockColorsForPage(
-                            notesForHighlights,
-                            view.layout,
-                            view.page,
-                            readerPageIsDark,
+                        highlightBlockColors = withTtsHighlight(
+                            NativeNoteHighlights.blockColorsForPage(
+                                notesForHighlights,
+                                view.layout,
+                                view.page,
+                                readerPageIsDark,
+                            ),
                         ),
                         sidemarkColors = NativeNoteHighlights.noteMarkColorsForPage(
                             notesForHighlights,
@@ -296,10 +315,12 @@ fun NativeTextReaderScreen(
                 )
             }
             PageRenderMode.SCROLL -> {
-                val scrollHighlights = NativeNoteHighlights.blockColorsForLayout(
-                    notesForHighlights,
-                    view.layout,
-                    readerPageIsDark,
+                val scrollHighlights = withTtsHighlight(
+                    NativeNoteHighlights.blockColorsForLayout(
+                        notesForHighlights,
+                        view.layout,
+                        readerPageIsDark,
+                    ),
                 )
                 TextScrollView(
                     view = view,

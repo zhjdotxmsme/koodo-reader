@@ -3,6 +3,7 @@ package com.koodoreader.reader
 import android.app.Application
 import com.koodoreader.feature.crash.CrashMonitoring
 import com.koodoreader.reader.debug.DoKitInitializer
+import com.koodoreader.reader.shell.installTtsCloudRuntime
 import com.koodoreader.reader.zhconvert.ZhConvertBridge
 
 /**
@@ -23,6 +24,9 @@ class KoodoReaderApp : Application() {
         CrashLogWriter.install(this)
         AndroidDesktopDb.install()
         ZhConvertBridge.install(this)
+        // Cloud TTS runtime (engine factory + encrypted credentials + HTTP
+        // transport) for the TTS foreground service.
+        installTtsCloudRuntime(this)
         DoKitInitializer.install(this)
         // Process-wide uncaught-exception handler + breadcrumb ring (redaction-only,
         // NoopCrashBackend by default — no data leaves the device until a real backend

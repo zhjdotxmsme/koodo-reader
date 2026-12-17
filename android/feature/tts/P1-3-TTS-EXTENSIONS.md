@@ -36,14 +36,26 @@
   `fromBlocks` 用与读者相同的纯文本拼接构造行跨度；宿主只需把结果转成
   `Map<Int, Long>` 交给现有 `TextPageView.highlightBlockColors`。
 
-## 宿主集成点（本次未做 —— 需要 Android 平台胶水）
-以下属于 app 模块，需另行接线，纯 JVM 单测覆盖不到：
-- `ForegroundTtsService` 用 `DefaultTtsEngineFactory` 创建云端引擎，注入基于 `HttpURLConnection`
-  的 `TtsHttpTransport`（与翻译模块 `AppHttpTransport` 同构）；
-- 凭据读写把 `EncryptedSecretStore` 适配成 `TtsCredentialStore`（AES-256-GCM，Keystore 主密钥）；
-- 云端音频通过 `AudioTrack`/`ExoPlayer` 播放（系统引擎仍走 `TextToSpeech`）；
-- `startTts` 时用 `TtsChunking` + `TtsMultiRole` 生成句/角色队列，用 `TtsSleepTimer` 控制停止；
-- `TtsHighlightFollower` 的输出接入 `TextPageView` 的高亮 map。
+## 宿主集成（已接线）
+以下属于 app 模块，由 app 侧胶水层接入：
+- 引擎获取：`TtsHostRuntime` 持有 `DefaultTtsEngineFactory`（四个云端 provider + `AppTtsHttpTransport`），
+  由 `KoodoReaderApp.onCreate` 通过 `installTtsCloudRuntime` 注入；
+- 凭据读写：`EncryptedTtsCredentialStore` 把 `EncryptedSecretStore`（AES-256-GCM，Keystore 主密钥）
+  适配成 `TtsCredentialStore`；`TtsCredentials.extra`（appId/secretKey/cluster）按命名空间键持久化；
+- HTTP：`AppTtsHttpTransport` 用 `HttpURLConnection`；AWS Polly 由 `AwsSigV4` 在传输层签名
+  （access key id 来自 provider，secret key 来自加密凭据存储）；
+- 音频播放：`CloudTtsSpeaker` 合成后交给 `AudioChunkPlayer`，Android 实现
+  `MediaPlayerAudioChunkPlayer` 先把音频写入缓存文件再用 `MediaPlayer` 播放（provider 返回的是 MP3，
+  `MediaPlayer` 负责解码，`AudioTrack` 只接受 PCM）；
+- 引擎路由：`RoutedTtsSpeaker` 按 `TtsConfig.synthesisEngine` 在系统 `TextToSpeech` 与云端之间切换，
+  切换不影响队列与续读锚点；
+- 队列：`ForegroundTtsService.loadChapter` 用 `TtsChunking`（超长句分批合成）与
+  `TtsMultiRole`（对话角色 → 音色池）生成队列；`TtsSleepTimer` 控制定时关闭与章末停止；
+- 高亮：`TtsHighlightFollower` 的输出经 `NativeEpubScreen` 轮询后传入
+  `NativeTextReaderScreen(ttsHighlightBlock = …)`，并入 `TextPageView` 的 `highlightBlockColors`。
+
+未覆盖：foliate（WebView）轨道的高亮跟随（P1-3 的清单只要求 `TextPageView`）；
+云端引擎暂不使用 pitch/volume（provider 请求只带语速）。
 
 ## 自验
 - `./gradlew :feature:tts:test --offline --rerun-tasks`：**BUILD SUCCESSFUL，76 tests**

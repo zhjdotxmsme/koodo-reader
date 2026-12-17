@@ -105,6 +105,8 @@ import com.koodoreader.engine.layout.LayoutPosition
 import com.koodoreader.engine.layout.PaginatorOptions
 import com.koodoreader.engine.layout.reader.ChapterLoader
 import com.koodoreader.engine.layout.reader.TextLocation
+import com.koodoreader.reader.reader.TocMappings
+import com.koodoreader.reader.reader.TocPanel
 import com.koodoreader.reader.reader.PageTurnHost
 import com.koodoreader.reader.reader.rememberPageTurnController
 import com.koodoreader.reader.reader.ChapterLoaderProgress
@@ -168,6 +170,7 @@ import com.koodoreader.feature.tts.TtsControlUiState
 import com.koodoreader.feature.tts.TtsControlSheet
 import com.koodoreader.feature.tts.TtsMediaCommand
 import com.koodoreader.feature.tts.TtsConfig
+import com.koodoreader.feature.tts.TtsHighlightFollower
 import com.koodoreader.feature.tts.TtsPlaybackSnapshot
 import com.koodoreader.feature.tts.TtsPlaybackState
 import com.koodoreader.reader.shell.AiModelPrefs
@@ -215,6 +218,7 @@ import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -503,10 +507,14 @@ fun NativeEpubScreen(
                         when (tap ?: swipe) {
                             ReaderPageGesture.TOGGLE_CHROME ->
                                 v.post { showChromeState.value = !showChromeState.value }
-                            ReaderPageGesture.PREV_PAGE ->
+                            ReaderPageGesture.PREV_PAGE -> {
+                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                                 v.post { foliateBridge?.prevPage() }
-                            ReaderPageGesture.NEXT_PAGE ->
+                            }
+                            ReaderPageGesture.NEXT_PAGE -> {
+                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                                 v.post { foliateBridge?.nextPage() }
+                            }
                             else -> Unit
                         }
                     }
@@ -536,6 +544,8 @@ fun NativeEpubScreen(
     // UI 线程保持响应，分页期间显示进度条，session 落地后首帧渲染页面。
     // 旧 session 在新 session 替换时关闭，避免归档句柄泄漏。
     var session by remember { mutableStateOf<ReaderSession?>(null) }
+    // One light tick per page turn; Compose's haptics respect the OS setting.
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var epubLayoutRevision by remember { mutableIntStateOf(0) }
     var opening by remember { mutableStateOf(true) }
     var openError by remember { mutableStateOf<String?>(null) }
@@ -863,6 +873,9 @@ fun NativeEpubScreen(
         ReaderPageTurn.bind { gesture ->
             when (gesture) {
                 ReaderPageGesture.PREV_PAGE -> {
+                    haptics.performHapticFeedback(
+                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
+                    )
                     when {
                         useFoliate -> foliateBridge?.prevPage()
                         useNativeTextReader -> textReaderControl.goPrevious()
@@ -871,6 +884,9 @@ fun NativeEpubScreen(
                     true
                 }
                 ReaderPageGesture.NEXT_PAGE -> {
+                    haptics.performHapticFeedback(
+                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
+                    )
                     when {
                         useFoliate -> foliateBridge?.nextPage()
                         useNativeTextReader -> textReaderControl.goNext()
@@ -1162,6 +1178,8 @@ fun NativeEpubScreen(
     // ── TTS 朗读 ─────────────────────────────────────────────────────────────
     var showTtsControl by remember { mutableStateOf(false) }
     var connectedTtsSvc by remember { mutableStateOf<ForegroundTtsService?>(null) }
+    // Block index of the sentence being spoken, for the native text highlight.
+    var ttsHighlightBlock by remember { mutableStateOf<Int?>(null) }
 
     // TTS 长任务用了 ServiceConnection 30 次重试循环，明显长于 readerScope 的平均寿命，
     // 单独的 ttsScope 拿 cancellation 语义专门驱动 (含 setHostCommandListener 嵌套回调 line 313)。
@@ -2025,6 +2043,7 @@ fun NativeEpubScreen(
                         annotationStore = nativeAnnotationStore ?: NoOpAnnotationStore,
                         notesForHighlights = bookNotes,
                         control = textReaderControl,
+                        ttsHighlightBlock = ttsHighlightBlock,
                         onLocationChanged = { loc, frame ->
                             val loader = chapterLoader ?: return@NativeTextReaderScreen
                             nativeCurrentLocation = loc
@@ -2799,6 +2818,41 @@ fun NativeEpubScreen(
         )
     }
 
+    // ── TTS 句级高亮跟随 ─────────────────────────────────────────────────────
+    // Polls the sentence being spoken and maps its char offsets to a block index
+    // (the native text renderer highlights whole blocks). The foliate WebView
+    // track is not covered: P1-3 scopes the highlight to the text renderer.
+    LaunchedEffect(
+        showTtsControl,
+        connectedTtsSvc,
+        useNativeTextReader,
+        chapterLoader,
+        nativeCurrentLocation.chapterId,
+    ) {
+        val svc = connectedTtsSvc
+        val loader = chapterLoader
+        val chapterId = nativeCurrentLocation.chapterId
+        if (!showTtsControl || svc == null || loader == null || !useNativeTextReader ||
+            chapterId.isBlank()
+        ) {
+            ttsHighlightBlock = null
+            return@LaunchedEffect
+        }
+        // Per-block purification keeps block indices; it can differ by a few
+        // characters from purifying the joined chapter text, which only shifts
+        // the highlight at text-rule boundaries.
+        val blocks = withContext(Dispatchers.IO) { loader.load(chapterId).blocks }
+        val follower = TtsHighlightFollower.fromBlocks(
+            blocks.mapIndexed { index, block ->
+                index to ReaderPurifiedText.plain(block.text, features.textRulesJson)
+            },
+        )
+        while (isActive) {
+            ttsHighlightBlock = follower.follow(svc.sessionController().current)
+            delay(300)
+        }
+    }
+
     // ── TTS 控制栏（底部） ────────────────────────────────────────────────────
     if (showTtsControl) {
         val svc = connectedTtsSvc
@@ -2821,6 +2875,12 @@ fun NativeEpubScreen(
                         }
                     },
                     onDismiss = { stopTts() },
+                    onSpeedChange = { value -> svc.updateConfig { it.copy(voiceSpeed = value) } },
+                    onPitchChange = { value -> svc.updateConfig { it.copy(pitch = value) } },
+                    onVolumeChange = { value -> svc.updateConfig { it.copy(volume = value) } },
+                    onSleepTimer = { minutes -> svc.armSleepTimer(minutes) },
+                    onStopAtChapterEnd = { enabled -> svc.setStopAtChapterEnd(enabled) },
+                    translate = { key -> i18nState.localization.t(key) },
                 )
             }
         }
@@ -2855,71 +2915,36 @@ fun NativeEpubScreen(
             title = t("Content"),
             onBack = { showToc = false },
         ) { padding ->
-            LazyColumn(
+            val tocItems = when {
+                useFoliate -> TocMappings.fromFoliate(foliateToc)
+                useNativeTextReader -> chapterLoader
+                    ?.descriptors()
+                    ?.let(TocMappings::fromChapterDescriptors)
+                    .orEmpty()
+                else -> session?.let { s ->
+                    TocMappings.fromSessionChapters(s.chapterCount) { s.chapterLabel(it) }
+                }.orEmpty()
+            }
+            TocPanel(
+                items = tocItems,
+                currentId = if (useNativeTextReader) nativeCurrentLocation.chapterId else null,
+                onJump = { item ->
+                    when {
+                        useFoliate -> {
+                            val target = item.href.orEmpty().ifBlank { item.cfi.orEmpty() }
+                            readerScope.launch(Dispatchers.IO) {
+                                runCatching { foliateBridge?.goTo(target) }
+                            }
+                        }
+                        useNativeTextReader -> textReaderControl.jumpTo(TextLocation(item.id, 0))
+                        else -> session?.let { s -> currentPage = s.pageOfChapter(item.id.toInt()) }
+                    }
+                    showToc = false
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding),
-            ) {
-                if (useFoliate) {
-                    items(foliateToc) { item ->
-                        val label = item.label.ifEmpty { item.href }.ifEmpty { "·" }
-                        // 目录层次感：顶层大字号+半粗，子级逐级缩进、
-                        // 字号/字重/颜色降级（对齐桌面 contentList）。
-                        val level = item.depth.coerceIn(0, 6)
-                        val isTop = level == 0
-                        Text(
-                            text = label,
-                            style = if (isTop) {
-                                MaterialTheme.typography.titleMedium
-                            } else {
-                                MaterialTheme.typography.bodyMedium
-                            },
-                            color = if (isTop) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            fontWeight = if (isTop) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    val target = item.href.ifBlank { item.cfi }
-                                    readerScope.launch(Dispatchers.IO) {
-                                        runCatching { foliateBridge?.goTo(target) }
-                                    }
-                                    showToc = false
-                                }
-                                .padding(
-                                    start = (16 + level * 14).dp,
-                                    end = 16.dp,
-                                    top = if (isTop) 12.dp else 8.dp,
-                                    bottom = if (isTop) 12.dp else 8.dp,
-                                ),
-                        )
-                    }
-                } else {
-                    items(session?.chapterCount ?: 0) { i ->
-                        val label = (session?.chapterLabel(i) ?: "").ifEmpty { "${i + 1}" }
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Normal,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    session?.let { s -> currentPage = s.pageOfChapter(i) }
-                                    showToc = false
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
-                }
-            }
+            )
         }
     }
 
