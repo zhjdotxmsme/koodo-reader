@@ -111,6 +111,14 @@ fun KoodoBookCard(
     selectionActive: Boolean = false,
     /** Selection state of this tile, read by screen readers in multi-select. */
     selected: Boolean = false,
+    /**
+     * Hide the title/author lines and show the artwork alone.
+     *
+     * The grid becomes a "cover wall": more books per screen once the reader
+     * knows the library by sight. The title still reaches TalkBack through the
+     * cover's contentDescription, so the mode stays accessible.
+     */
+    coverOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val clickableModifier = if (selectionActive) {
@@ -188,37 +196,39 @@ fun KoodoBookCard(
                     )
                 }
             }
-            Text(
-                text = model.title,
-                style = titleStyle,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = SpaceTokens.COVER_TO_TEXT.dp),
-            )
-            // The author and the format are different kinds of information:
-            // the author is content, the format is a tag. Rendering them on
-            // one muted line made the tile read as a single grey smear, so
-            // the author keeps the line and the format becomes a small
-            // uppercase tag beside the progress badge.
-            model.authorLine?.let { author ->
+            if (!coverOnly) {
                 Text(
-                    text = author,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    text = model.title,
+                    style = titleStyle,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                    modifier = Modifier.padding(top = SpaceTokens.COVER_TO_TEXT.dp),
                 )
-            }
-            model.formatLabel?.takeIf { it.isNotBlank() }?.let { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
-                )
+                // The author and the format are different kinds of information:
+                // the author is content, the format is a tag. Rendering them on
+                // one muted line made the tile read as a single grey smear, so
+                // the author keeps the line and the format becomes a small
+                // uppercase tag beside the progress badge.
+                model.authorLine?.let { author ->
+                    Text(
+                        text = author,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                    )
+                }
+                model.formatLabel?.takeIf { it.isNotBlank() }?.let { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(top = SpaceTokens.TEXT_LINE_GAP.dp),
+                    )
+                }
             }
         }
         menu(this)

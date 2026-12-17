@@ -210,6 +210,7 @@ class PagedDocumentSession private constructor(
                 lineHeightMultiple = options.lineHeightMultiple,
                 marginHorizontalPx = options.marginHorizontalPx,
                 marginVerticalPx = options.marginVerticalPx,
+                columnGapPx = options.columnGapPx,
                 paraSpacingPx = options.paraSpacingPx,
                 // CJK typography: justification, first-line indent and tracking
                 // come from PaginatorOptions so every pagination entry point

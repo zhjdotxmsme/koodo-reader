@@ -31,6 +31,7 @@ enum class ReaderOverflowActionId {
     SPEED_READING,
     TWO_COLUMN,
     ASK_AI,
+    SYNC_NOW,
 }
 
 data class ReaderOverflowItem(
@@ -57,6 +58,7 @@ object ReaderOverflowCatalog {
             add(ReaderOverflowActionId.TWO_COLUMN)
         }
         add(ReaderOverflowActionId.ASK_AI)
+        add(ReaderOverflowActionId.SYNC_NOW)
     }
 
     fun pdfIds(): List<ReaderOverflowActionId> = listOf(
@@ -66,6 +68,7 @@ object ReaderOverflowCatalog {
         ReaderOverflowActionId.SHARE,
         ReaderOverflowActionId.READING_OPTIONS,
         ReaderOverflowActionId.NOTES,
+        ReaderOverflowActionId.SYNC_NOW,
     )
 }
 
@@ -80,6 +83,7 @@ object ReaderOverflowItems {
         onNotes: () -> Unit,
         onTts: () -> Unit,
         onAskAi: () -> Unit,
+        onSyncNow: () -> Unit = {},
         onCommitFeatures: (ReaderFeatureState) -> Unit,
     ): List<ReaderOverflowItem> {
         val handlers = mapOf(
@@ -137,6 +141,11 @@ object ReaderOverflowItems {
                 t("Ask AI"),
                 onClick = onAskAi,
             ),
+            ReaderOverflowActionId.SYNC_NOW to ReaderOverflowItem(
+                ReaderOverflowActionId.SYNC_NOW,
+                t("Sync now"),
+                onClick = onSyncNow,
+            ),
         )
         return ReaderOverflowCatalog.epubIds(useFoliate).mapNotNull { handlers[it] }
     }
@@ -150,6 +159,7 @@ object ReaderOverflowItems {
         onShare: () -> Unit,
         onReadingOptions: () -> Unit,
         onNotes: () -> Unit,
+        onSyncNow: () -> Unit = {},
     ): List<ReaderOverflowItem> {
         val handlers = mapOf(
             ReaderOverflowActionId.ZOOM_OUT to ReaderOverflowItem(
@@ -183,6 +193,11 @@ object ReaderOverflowItems {
                 ReaderOverflowActionId.NOTES,
                 t("Notes"),
                 onClick = onNotes,
+            ),
+            ReaderOverflowActionId.SYNC_NOW to ReaderOverflowItem(
+                ReaderOverflowActionId.SYNC_NOW,
+                t("Sync now"),
+                onClick = onSyncNow,
             ),
         )
         return ReaderOverflowCatalog.pdfIds().mapNotNull { handlers[it] }

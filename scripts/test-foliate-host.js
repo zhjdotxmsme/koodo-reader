@@ -56,7 +56,7 @@ async function main() {
     const {
         createFoliateEngine, dispatch, encodePayload, flattenToc, splitTxtChapters, mdToHtml,
         selectionPayload, appearanceCss, chromeTapAction, parseRules, applyRulesToHtml,
-        wordRangeAtPoint,
+        wordRangeAtPoint, stripAuthorStyles, METHODS,
     } =
         await import(pathToFileURL(ENGINE_MJS).href);
 
@@ -341,6 +341,39 @@ async function main() {
     });
     eq('setViewSettings sets max-inline-size from perf', inlineAttrs['max-inline-size'], '560px');
 
+    // ── page-turn alignment with the native track ──────────────────────────
+    // paginator.js reads `turn-style` (slide / curl) off the renderer to decide
+    // whether to run a layered View Transition. The host passes the reader's
+    // page-turn setting through setViewSettings; engine.mjs must map it and
+    // remove a stale value when the reader switches back to a mode foliate
+    // cannot layer.
+    const turnAttrs = {};
+    const turnEngine = createFoliateEngine({
+        view: {
+            renderer: {
+                setStyles() {},
+                setAttribute(name, value) { turnAttrs[name] = value; },
+                removeAttribute(name) { delete turnAttrs[name]; },
+            },
+        },
+        log: collector().log,
+        fetchFile: async () => ({ name: 'x', text: async () => '' }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+    });
+    const turnBase = {
+        bg: '#fff', fg: '#111', defaultFontSize: 13.6, lineHeight: 1.5,
+        marginPx: 0, maxColumnCount: 1, scrolled: false, overrideColor: true,
+        isDarkMode: false, colorScheme: 'light', defaultFont: 'serif',
+    };
+    await turnEngine.setViewSettings(Object.assign({}, turnBase, { pageTransition: 'cover' }));
+    eq('pageTransition cover maps to foliate slide', turnAttrs['turn-style'], 'slide');
+    check('an animated mode sets the animated gate', 'animated' in turnAttrs, JSON.stringify(turnAttrs));
+    await turnEngine.setViewSettings(Object.assign({}, turnBase, { pageTransition: 'mimical' }));
+    eq('pageTransition mimical maps to foliate curl', turnAttrs['turn-style'], 'curl');
+    await turnEngine.setViewSettings(Object.assign({}, turnBase, { pageTransition: 'none' }));
+    check('pageTransition none removes stale turn-style', !('turn-style' in turnAttrs), JSON.stringify(turnAttrs));
+    check('pageTransition none removes the animated gate', !('animated' in turnAttrs), JSON.stringify(turnAttrs));
+
     await engine.close();
     eq('close drops the book', engine.isOpen, false);
 
@@ -513,6 +546,175 @@ async function main() {
         { bg: 'rgba(44, 47, 49,1)', fg: 'rgba(255,255,255,1)', isDarkMode: true, primary: '#fff', base100: '#2c2f31' },
     );
     check('readest getStyles night overrides nested colours', css.indexOf('!important') >= 0, css.slice(0, 200));
+
+    // ── Fixed-layout books keep their own colours (D-LAY-04) ───────────────
+    // A comic or a picture book is a set of IMAGES with the author's own
+    // colours. The theme must not tint them: the colour scheme is pinned to
+    // light, the page background is not written, and the author's text
+    // colours are not overridden.
+    {
+        const baseSettings = {
+            marginTopPx: 16, marginRightPx: 16, marginBottomPx: 16, marginLeftPx: 16,
+            writingMode: 'auto', vertical: false, useBookLayout: false, overrideLayout: true,
+            paragraphMargin: 1, lineHeight: 1.5, wordSpacing: 0, letterSpacing: 0,
+            textIndent: 0, fullJustification: false, hyphenation: false,
+            serifFont: 'Georgia', sansSerifFont: 'Arial', monospaceFont: 'Consolas',
+            defaultFont: 'serif', defaultCJKFont: 'Noto Serif CJK', defaultFontSize: 13.6,
+            minimumFontSize: 12, fontWeight: 400, overrideFont: false,
+            overrideColor: true, invertImgColorInDark: false, backgroundTextureId: '',
+            isEink: false, userStylesheet: '', zoomLevel: 100,
+        };
+        const darkTheme = {
+            bg: 'rgba(18, 18, 18,1)', fg: 'rgba(216, 214, 209,1)',
+            isDarkMode: true, primary: '#d8d6d1', base100: '#121212',
+        };
+
+        const fxlCss = getStyles({ ...baseSettings, isFixedLayout: true }, darkTheme);
+        check(
+            'a fixed-layout book pins the colour scheme to light',
+            fxlCss.indexOf('color-scheme: light') >= 0 && fxlCss.indexOf('color-scheme: dark') < 0,
+            fxlCss.slice(0, 400),
+        );
+        check(
+            'a fixed-layout book gets no page background',
+            fxlCss.indexOf('--theme-bg-color:') >= 0 &&
+                fxlCss.indexOf('background-color: var(--theme-bg-color, transparent)') < 0,
+            'the theme background must not be written for a fixed-layout book',
+        );
+        check(
+            "a fixed-layout book keeps the author's colours",
+            fxlCss.indexOf('color: rgba(216, 214, 209,1) !important') < 0,
+            'the theme foreground must not be forced onto a fixed-layout book',
+        );
+
+        // The user's stylesheet is appended exactly once: `getStyles` already
+        // places it last in its own template, so appending it again would
+        // duplicate every rule (and let the second copy win).
+        const marker = '/*USER-SHEET-MARKER*/';
+        const withUser = getStyles(
+            { ...baseSettings, isFixedLayout: false, userStylesheet: marker },
+            darkTheme,
+        );
+        eq(
+            'the user stylesheet appears exactly once',
+            withUser.split(marker).length - 1,
+            1,
+        );
+
+        // The same book in a text layout still gets the theme.
+        const textCss = getStyles({ ...baseSettings, isFixedLayout: false }, darkTheme);
+        check(
+            'a text book still gets the night theme',
+            textCss.indexOf('color-scheme: dark') >= 0,
+            textCss.slice(0, 200),
+        );
+        check(
+            'a text book still gets the theme foreground',
+            textCss.indexOf('color: rgba(216, 214, 209,1) !important') >= 0,
+            'the text track must keep the theme colours',
+        );
+    }
+
+    // ── Disabling the author's CSS (D-LAY-03) ──────────────────────────────
+    // A hostile book cannot be overridden rule by rule, so the author's
+    // styling is stripped instead and the reader's typography is all that is
+    // left. The document STRUCTURE stays: the typography needs something to
+    // apply to.
+    {
+        const removed = [];
+        const stripped = [];
+        function fakeEl(tag, attrs = {}) {
+            const el = {
+                tag,
+                attrs: { ...attrs },
+                textContent: '',
+                removed: false,
+                remove() { el.removed = true; removed.push(el); },
+                removeAttribute(name) { delete el.attrs[name]; stripped.push(name); },
+                getAttribute(name) { return el.attrs[name]; },
+            };
+            return el;
+        }
+        const styles = [fakeEl('style'), fakeEl('style')];
+        const links = [
+            fakeEl('link', { rel: 'stylesheet', href: 'a.css' }),
+            fakeEl('link', { rel: 'stylesheet alternate', href: 'b.css' }),
+            // A link that is not a stylesheet must survive.
+            fakeEl('link', { rel: 'preload', href: 'c.js' }),
+        ];
+        const inlined = [fakeEl('p', { style: 'color: red' }), fakeEl('div')];
+
+        const doc = {
+            querySelectorAll(selector) {
+                if (selector === 'style') return styles;
+                if (selector.startsWith('link[rel')) return links.filter(l => l.attrs.rel && l.attrs.rel.includes('stylesheet'));
+                if (selector === '[style]') return inlined.filter(e => 'style' in e.attrs);
+                return [];
+            },
+        };
+
+        stripAuthorStyles(doc);
+
+        check('every <style> element is removed', styles.every(e => e.removed), 'styles=' + styles.map(e => e.removed));
+        check(
+            'stylesheet <link> elements are removed',
+            links[0].removed && links[1].removed,
+            'links=' + links.map(l => l.removed),
+        );
+        check('a non-stylesheet <link> survives', !links[2].removed, 'preload link was removed');
+        check('inline style attributes are removed', inlined[0].attrs.style === undefined, 'style=' + inlined[0].attrs.style);
+        check('an element without inline style is untouched', inlined[1].attrs.style === undefined);
+
+        // A null document must not throw: the hook fires for every chapter and
+        // a missing one is not an error.
+        let threw = false;
+        try { stripAuthorStyles(null); } catch (e) { threw = true; }
+        check('stripping a null document does not throw', !threw);
+
+        // The host must be able to call the toggle.
+        check(
+            'setDisableAuthorCss is dispatchable from the host',
+            Array.isArray(METHODS) && METHODS.includes('setDisableAuthorCss'),
+            'METHODS=' + (METHODS || []).join(','),
+        );
+    }
+
+    // ── The appearance CSS honours the fixed-layout flag too ───────────────
+    {
+        const fxlAppearance = appearanceCss({
+            bg: 'rgba(18, 18, 18,1)', fg: 'rgba(216, 214, 209,1)',
+            fontSize: 18, fontFamily: '', lineHeight: 1.5, marginPx: 0,
+            colorScheme: 'dark', isFixedLayout: true,
+        });
+        check(
+            'the appearance CSS pins the scheme to light for a fixed-layout book',
+            fxlAppearance.indexOf('color-scheme: light') >= 0 &&
+                fxlAppearance.indexOf('color-scheme: dark') < 0,
+            fxlAppearance.slice(0, 300),
+        );
+        check(
+            'the appearance CSS writes no background for a fixed-layout book',
+            fxlAppearance.indexOf('background: rgba(18, 18, 18,1)') < 0,
+            fxlAppearance.slice(0, 300),
+        );
+        check(
+            'the appearance CSS does not force the theme colour for a fixed-layout book',
+            fxlAppearance.indexOf('rgba(216, 214, 209,1) !important') < 0,
+            fxlAppearance.slice(0, 400),
+        );
+
+        const textAppearance = appearanceCss({
+            bg: 'rgba(18, 18, 18,1)', fg: 'rgba(216, 214, 209,1)',
+            fontSize: 18, fontFamily: '', lineHeight: 1.5, marginPx: 0,
+            colorScheme: 'dark',
+        });
+        check(
+            'the appearance CSS still themes a text book',
+            textAppearance.indexOf('color-scheme: dark') >= 0 &&
+                textAppearance.indexOf('rgba(216, 214, 209,1) !important') >= 0,
+            textAppearance.slice(0, 300),
+        );
+    }
 
     // ── Sidemark tick in the foliate overlay (P1-10) ─────────────────────────
     {

@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.koodoreader.reader.shell.t
 import androidx.compose.runtime.Composable
@@ -96,18 +97,52 @@ fun TocSidebar(
         }
         LazyColumn {
             items(viewModel.filtered(), key = { it.id }) { chapter ->
-                Text(
-                    text = chapter.title ?: chapter.id,
-                    color = if (chapter.id == currentChapterId) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                // 目录层次感（P1-7 反馈修复）：level=1 顶层用大字号+半粗，
+                // 子级逐级缩进、字号/字重降级并用弱化色，和桌面
+                // contentList.css 的 13px + opacity 0.64 对齐。
+                val level = chapter.level.coerceIn(1, 7)
+                val isTop = level == 1
+                val isCurrent = chapter.id == currentChapterId
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onJump(chapter.id) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                )
+                        .padding(
+                            start = (12 + (level - 1) * 14).dp,
+                            end = 12.dp,
+                            top = if (isTop) 12.dp else 8.dp,
+                            bottom = if (isTop) 12.dp else 8.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!isTop) {
+                        Text(
+                            text = "— ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = chapter.title ?: chapter.id,
+                        style = if (isTop) {
+                            MaterialTheme.typography.titleMedium
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        fontWeight = if (isTop || isCurrent) {
+                            FontWeight.SemiBold
+                        } else {
+                            FontWeight.Normal
+                        },
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.primary
+                        } else if (isTop) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
         }
     }

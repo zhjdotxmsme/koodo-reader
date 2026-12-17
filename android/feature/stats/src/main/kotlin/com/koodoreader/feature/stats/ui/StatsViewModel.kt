@@ -10,7 +10,11 @@ import com.koodoreader.feature.stats.AnnotationEventKind
 import com.koodoreader.feature.stats.AnnotationStatsStore
 import com.koodoreader.feature.stats.BookReadingRank
 import com.koodoreader.feature.stats.FormatShare
+import com.koodoreader.feature.stats.GoalPoster
+import com.koodoreader.feature.stats.GoalProgressSet
 import com.koodoreader.feature.stats.IsoDay
+import com.koodoreader.feature.stats.ManualStatsRepository
+import com.koodoreader.feature.stats.ReadingGoals
 import com.koodoreader.feature.stats.ReadingSession
 import com.koodoreader.feature.stats.ReadingSessionRepository
 import com.koodoreader.feature.stats.StatsAggregator
@@ -19,6 +23,8 @@ import com.koodoreader.feature.stats.StatsDomain
 import com.koodoreader.feature.stats.StatsRange
 import com.koodoreader.feature.stats.StatsSnapshot
 import com.koodoreader.feature.stats.StatsSummary
+import com.koodoreader.feature.stats.YearlyBooks
+import com.koodoreader.feature.stats.goalsProgress
 import kotlinx.coroutines.launch
 
 /** Desktop `chartTab: "line" | "bar"`. */
@@ -43,6 +49,16 @@ data class StatsUiState(
     val ranking: List<BookReadingRank> = emptyList(),
     /** Seconds read today, for the daily-goal card. */
     val todaySeconds: Long = 0L,
+    /** Words read today, for the daily-words goal. */
+    val todayWords: Long = 0L,
+    /** The three-metric goal standing (time / words / yearly books). */
+    val goalProgress: GoalProgressSet? = null,
+    /** Share-card poster data lines (empty when no goal is configured). */
+    val posterLines: List<String> = emptyList(),
+    /** The stats calendar view: trailing 52 weeks, or a whole calendar year. */
+    val heatmapYear: Int? = null,
+    /** Heatmap cells for the CURRENT view (52-week or selected year). */
+    val heatmapCells: List<com.koodoreader.feature.stats.HeatmapCell> = emptyList(),
 )
 
 /**
@@ -60,6 +76,20 @@ class StatsViewModel(
     private val annotationStats: AnnotationStatsStore = AnnotationStatsStore { emptyList() },
     private val bookInfoProvider: suspend () -> Map<String, StatsBookInfo> = { emptyMap() },
     private val zoneOffsetProvider: () -> Int = { 0 },
+    /** Goals persisted in :app (SharedPreferences); defaults = all off. */
+    private val goalsProvider: () -> ReadingGoals = { ReadingGoals() },
+    /** Manual entries merged on top of the engine-derived day map (P1-8 补录). */
+    private val manualStats: ManualStatsRepository? = null,
+    /**
+     * 统计聚合时排除的 bookKey 集合（P1-8/D-ST-02 钩子：私密书不计入统计）。
+     * 由 :app 注入；P1-7 的私密书集合来自 `privateKeysProvider`，两者合并。
+     */
+    private val excludedBooksProvider: () -> Set<String> = { emptySet() },
+    /**
+     * 私密书 key 集合（P1-7）：在 load() 的协程里查询（DAO 是挂起函数），
+     * 与 [excludedBooksProvider] 的结果合并后过滤。
+     */
+    private val privateKeysProvider: suspend () -> Set<String> = { emptySet() },
 ) : ViewModel() {
 
     var state by mutableStateOf(StatsUiState())
@@ -99,9 +129,22 @@ class StatsViewModel(
         viewModelScope.launch {
             state = try {
                 val today = todayProvider()
+                val excluded = excludedBooksProvider() + privateKeysProvider()
                 val sessions = repository.loadSessionsForStats()
+                    .filter { it.bookKey !in excluded }
                 val events = annotationStats.events()
                 val books = bookInfoProvider()
+                    .filterKeys { it !in excluded }
+                // 手动补录（P1-8）：按日合并进引擎产出的天数图。
+                var secondsByDay = sessions.groupBy { it.day }
+                    .mapValues { (_, rows) -> rows.sumOf { it.seconds.coerceAtLeast(0L) } }
+                var wordsByDay = sessions.groupBy { it.day }
+                    .mapValues { (_, rows) -> rows.sumOf { it.words.coerceAtLeast(0L) } }
+                if (manualStats != null) {
+                    val (s, w) = manualStats.mergedInto(secondsByDay, wordsByDay)
+                    secondsByDay = s
+                    wordsByDay = w
+                }
                 cachedSessions = sessions
                 cachedBooks = books
                 cachedToday = today
@@ -112,6 +155,16 @@ class StatsViewModel(
                     progressByBook = progressProvider(),
                     today = today,
                 )
+                val progress = progressProvider()
+                // 年度完本：年内读过的书中进度 ≥99% 的本数。
+                val finished = YearlyBooks.finishedInYear(
+                    progressByBook = progress,
+                    touchedInYear = sessions.map { it.bookKey }.toSet(),
+                )
+                val goals = goalsProvider()
+                val todayWords = wordsByDay[today] ?: 0L
+                val todaySeconds = secondsByDay[today] ?: 0L
+                val gp = goalsProgress(goals, todaySeconds, todayWords, finished)
                 state.copy(
                     isLoading = false,
                     snapshot = snapshot,
@@ -124,7 +177,12 @@ class StatsViewModel(
                     formatShares = derived.formatShares,
                     hourBuckets = derived.hourBuckets,
                     ranking = derived.ranking,
-                    todaySeconds = snapshot.secondsByDay[today] ?: 0L,
+                    todaySeconds = todaySeconds,
+                    todayWords = todayWords,
+                    goalProgress = gp.takeIf { it.enabled },
+                    posterLines = GoalPoster.buildLines(goals, todaySeconds, todayWords, finished)
+                        .takeIf { gp.enabled } ?: emptyList(),
+                    heatmapCells = heatmapCellsFor(state.heatmapYear, today, secondsByDay),
                 )
             } catch (failure: Exception) {
                 // Desktop `loadStats` swallows database errors and shows zeroes;
@@ -137,6 +195,27 @@ class StatsViewModel(
                 )
             }
         }
+    }
+
+    /** Year toggle for the activity section: null = trailing 52 weeks. */
+    fun selectYear(year: Int?) {
+        val today = cachedToday
+        val secondsByDay = cachedSessions.groupBy { it.day }
+            .mapValues { (_, rows) -> rows.sumOf { it.seconds.coerceAtLeast(0L) } }
+        state = state.copy(
+            heatmapYear = year,
+            heatmapCells = heatmapCellsFor(year, today, secondsByDay),
+        )
+    }
+
+    private fun heatmapCellsFor(
+        year: Int?,
+        today: IsoDay,
+        secondsByDay: Map<IsoDay, Long>,
+    ): List<com.koodoreader.feature.stats.HeatmapCell> {
+        val aggregator = StatsAggregator()
+        return if (year == null) aggregator.heatmap(secondsByDay, today)
+        else aggregator.yearHeatmap(secondsByDay, year, today)
     }
 
     fun selectChartTab(tab: ChartTab) {

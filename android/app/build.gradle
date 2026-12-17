@@ -198,6 +198,9 @@ dependencies {
     implementation project(':core:common')
     implementation project(':core:reader')
 
+    // P1-7 隐私保护：私密书解锁用 BiometricPrompt（指纹/面部/设备凭据）。
+    implementation 'androidx.biometric:biometric:1.1.0'
+
     // Compose design system for the shell (android UI/UX sub-project ①). Brings
     // the token values (:core:designsystem, re-exported via `api`) and the shared
     // component primitives. Exposes no :core:data on purpose.
@@ -242,6 +245,9 @@ dependencies {
     implementation project(':engine:fb2')
     implementation project(':engine:docx')
 
+    // P0-2 补强：CHM（ITSF/ITSP + LZX，纯 Kotlin）原生解析。
+    implementation project(':engine:chm')
+
     // P5 native comic / image-sequence reader (CBZ / CBT / image directory).
     implementation project(':engine:image')
 
@@ -276,6 +282,11 @@ dependencies {
     def dokitVersion = '3.5.0'
     debugImplementation "io.github.didi.dokit:dokitx:$dokitVersion"
     releaseImplementation "io.github.didi.dokit:dokitx-no-op:$dokitVersion"
+
+    // Wi-Fi transfer QR code (D-IMP-05). zxing core is pure Java, zero .so —
+    // Apache-2.0, AGPL-clean, no native payload. Version pinned to the
+    // pre-seeded gradle-home cache so offline builds resolve without network.
+    implementation 'com.google.zxing:core:3.3.0'
 
     def composeBom = platform('androidx.compose:compose-bom:2024.06.00')
     implementation composeBom

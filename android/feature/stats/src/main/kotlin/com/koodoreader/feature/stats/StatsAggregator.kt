@@ -127,6 +127,27 @@ class StatsAggregator {
     }
 
     /**
+     * Year view (P1-8): every day of calendar year [year] from Jan 1, snapped
+     * so the first column starts on the week containing Jan 1 (Sunday-first,
+     * matching [heatmap]). Cells after today stay absent when [today] is in
+     * the same year; a past year renders complete.
+     */
+    fun yearHeatmap(secondsByDay: Map<IsoDay, Long>, year: Int, today: IsoDay): List<HeatmapCell> {
+        val start = IsoDay(year, 1, 1)
+        val end = if (year < today.year) IsoDay(year, 12, 31) else today
+        if (end < start) return emptyList()
+        val lead = start.dayOfWeek // Sunday-first offset of Jan 1
+        val cells = ArrayList<HeatmapCell>()
+        var day = start.plusDays(-lead.toLong())
+        while (day <= end) {
+            val seconds = if (day.year == year) secondsByDay[day] ?: 0L else 0L
+            cells.add(HeatmapCell(day = day, seconds = seconds, level = heatmapLevel(seconds)))
+            day = day.plusDays(1L)
+        }
+        return cells
+    }
+
+    /**
      * The month label of every heatmap column, `null` when the column gets no
      * label. Desktop: the first column is always labelled (with its first
      * visible day) and every later column is labelled when it contains the 1st

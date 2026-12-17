@@ -125,6 +125,8 @@ fun StatsScreen(
     onClose: () -> Unit = {},
     onChartTabSelected: (ChartTab) -> Unit = {},
     onRangeSelected: (StatsRange) -> Unit = {},
+    onYearSelected: (Int?) -> Unit = {},
+    onSharePoster: () -> Unit = {},
     /**
      * False when this screen is mounted as a TOP-LEVEL tab (the shell's bottom
      * bar already provides navigation). A close affordance there would be a
@@ -171,12 +173,16 @@ fun StatsScreen(
             StatCards(state, palette, t)
             Spacer(Modifier.height(12.dp))
             SummaryRow(state, palette, t)
+            if (state.goalProgress != null) {
+                Spacer(Modifier.height(12.dp))
+                GoalCard(state, palette, t, onSharePoster)
+            }
             Spacer(Modifier.height(24.dp))
             ChartSection(state, palette, t, onChartTabSelected)
             Spacer(Modifier.height(24.dp))
             DistributionSection(state, palette, t, onRangeSelected)
             Spacer(Modifier.height(24.dp))
-            HeatmapSection(state.snapshot, palette, t)
+            ActivitySection(state, palette, t, onYearSelected)
         }
     }
 }
@@ -361,8 +367,60 @@ private fun ThirtyDayChart(
 
 @Composable
 private fun HeatmapSection(snapshot: StatsSnapshot, palette: StatsPalette, t: (String) -> String) {
+    HeatmapBody(cells = snapshot.heatmap, palette = palette, t = t)
+}
+
+/**
+ * Activity section (P1-8): 52-week trailing view or a calendar-year view,
+ * toggled by the year chips. [onYearSelected] passes null for the trailing view.
+ */
+@Composable
+private fun ActivitySection(
+    state: StatsUiState,
+    palette: StatsPalette,
+    t: (String) -> String,
+    onYearSelected: (Int?) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.card, KoodoCardShape)
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                t("Reading Activity"),
+                color = palette.text,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            val thisYear = state.heatmapCells.lastOrNull()?.day?.year
+            TextButton(onClick = { onYearSelected(null) }) {
+                Text(
+                    text = if (state.heatmapYear == null) "•" else "52w",
+                    color = if (state.heatmapYear == null) palette.tabActiveText else palette.tabInactiveText,
+                )
+            }
+            val year = thisYear ?: state.heatmapYear
+            if (year != null) {
+                TextButton(onClick = { onYearSelected(year) }) {
+                    Text(
+                        text = "$year",
+                        color = if (state.heatmapYear == year) palette.tabActiveText else palette.tabInactiveText,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        HeatmapBody(cells = state.heatmapCells, palette = palette, t = t)
+    }
+}
+
+@Composable
+private fun HeatmapBody(cells: List<HeatmapCell>, palette: StatsPalette, t: (String) -> String) {
     val aggregator = remember { StatsAggregator() }
-    val weeks = remember(snapshot) { aggregator.heatmapWeeks(snapshot.heatmap) }
+    val weeks = remember(cells) { aggregator.heatmapWeeks(cells) }
     val anchors = remember(weeks) { aggregator.heatmapMonthAnchors(weeks) }
     val monthNames = remember { DateFormatSymbols.getInstance().shortMonths }
     val cell = 13.dp
@@ -443,6 +501,97 @@ private fun HeatmapSection(snapshot: StatsSnapshot, palette: StatsPalette, t: (S
 fun heatmapCellTooltip(cell: HeatmapCell): String =
     "${cell.day}: ${StatsAggregator.formatTime(cell.seconds)}"
 
+
+/**
+ * Goal card (P1-8): daily time / daily words / yearly books progress bars +
+ * a share button that hands the poster lines to the host for image export.
+ */
+@Composable
+private fun GoalCard(
+    state: StatsUiState,
+    palette: StatsPalette,
+    t: (String) -> String,
+    onSharePoster: () -> Unit,
+) {
+    val gp = state.goalProgress ?: return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.card, KoodoCardShape)
+            .padding(16.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                t("Reading goals"),
+                color = palette.text,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.posterLines.isNotEmpty() && onSharePoster != {}) {
+                TextButton(onClick = onSharePoster) { Text("Share", color = palette.tabActiveText) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (gp.time.enabled) {
+            GoalBar(
+                label = "${t("Today")} · ${StatsAggregator.formatTime(gp.time.todaySeconds)} / ${gp.time.goalMinutes}m",
+                fraction = gp.time.fraction,
+                met = gp.time.met,
+                palette = palette,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (gp.dailyWords > 0) {
+            GoalBar(
+                label = "Words · ${gp.todayWords} / ${gp.dailyWords}",
+                fraction = gp.wordsFraction,
+                met = gp.wordsMet,
+                palette = palette,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+        if (gp.yearlyBooks > 0) {
+            GoalBar(
+                label = "Books · ${gp.finishedBooks} / ${gp.yearlyBooks}",
+                fraction = gp.booksFraction,
+                met = gp.booksMet,
+                palette = palette,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GoalBar(label: String, fraction: Float, met: Boolean, palette: StatsPalette) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label + if (met) " ✓" else "",
+                color = palette.text,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .background(palette.tabInactiveBackground, KoodoShapes.extraSmall),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction)
+                    .height(6.dp)
+                    .background(
+                        if (met) palette.tabActiveBackground else palette.heatmap.lastOrNull() ?: palette.tabActiveBackground,
+                        KoodoShapes.extraSmall,
+                    ),
+            )
+        }
+    }
+}
 
 @Composable
 private fun SummaryRow(state: StatsUiState, palette: StatsPalette, t: (String) -> String) {

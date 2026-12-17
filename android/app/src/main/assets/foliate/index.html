@@ -42,6 +42,27 @@ function log(level, message) {
 
 const view = document.createElement('foliate-view');
 document.body.append(view);
+// P0-7: tapping an existing highlight band makes foliate emit
+// `show-annotation`. Forward the CFI plus the anchor's viewport rect so the
+// host can place its Compose popup at the exact screen coordinate.
+view.addEventListener('show-annotation', (ev) => {
+    const detail = (ev && ev.detail) || {};
+    const value = String(detail.value || '');
+    if (!value || value.indexOf('epubcfi(') < 0) return;
+    const range = detail.range;
+    let rect = detail.rect || null;
+    if (!rect && range && range.getBoundingClientRect) {
+        const r = range.getBoundingClientRect();
+        rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    }
+    if (!rect) return;
+    try {
+        host.onEvent('annotationTap', JSON.stringify({
+            cfi: value,
+            left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+        }));
+    } catch (err) {}
+});
 view.addEventListener('draw-annotation', (ev) => {
     const detail = (ev && ev.detail) || {};
     if (typeof detail.draw !== 'function') return;

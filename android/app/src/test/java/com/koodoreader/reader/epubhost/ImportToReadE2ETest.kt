@@ -7,6 +7,7 @@ import com.koodoreader.engine.image.ArchiveExtractors
 import com.koodoreader.engine.layout.TextMeasurers
 import com.koodoreader.reader.shell.IntentRoutePolicy
 import com.koodoreader.reader.shell.ReaderFiles
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -54,6 +55,79 @@ class ImportToReadE2ETest {
     private fun textFile(name: String, content: String): File =
         File(dir, name).apply { writeText(content, Charsets.UTF_8) }
 
+    /**
+     * 最小 CHM：未压缩段 0 + 一个 topic + .hhc 目录（布局与
+     * :core:importer 的 ChmBookParserTest.chm() 相同）。
+     */
+    private fun chmFixture(): File {
+        val out = ByteArrayOutputStream()
+        val blockLen = 0x1000
+        fun le32(v: Int) = byteArrayOf(
+            v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte(),
+        )
+        fun le64(v: Long): ByteArray = ByteArray(8) { i -> (v shr (8 * i)).toByte() }
+        fun cw(v: Long): ByteArray {
+            val parts = ArrayList<Long>()
+            var x = v
+            parts.add(x and 0x7F)
+            x = x shr 7
+            while (x > 0) {
+                parts.add(x and 0x7F)
+                x = x shr 7
+            }
+            parts.reverse()
+            return ByteArray(parts.size) { i ->
+                (parts[i].toInt() or if (i < parts.size - 1) 0x80 else 0).toByte()
+            }
+        }
+        val topic: ByteArray =
+            "<html><body><p>CHM 正文。</p></body></html>".toByteArray(Charsets.UTF_8)
+        val hhc: ByteArray =
+            ("<html><body><ul><li><param name=\"Name\" value=\"CHM\">" +
+                "<param name=\"Local\" value=\"index.htm\"></li></ul></body></html>")
+                .toByteArray(Charsets.UTF_8)
+        val files = linkedMapOf(
+            "/index.htm" to topic,
+            "/toc.hhc" to hhc,
+        )
+        val offsets = LinkedHashMap<String, Pair<Long, Long>>()
+        var pos = 0L
+        for ((path, bytes) in files) {
+            offsets[path] = pos to bytes.size.toLong()
+            pos += bytes.size
+        }
+        val entries = ArrayList<Triple<String, Int, Pair<Long, Long>>>()
+        entries.add(Triple("/", 0, 0L to 0L))
+        for ((path, range) in offsets) entries.add(Triple(path, 0, range))
+        val payload = ByteArrayOutputStream()
+        for ((path, space, range) in entries) {
+            val name = path.toByteArray(Charsets.ISO_8859_1)
+            payload.write(cw(name.size.toLong())); payload.write(name)
+            payload.write(cw(space.toLong())); payload.write(cw(range.first)); payload.write(cw(range.second))
+        }
+        val freeSpace = blockLen - 0x14 - payload.size()
+        val dataOffset = 0x60L
+        val dirOffset = dataOffset + pos
+
+        out.write("ITSF".toByteArray())
+        out.write(le32(3)); out.write(le32(0x60)); out.write(le32(1)); out.write(le32(0))
+        out.write(le32(0x409)); out.write(ByteArray(32))
+        out.write(le64(0)); out.write(le64(0))
+        out.write(le64(dirOffset)); out.write(le64(0x54L + blockLen)); out.write(le64(dataOffset))
+        for ((_, bytes) in files) out.write(bytes)
+        out.write("ITSP".toByteArray())
+        out.write(le32(1)); out.write(le32(0x54)); out.write(le32(0x0A))
+        out.write(le32(blockLen)); out.write(le32(2)); out.write(le32(1))
+        out.write(le32(-1)); out.write(le32(0)); out.write(le32(-1))
+        out.write(le32(1)); out.write(le32(-1)); out.write(le32(0x409))
+        out.write(ByteArray(32))
+        out.write("PMGL".toByteArray())
+        out.write(le32(freeSpace)); out.write(le32(0)); out.write(le32(-1)); out.write(le32(-1))
+        out.write(payload.toByteArray())
+        out.write(ByteArray(freeSpace))
+        return File(dir, "book.chm").apply { writeBytes(out.toByteArray()) }
+    }
+
     /** 每个受支持扩展名一份最小合法（或对导入而言足够）的样本。 */
     private fun fixture(ext: String): File = when (ext) {
         "epub" -> zipFile(
@@ -98,6 +172,10 @@ class ImportToReadE2ETest {
                <FictionBook><description><title-info><book-title>FB2</book-title></title-info></description>
                <body><section><p>FB2 正文。</p></section></body></FictionBook>""",
         )
+
+        // CHM：最小未压缩段 0（ITSF + ITSP + PMGL，条目带一个 topic），
+        // 布局见 :core:importer 的 ChmBookParserTest.chm()。
+        "chm" -> chmFixture()
 
         "docx" -> zipFile(
             "book.docx",

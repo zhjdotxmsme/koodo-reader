@@ -54,8 +54,7 @@ object ReaderFiles {
             resolveBookFile(booksDir, book.key, book.format, book.path)?.path
         }
 
-    /**
-     * Virtual path to publish [file] at on the loopback server.
+    /** Virtual path to publish [file] at on the loopback server.
      *
      * The name is sanitised because the path is used in a URL: a book called
      * `My Book #1.pdf` must not produce a request the server cannot route. The
@@ -64,6 +63,24 @@ object ReaderFiles {
     fun virtualPath(file: File): String {
         val safe = file.name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "book" }
         return "$BOOKS_PREFIX/$safe"
+    }
+
+    /**
+     * P1-7：打开私密书时的解密。密文（`.enc`，KDPV1 魔数）解到 cache 的
+     * 临时文件（打开后删除由调用方管理）；明文文件原样返回。失败返回 null
+     * （调用方显示错误，绝不回退到别的路径）。
+     */
+    fun decryptForReading(booksDir: File, resolved: File, cacheDir: File): File? {
+        if (!BookCipher.isEncrypted(resolved)) {
+            // 带 .enc 后缀却没有我们的魔数 = 已损坏/外来文件：不让它以
+            // 任何形式被打开（失败不回退），明文文件照常。
+            return if (resolved.name.endsWith(BookCipher.SUFFIX)) null else resolved
+        }
+        return BookCipher.decryptFile(resolved).getOrNull()?.let { bytes ->
+            // 临时文件名保留原始名（去掉 .enc 后缀），格式探测/封面按后缀走。
+            val tmpName = resolved.name.removeSuffix(BookCipher.SUFFIX)
+            File(cacheDir, "open-$tmpName").apply { writeBytes(bytes) }
+        }
     }
 
     /** Export file name for the "share current page" snapshot. */

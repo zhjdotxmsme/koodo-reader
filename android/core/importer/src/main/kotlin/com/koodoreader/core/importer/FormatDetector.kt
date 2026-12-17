@@ -24,7 +24,7 @@ internal object FormatDetector {
         detectContent(header, openStream, ext)?.let { return it }
         val normalizedMime = mime?.substringBefore(';')?.trim()
         if (ext == "cbr" || normalizedMime.equals("application/x-cbr", true)) {
-            return FormatDetection.Unsupported("CBR")
+            return FormatDetection.Unsupported("CBR", BookFormat.CBR)
         }
         val byName = BookFormat.entries.firstOrNull { it.extension == ext }
         val byMime = BookFormat.entries.firstOrNull { it.mime.equals(normalizedMime, true) }
@@ -39,7 +39,12 @@ internal object FormatDetector {
 
     private fun detectContent(header: ByteArray, openStream: () -> InputStream, ext: String): FormatDetection? {
         if (header.startsWith(byteArrayOf('R'.code.toByte(), 'a'.code.toByte(), 'r'.code.toByte(), '!'.code.toByte()))) {
-            return FormatDetection.Unsupported("CBR")
+            return FormatDetection.Unsupported("CBR", BookFormat.CBR)
+        }
+        // CHM is an ITSF compound file: "ITSF" magic at offset 0. Readable
+        // natively since the P0-2 补强 card (:engine:chm).
+        if (header.startsWith("ITSF".toByteArray(Charsets.US_ASCII))) {
+            return FormatDetection.Supported(BookFormat.CHM)
         }
         if (header.startsWith("%PDF".toByteArray())) return FormatDetection.Supported(BookFormat.PDF)
         if (header.startsWith(byteArrayOf(0x50, 0x4B))) {

@@ -299,4 +299,28 @@ class ReaderFeatureStateTest {
         )
         assertEquals(0.3f, options.letterSpacingPx, 0.001f)
     }
+
+    @Test
+    fun `annotation popup style round-trips and falls back to classic`() {
+        // P0-7: default is CLASSIC, unknown keys fall back, every style round-trips.
+        val defaults = ReaderFeatureCodec.fromMap(emptyMap())
+        assertEquals(
+            com.koodoreader.engine.annotate.AnnotationPopupStyle.CLASSIC.key,
+            defaults.annotationPopupStyle,
+        )
+        for (style in com.koodoreader.engine.annotate.AnnotationPopupStyle.entries) {
+            val stored = ReaderFeatureCodec.toMap(
+                ReaderFeatureState(annotationPopupStyle = style.key),
+            )
+            val loaded = ReaderFeatureCodec.fromMap(stored)
+            assertEquals(style.key, loaded.annotationPopupStyle)
+        }
+        val unknown = ReaderFeatureCodec.fromMap(
+            mapOf(ReaderFeatureCodec.KEY_ANNOTATION_POPUP_STYLE to "nonsense"),
+        )
+        assertEquals(
+            com.koodoreader.engine.annotate.AnnotationPopupStyle.CLASSIC.key,
+            unknown.annotationPopupStyle,
+        )
+    }
 }

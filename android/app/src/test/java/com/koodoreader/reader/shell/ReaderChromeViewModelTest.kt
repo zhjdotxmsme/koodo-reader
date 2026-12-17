@@ -29,6 +29,9 @@ class ReaderChromeViewModelTest {
         store.value = store.value.copy(horizontalMarginDp = 13)
         val vm = ReaderChromeViewModel(store)
         vm.setHorizontalMarginDp(13)
-        assertEquals(20, vm.state.value.horizontalMarginDp)
+        assertEquals(
+            com.koodoreader.core.designsystem.SpaceTokens.READER_HORIZONTAL_DEFAULT,
+            vm.state.value.horizontalMarginDp,
+        )
     }
 }

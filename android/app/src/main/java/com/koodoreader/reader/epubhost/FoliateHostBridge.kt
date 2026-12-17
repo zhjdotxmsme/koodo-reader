@@ -14,6 +14,7 @@ import com.koodoreader.core.designsystem.ThemeKind
 import com.koodoreader.reader.pdfhost.PdfEngineReadyLatch
 import com.koodoreader.reader.shell.HighlightAnchorRequest
 import com.koodoreader.reader.shell.HighlightReAnchor
+import com.koodoreader.reader.AppLog
 import com.koodoreader.reader.shell.ReaderFeatureState
 import com.koodoreader.reader.shell.ReAnchorReport
 import org.json.JSONArray
@@ -251,7 +252,50 @@ class FoliateHostBridge(
             .put("textRulesJson", snapshot.textRulesJson)
             .put("maxInlineSizePx", snapshot.maxInlineSizePx)
             .put("letterSpacingPx", snapshot.letterSpacingPx)
+            // The four margins, the column gap, the alignment and the
+            // author-CSS switch: the settings the old single margin could not
+            // express.
+            .put("marginTopPx", snapshot.marginTopPx)
+            .put("marginRightPx", snapshot.marginRightPx)
+            .put("marginBottomPx", snapshot.marginBottomPx)
+            .put("marginLeftPx", snapshot.marginLeftPx)
+            .put("columnGapPx", snapshot.columnGapPx)
+            .put("textAlign", snapshot.textAlign)
+            .put("disableAuthorCss", snapshot.disableAuthorCss)
+            // The WebView track must honour the same page-turn mode as the
+            // native track; engine.mjs maps this to foliate's `turn-style`.
+            .put("pageTransition", snapshot.pageTransition)
+        // The page-turn mode and the scroll/paged flow are the two settings
+        // that silently do nothing when they fail to reach the engine, so they
+        // are recorded: the reader's own log dump then shows what the engine
+        // was actually told.
         runJs(method = "setViewSettings", args = listOf(payload.toString()))
+        // Ask the engine what it ended up with. The scroll/paged flow is the
+        // one reading setting whose failure is invisible — the book still
+        // opens, it just does not do what was asked — so the applied state is
+        // reported rather than assumed.
+        rendererFlow()
+    }
+
+    /**
+     * The flow the engine's renderer is actually in.
+     *
+     * "Scrolled" and "Paginated" are the two settings that silently do
+     * nothing when they fail to reach the engine, so the engine's own answer
+     * is asked for: `scrolled` is the engine's own switch between the
+     * continuous and the column (paged) layout.
+     */
+    fun rendererFlow(): String? {
+        val raw = runJs(method = "rendererFlow", args = emptyList())
+        if (raw.isBlank() || raw == "null") return null
+        val answer = runCatching {
+            val obj = JSONObject(raw)
+            "flow=${obj.optString("flow")} scrolled=${obj.optBoolean("scrolled")}"
+        }.getOrNull() ?: return null
+        // Also on the system log: the flow is the one reading setting whose
+        // failure is invisible, so it has to be observable from a bug report.
+        android.util.Log.i("Foliate", "renderer $answer")
+        return answer
     }
 
     fun selectedRange(): SelectedRange? {

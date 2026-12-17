@@ -39,6 +39,7 @@ import com.koodoreader.core.sync.ProgressChoice
 import com.koodoreader.core.sync.ProgressConflict
 import kotlin.math.roundToInt
 
+
 /**
  * Backup / restore + data export/import (P7): 桌面 .db ⇄ native Room, both
  * directions; desktop CSV/JSON ⇄ native Room for notes/highlights/words.
@@ -66,6 +67,7 @@ fun BackupScreen(
     var webDavPass by remember { mutableStateOf(syncPrefs.webDavPassword) }
     var s3Url by remember { mutableStateOf(syncPrefs.s3Url) }
     var s3Headers by remember { mutableStateOf(syncPrefs.s3HeadersJson) }
+    var autoSyncSettings by remember { mutableStateOf(syncPrefs.settings) }
     val importZipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let(viewModel::importBackup) }
@@ -215,6 +217,19 @@ fun BackupScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        // ── P1-5 自动同步策略层 ────────────────────────────────────────────
+        Text(t("Auto sync"), style = MaterialTheme.typography.titleMedium)
+        SyncSettingsSection(
+            settings = autoSyncSettings,
+            onChange = {
+                autoSyncSettings = it
+                syncPrefs.settings = it
+                if (it.autoSync) viewModel.syncAuto.startPolling() else viewModel.syncAuto.stopPolling()
+            },
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         // ===================================================== per-type data
         Text(
             t("Data export / import (CSV / JSON / MD)"),
@@ -304,6 +319,36 @@ fun BackupScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
+            is BackupUiState.DataLossDetected -> {
+                // P1-6：数据变少——同步已自动暂停。列出各表差值，并给出
+                // 恢复入口（从上次备份导入 / 恢复同步）。
+                Column {
+                    Text(
+                        t("Data loss detected — sync paused"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        buildString {
+                            append(t("Books")).append(" -").append(s.missing.books).append("  ")
+                            append(t("Notes")).append(" -").append(s.missing.notes).append("  ")
+                            append(t("Bookmarks")).append(" -").append(s.missing.bookmarks)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        t("Import a full backup to restore, or resume sync if this is expected."),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    TextButton(onClick = viewModel::resumeSyncAfterDataLoss) {
+                        Text(t("Resume sync"))
+                    }
+                }
+            }
         }
     }
 
@@ -312,6 +357,19 @@ fun BackupScreen(
             state = conflicts,
             onConfirm = viewModel::resolveConflicts,
             onCancel = viewModel::cancelSyncPull,
+        )
+    }
+
+    // 自动同步（共享 SyncAutoController）命中的冲突：复用同一个弹窗。
+    val autoEvents by viewModel.syncAuto.events.collectAsStateWithLifecycle()
+    (autoEvents as? SyncAutoController.Event.Conflict)?.let { pending ->
+        SyncConflictDialog(
+            state = BackupUiState.Conflicts(
+                conflicts = pending.pending.plan.conflicts,
+                titles = pending.pending.titles,
+            ),
+            onConfirm = viewModel.syncAuto::resolveConflicts,
+            onCancel = viewModel.syncAuto::cancelConflictResolution,
         )
     }
 }
@@ -440,5 +498,86 @@ private fun DataExportRow(
             enabled = enabled,
             label = { Text(t("MD")) },
         )
+    }
+}
+
+/**
+ * P1-5 自动同步策略设置区：开关 / 间隔 / 仅 Wi-Fi / 上传前混淆。
+ *
+ * 全局约束「书籍文件不上传」由快照结构保证，这里不提供相关开关——
+ * 展示一行说明文字避免用户误以为可以上传书籍文件。
+ */
+@Composable
+private fun SyncSettingsSection(
+    settings: SyncSettings,
+    onChange: (SyncSettings) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SettingSwitchRow(
+            title = t("Auto sync"),
+            summary = t("Open book → pull progress; close book / page turn → upload"),
+            checked = settings.autoSync,
+            onChange = { onChange(settings.copy(autoSync = it)) },
+        )
+        if (settings.autoSync) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    t("Scheduled sync interval") + ": ${settings.intervalMinutesSafe} " + t("min"),
+                    modifier = Modifier.weight(1f),
+                )
+                listOf(5, 15, 30, 60).forEach { minutes ->
+                    AssistChip(
+                        onClick = { onChange(settings.copy(intervalMinutes = minutes)) },
+                        label = { Text("$minutes") },
+                    )
+                }
+            }
+        }
+        SettingSwitchRow(
+            title = t("Wi-Fi only"),
+            summary = t("Never upload over cellular data"),
+            checked = settings.wifiOnly,
+            onChange = { onChange(settings.copy(wifiOnly = it)) },
+        )
+        SettingSwitchRow(
+            title = t("Encrypt before upload"),
+            summary = t("Obfuscate the sync snapshot so remote storage does not expose reading data"),
+            checked = settings.encryptBeforeUpload,
+            onChange = { onChange(settings.copy(encryptBeforeUpload = it)) },
+        )
+        Text(
+            t("Book files are never uploaded — the snapshot carries metadata, progress, notes, bookmarks, settings and statistics only."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    summary: String?,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (summary != null) {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChange)
     }
 }

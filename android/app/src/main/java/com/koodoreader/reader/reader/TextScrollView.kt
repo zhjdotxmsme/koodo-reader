@@ -38,11 +38,20 @@ fun TextScrollView(
     sidemarkColors: Map<Int, Long> = emptyMap(),
     pageImages: Map<String, Bitmap?> = emptyMap(),
     onLongPressLine: ((LayoutLine, Offset) -> Unit)? = null,
+    /** Reports the first visible line's layout-y on every scroll (P0-7 scroll follow). */
+    onScrollTopPx: (Float) -> Unit = {},
 ) {
     val lines = view.layout.lines
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val listState = rememberLazyListState()
+    // P0-7: report the visible top in layout coordinates on each scroll so the
+    // annotation popup can translate its anchor into viewport coordinates.
+    LaunchedEffect(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
+        val index = listState.firstVisibleItemIndex.coerceAtMost(lines.lastIndex)
+        val top = lines.getOrNull(index)?.y?.minus(listState.firstVisibleItemScrollOffset) ?: 0f
+        onScrollTopPx(top)
+    }
     LaunchedEffect(view.location.chapterId, view.scrollTopPx) {
         if (lines.isEmpty()) return@LaunchedEffect
         val index = lines.indexOfFirst { it.y >= view.scrollTopPx - 1f }.coerceAtLeast(0)

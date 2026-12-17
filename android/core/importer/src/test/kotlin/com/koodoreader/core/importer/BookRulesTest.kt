@@ -9,7 +9,8 @@ import org.junit.jupiter.api.Test
 /**
  * Kotlin mirror of `src/utils/android/folderBridge.test.js` (17 Jest cases)
  * plus the desktop key/name/format generation rules. Native supported formats
- * come from [BookFormat]; CBR is deliberately rejected.
+ * come from [BookFormat]; CBR and CHM are recognised by the registry but
+ * deliberately rejected by the import whitelist.
  */
 class BookRulesTest {
 
@@ -72,7 +73,15 @@ class BookRulesTest {
         assertTrue(BookRules.isBookName("page.xml"))
         assertEquals("application/xml", BookRules.mimeForExt("x.XML"))
         assertTrue("xhtml" in BookRules.BOOK_EXTENSIONS)
-        assertEquals(17, BookRules.BOOK_EXTENSIONS.size)
+        // The whitelist holds exactly the natively readable formats: the
+        // registry also knows CBR, which this build cannot read. CHM became
+        // readable with the P0-2 补强 card (:engine:chm) and is imported.
+        assertEquals(
+            BookFormat.entries.filter { it.isNativelyReadable }.size,
+            BookRules.BOOK_EXTENSIONS.size,
+        )
+        assertTrue("cbr" !in BookRules.BOOK_EXTENSIONS)
+        assertTrue("chm" in BookRules.BOOK_EXTENSIONS)
     }
 
     @Test

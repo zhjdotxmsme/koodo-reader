@@ -74,6 +74,10 @@ object AnnotationCodec {
         val cfi = row.cfi ?: ""
         val (start, end) = splitStorageCfi(cfi)
         val createdAt = row.key.toLongOrNull() ?: 0L
+        // The Room `cfi` column holds a bare canonical CFI (the Android
+        // renderer consumes it directly), so the P0-6 fields are not available
+        // on this path — they only survive in the recordLocation JSON of a
+        // desktop/backup record. Defaults keep the annotation usable.
         return Annotation(
             key = row.key,
             bookKey = row.bookKey ?: "",
@@ -166,8 +170,10 @@ object AnnotationCodec {
         val noteText = record[AnnotationSchema.COL_NOTES].asString() ?: ""
         val kind = if (noteText.isBlank()) AnnotationKind.HIGHLIGHT else AnnotationKind.NOTE
         val (start, end) = extractCfi(record[AnnotationSchema.COL_CFI])
+        val location = locationOf(record)
+        val p06 = p06FieldsOf(location)
         val chapterIndex = record[AnnotationSchema.COL_CHAPTER_INDEX].asLong()?.toInt()
-            ?: locationOf(record)?.get("chapterDocIndex")?.asLong()?.toInt()
+            ?: location?.get("chapterDocIndex")?.asLong()?.toInt()
             ?: 0
         return Annotation(
             key = key,
@@ -185,6 +191,11 @@ object AnnotationCodec {
             tags = decodeTagValue(record[AnnotationSchema.COL_TAG]),
             label = "",
             createdAt = key.toLongOrNull() ?: 0L,
+            chapterHref = p06.chapterHref,
+            startOffset = p06.startOffset,
+            endOffset = p06.endOffset,
+            style = p06.style,
+            updatedAt = p06.updatedAt,
         )
     }
 
@@ -192,6 +203,8 @@ object AnnotationCodec {
     fun fromBookmarkRecord(record: JsonValue.JsonObject): Annotation {
         val key = record[AnnotationSchema.COL_KEY].asString() ?: ""
         val (start, _) = extractCfi(record[AnnotationSchema.COL_CFI])
+        val location = locationOf(record)
+        val p06 = p06FieldsOf(location)
         return Annotation(
             key = key,
             bookKey = record[AnnotationSchema.COL_BOOK_KEY].asString() ?: "",
@@ -202,12 +215,17 @@ object AnnotationCodec {
             selectedText = "",
             noteText = "",
             chapter = record[AnnotationSchema.COL_CHAPTER].asString() ?: "",
-            chapterIndex = locationOf(record)?.get("chapterDocIndex")?.asLong()?.toInt() ?: 0,
+            chapterIndex = location?.get("chapterDocIndex")?.asLong()?.toInt() ?: 0,
             percentage = record[AnnotationSchema.COL_PERCENTAGE].asString() ?: "0",
             range = null,
             tags = emptyList(),
             label = record[AnnotationSchema.COL_LABEL].asString() ?: "",
             createdAt = key.toLongOrNull() ?: 0L,
+            chapterHref = p06.chapterHref,
+            startOffset = p06.startOffset,
+            endOffset = p06.endOffset,
+            style = p06.style,
+            updatedAt = p06.updatedAt,
         )
     }
 
@@ -238,7 +256,22 @@ object AnnotationCodec {
 
     // ── Internals ─────────────────────────────────────────────────────────
 
-    /** The CFI written to a Room `cfi` column: a range when an end exists. */
+    /**
+     * The CFI written to a Room `cfi` column: a range when an end exists.
+     *
+     * Deliberately a BARE canonical CFI. The Android renderer
+     * (`NativeHighlightMatcher`, `ChapterLoaderProgress`) consumes this column
+     * directly with no unwrapping, so wrapping it in a recordLocation JSON here
+     * would break highlight matching for every existing row.
+     *
+     * Consequence: the P0-6 fields (`chapterHref`, offsets, `style`,
+     * `updatedAt`) are carried by the desktop/backup record path only — see
+     * [recordLocationJson]. A locally-created annotation therefore keeps its
+     * `chapterHref` for as long as it lives in memory and in any backup
+     * round-trip, but a pure Room read-back rebuilds it with defaults.
+     * Persisting them locally needs a column the frozen schema does not have;
+     * that is a deliberate, documented gap rather than a silent one.
+     */
     private fun storageCfi(a: Annotation): String =
         if (a.cfiEnd != null) CfiAnchor.rangeCfi(a.cfiStart, a.cfiEnd) else a.cfiStart
 
@@ -269,6 +302,16 @@ object AnnotationCodec {
      * column. Field names mirror GeneralRender's tempLocation
      * (cfi/percentage/chapterTitle/chapterDocIndex/text/...), with the
      * lossless `cfiEnd` extension for ranges.
+     *
+     * The P0-6 fields (`chapterHref`, `startOffset`, `endOffset`, `style`,
+     * `updatedAt`) ride here too: the `notes` / `bookmarks` tables are frozen
+     * by schema.lock, so there is no column to put them in. The desktop client
+     * JSON-parses this column and ignores unknown members, which is exactly how
+     * `cfiEnd` already survives a desktop round-trip.
+     *
+     * `chapterHref` is ALWAYS written when it is known — it used to be a
+     * hardcoded `""`, which left a cross-chapter annotation with nothing to
+     * re-resolve against, so it drifted after a re-import.
      */
     private fun recordLocationJson(a: Annotation): String {
         val location = LinkedHashMap<String, JsonValue>()
@@ -278,7 +321,11 @@ object AnnotationCodec {
         location["chapterTitle"] = JsonValue.of(a.chapter)
         location["chapterDocIndex"] = JsonValue.of(a.chapterIndex)
         location["text"] = JsonValue.of(if (a.kind == AnnotationKind.BOOKMARK) a.label else a.selectedText)
-        location["chapterHref"] = JsonValue.of("")
+        location["chapterHref"] = JsonValue.of(a.chapterHref)
+        if (a.startOffset != null) location["startOffset"] = JsonValue.of(a.startOffset)
+        if (a.endOffset != null) location["endOffset"] = JsonValue.of(a.endOffset)
+        location["style"] = JsonValue.of(a.style.key)
+        if (a.updatedAt > 0L) location["updatedAt"] = JsonValue.of(a.updatedAt)
         location["count"] = JsonValue.of(0)
         location["page"] = JsonValue.of(0)
         return toJsonString(JsonValue.JsonObject(location))
@@ -305,6 +352,35 @@ object AnnotationCodec {
         // Not a location object: treat the whole string as a bare CFI.
         val start = if (CfiAnchor.isValid(raw)) CfiAnchor.requireValid(raw) else raw
         return start to null
+    }
+
+    /**
+     * The P0-6 fields carried in the recordLocation JSON.
+     *
+     * Read through one helper so every decode path (Room row, desktop record,
+     * bookmark) recovers them identically. A record written before P0-6 has
+     * none of these members, so each falls back to the neutral default:
+     * blank href, null offsets, [LineStyle.SOLID], 0.
+     */
+    private data class P06Fields(
+        val chapterHref: String,
+        val startOffset: Int?,
+        val endOffset: Int?,
+        val style: LineStyle,
+        val updatedAt: Long,
+    )
+
+    private fun p06FieldsOf(location: JsonValue.JsonObject?): P06Fields {
+        if (location == null) {
+            return P06Fields("", null, null, LineStyle.SOLID, 0L)
+        }
+        return P06Fields(
+            chapterHref = location["chapterHref"].asString()?.takeIf { it.isNotBlank() } ?: "",
+            startOffset = location["startOffset"].asLong()?.toInt(),
+            endOffset = location["endOffset"].asLong()?.toInt(),
+            style = LineStyle.fromKey(location["style"].asString()),
+            updatedAt = location["updatedAt"].asLong() ?: 0L,
+        )
     }
 
     private fun locationOf(record: JsonValue.JsonObject): JsonValue.JsonObject? =

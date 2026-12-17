@@ -1,0 +1,128 @@
+package com.koodoreader.core.importer
+
+import com.koodoreader.core.archive.ZipArchives
+import java.io.File
+
+/**
+ * The EPUB parser.
+ *
+ * ## What it reads
+ *
+ *  1. `META-INF/container.xml` → the OPF package document.
+ *  2. The OPF → `dc:title` / `dc:creator` / … (metadata), the `manifest`
+ *     (resources) and the `spine` (reading order).
+ *  3. The table of contents: the EPUB3 `nav` document first, the EPUB2 NCX
+ *     as the fallback — the same order [EpubToc] uses.
+ *
+ * ## The two lists
+ *
+ * The spine and the TOC are kept apart (see [ParsedBook]): the spine is the
+ * reading order, the TOC is the book's own directory. A book whose TOC is
+ * broken still has a spine, and the reader falls back to file-name chapter
+ * labels rather than showing an empty directory.
+ */
+object EpubBookParser : BookParser {
+
+    override fun supports(format: BookFormat): Boolean = format == BookFormat.EPUB
+
+    override fun parse(file: File): ParseResult {
+        if (!file.isFile) return ParseResult.Failure(ParseError.CORRUPTED)
+        return try {
+            EpubSpine.open(file).use { spine ->
+                val tocEntries = EpubToc.parse(spine)
+                val spineItems = spine.chapters
+
+                // The TOC's hrefs point into the package; the spine's are the
+                // reading order. Both are kept in the same key space (the
+                // OPF-relative path), so a TOC entry can be matched to the
+                // document it belongs to.
+                val labelsByHref = EpubToc.chapterLabels(spine)
+                val toc = tocEntries.mapIndexed { index, entry ->
+                    TocItem(
+                        id = "toc-$index",
+                        title = entry.label,
+                        level = 1,
+                        href = entry.href,
+                        cfi = null,
+                    )
+                }
+
+                ParseResult.Success(
+                    ParsedBook(
+                        metadata = metadataOf(spine),
+                        spine = spineItems.map { it.href },
+                        toc = toc,
+                        resources = resourcesOf(spine),
+                        format = BookFormat.EPUB,
+                        chapterCount = if (toc.isNotEmpty()) toc.size else spineItems.size,
+                    ).also { book ->
+                        // The chapter labels are what the reader shows when it
+                        // falls back to the spine.
+                        require(book.isReadable || spineItems.isEmpty())
+                    },
+                )
+            }
+        } catch (e: IllegalArgumentException) {
+            ParseResult.Failure(ParseError.CORRUPTED)
+        } catch (e: Exception) {
+            ParseResult.Failure(ParseError.CORRUPTED)
+        }
+    }
+
+    /** The OPF's metadata, as the book's own fields. */
+    private fun metadataOf(spine: EpubSpine): BookMetadata {
+        val opf = spine.readResource(spine.opfHref)?.toString(Charsets.UTF_8).orEmpty()
+        return BookMetadata(
+            name = opfValue(opf, "title"),
+            author = opfValue(opf, "creator"),
+            description = opfValue(opf, "description"),
+            publisher = opfValue(opf, "publisher"),
+        )
+    }
+
+    /**
+     * The manifest's resources, with what each one **is**.
+     *
+     * The media type decides: an image is laid out as an image, a stylesheet
+     * is applied, a font is registered.
+     */
+    private fun resourcesOf(spine: EpubSpine): Map<String, ResourceKind> {
+        val opf = spine.readResource(spine.opfHref)?.toString(Charsets.UTF_8).orEmpty()
+        val out = LinkedHashMap<String, ResourceKind>()
+        for (item in Regex("""<item\b[^>]*>""").findAll(opf)) {
+            val attrs = Regex("""(\w[\w-]*)\s*=\s*["']([^"']*)["']""")
+                .findAll(item.value)
+                .associate { match -> match.groupValues[1] to match.groupValues[2] }
+            val href = attrs["href"] ?: continue
+            val mediaType = attrs["media-type"]?.lowercase().orEmpty()
+            val kind = when {
+                mediaType.startsWith("image/") -> ResourceKind.IMAGE
+                mediaType.contains("css") -> ResourceKind.STYLESHEET
+                mediaType.contains("font") || mediaType.contains("ttf") ||
+                    mediaType.contains("otf") || mediaType.contains("woff") -> ResourceKind.FONT
+                mediaType.contains("javascript") || mediaType.contains("ecmascript") ->
+                    ResourceKind.SCRIPT
+                mediaType.contains("xhtml") || mediaType.contains("html") ||
+                    mediaType.contains("xml") -> ResourceKind.DOCUMENT
+                else -> ResourceKind.OTHER
+            }
+            out[href] = kind
+        }
+        return out
+    }
+
+    /** `dc:<tag>` element text, or the EPUB2 `<meta name="dc:tag">` form. */
+    private fun opfValue(opfXml: String, tag: String): String? {
+        val element = Regex("""(?is)<(?:[\w.-]+:)?$tag\b[^>]*>(.*?)</(?:[\w.-]+:)?$tag\s*>""")
+            .find(opfXml)?.groupValues?.get(1)
+        val meta = Regex("""(?is)<meta\b[^>]*name\s*=\s*["']dc:$tag["'][^>]*>""")
+            .find(opfXml)
+            ?.value
+            ?.let { Regex("""content\s*=\s*["']([^"']*)["']""").find(it)?.groupValues?.get(1) }
+        return (element ?: meta)
+            ?.replace(Regex("(?s)<[^>]*>"), "")
+            ?.replace(Regex("[\\s\\u00A0]+"), " ")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+}

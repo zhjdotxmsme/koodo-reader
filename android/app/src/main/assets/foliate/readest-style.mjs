@@ -278,44 +278,57 @@ var getDialogueHighlightStyles = (viewSettings, themeCode) => {
   }` : ""}
 `;
 };
-var getColorStyles = (overrideColor, invertImgColorInDark, themeCode, backgroundTextureId, isEink) => {
-  const { bg, fg, primary, isDarkMode } = themeCode;
+var getColorStyles = (overrideColor, invertImgColorInDark, themeCode, backgroundTextureId, isEink, isFixedLayout = false) => {
+  const { bg, fg, primary, isDarkMode: themeIsDark } = themeCode;
   const hasBackgroundTexture = !!backgroundTextureId && backgroundTextureId !== "none";
   const overrideBg = hasBackgroundTexture ? "transparent" : bg;
+  // A fixed-layout book (a comic, a picture book) is a set of IMAGES. Its
+  // pages carry their own colours, and painting the page behind them dark
+  // turns a white manga page into a grey one — the whole book looks dirty.
+  //
+  // So for a fixed-layout book the theme is NOT applied: the colour scheme
+  // is pinned to light (so the browser does not tint the images), and the
+  // author's own colours are left alone.
+  const isDarkMode = isFixedLayout ? false : themeIsDark;
+  // The author's colours win on a fixed-layout book, so the "override" switch
+  // is off there regardless of what the reader chose.
+  const override = isFixedLayout ? false : overrideColor;
   const colorStyles = `
     html {
       --bg-texture-id: ${backgroundTextureId};
       --theme-bg-color: ${bg};
       --theme-fg-color: ${fg};
       --theme-primary-color: ${primary};
-      --override-color: ${overrideColor};
+      --override-color: ${override};
       color-scheme: ${isDarkMode ? "dark" : "light"};
     }
+    ${isFixedLayout ? "" : `
     html, body {
       color: ${fg};
-    }
+    }`}
     ${isEink ? getEinkSelectionStyles() : isDarkMode ? getDarkSelectionStyles(primary) : ""}
     html[has-background], body[has-background] {
       --background-set: var(--theme-bg-color);
     }
+    ${isFixedLayout ? "" : `
     html {
       background-color: var(--theme-bg-color, transparent);
       background: var(--background-set, none);
     }
     body {
       ${isEink ? `background-color: ${bg} !important;` : ""}
-    }
+    }`}
     section, aside, blockquote, article, nav, header, footer, main, figure,
     div, p, font, h1, h2, h3, h4, h5, h6, li, span {
-      ${overrideColor ? `background-color: ${overrideBg} !important;` : ""}
-      ${overrideColor ? `color: ${fg} !important;` : ""}
-      ${overrideColor ? `border-color: ${fg} !important;` : ""}
+      ${override ? `background-color: ${overrideBg} !important;` : ""}
+      ${override ? `color: ${fg} !important;` : ""}
+      ${override ? `border-color: ${fg} !important;` : ""}
     }
     pre, span { /* inline code blocks */
-      ${overrideColor ? `background-color: ${overrideBg} !important;` : ""}
+      ${override ? `background-color: ${overrideBg} !important;` : ""}
     }
     a:any-link {
-      ${overrideColor ? `color: ${primary} !important;` : isDarkMode ? `color: lightblue;` : ""}
+      ${override ? `color: ${primary} !important;` : isDarkMode ? `color: lightblue;` : ""}
     }
     /* left off hovered links, so a book's own a:hover style applies (#6859) */
     a:any-link:where(:not(:hover)) {
@@ -386,6 +399,7 @@ var getColorStyles = (overrideColor, invertImgColorInDark, themeCode, background
       ${isDarkMode && overrideColor ? `background-color: color-mix(in srgb, ${bg} 80%, #000);` : ""}
     }
     /* override inline hardcoded text color */
+    ${isFixedLayout ? "" : `
     font[color="#000000"], font[color="#000"], font[color="black"],
     font[color="rgb(0,0,0)"], font[color="rgb(0, 0, 0)"],
     *[style*="color: rgb(0,0,0)"], *[style*="color: rgb(0, 0, 0)"],
@@ -393,7 +407,7 @@ var getColorStyles = (overrideColor, invertImgColorInDark, themeCode, background
     *[style*="color:rgb(0,0,0)"], *[style*="color:rgb(0, 0, 0)"],
     *[style*="color:#000"], *[style*="color:#000000"], *[style*="color:black"] {
       color: ${fg} !important;
-    }
+    }`}
     ${isDarkMode && !overrideColor ? getDarkModeLightBackgroundOverrides(bg) : ""}
     /* for the Gutenberg eBooks */
     #pg-header * {
@@ -1013,7 +1027,9 @@ var getStyles = (viewSettings, themeCode, customFonts = []) => {
     viewSettings.invertImgColorInDark,
     themeCode,
     viewSettings.backgroundTextureId,
-    viewSettings.isEink
+    viewSettings.isEink,
+    // A fixed-layout book keeps its own colours: see getColorStyles.
+    viewSettings.isFixedLayout === true
   );
   const translationStyles = getTranslationStyles(viewSettings);
   const warichuStyles = getWarichuStyles();

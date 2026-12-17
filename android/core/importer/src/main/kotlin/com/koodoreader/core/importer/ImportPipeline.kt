@@ -31,17 +31,61 @@ data class BookRecord(
     val charset: String? = null,
 )
 
-/** Per-book failure, isolated from the rest of the batch. */
-data class BookFailure(val name: String, val reason: String)
+/**
+ * Per-book import outcome, enriched beyond the `books` row.
+ *
+ * [stats] and [createdAt] are the fields the row cannot hold (see [Book]); they
+ * travel alongside the record so the persistence layer can write them to their
+ * own columns without re-measuring the file.
+ *
+ * [failure] is set when the import failed; in that case [record] carries only
+ * the file name, and nothing should be written to the library.
+ */
+data class ImportedBook(
+    val record: BookRecord,
+    val stats: BookStats.Stats = BookStats.Stats.UNKNOWN,
+    val createdAt: Long = 0L,
+    val cover: BookCover? = null,
+    val failure: ImportFailure? = null,
+) {
+    /** Whether the import produced a book that can be stored. */
+    val isSuccess: Boolean get() = failure == null
 
-/** Batch outcome of [ImportPipeline.process]. */
-data class ImportResult(
+    /** Domain view of this import, for callers that want the [Book] shape. */
+    fun toBook(coverPath: String? = null): Book = BookMapper.toBook(
+        record = record,
+        coverPath = coverPath,
+        totalChars = stats.totalChars,
+        totalChapters = stats.totalChapters,
+        createdAt = createdAt,
+    )
+}
+
+/** Per-book failure, isolated from the rest of the batch. */
+data class BookFailure(
+    val name: String,
+    val reason: String,
+    /** Typed cause for the UI; never null — an unclassifiable failure is [ImportError.UNKNOWN]. */
+    val error: ImportError = ImportError.UNKNOWN,
+)
+
+/**
+ * Batch outcome of [ImportPipeline.process].
+ *
+ * Named "batch" on purpose: [ImportResult] is the **single book** contract
+ * (one book in, one result out), and this is the aggregate of a whole batch.
+ */
+data class BatchImportResult(
     val records: List<BookRecord>,
     /** bookKey -> cover image (the host writes these into its `cover/` dir). */
     val covers: Map<String, BookCover>,
     val duplicates: Int,
     val unsupported: Int,
     val failures: List<BookFailure>,
+    /** bookKey -> measured stats, for the enrichment columns. */
+    val stats: Map<String, BookStats.Stats> = emptyMap(),
+    /** bookKey -> epoch millis the book was imported. */
+    val createdAt: Map<String, Long> = emptyMap(),
 ) {
     val imported: Int get() = records.size
 }
@@ -61,18 +105,83 @@ class ImportPipeline(
     private val pdfMetadataExtractor: ((File) -> BookMetadata?)? = null,
     /** Injectable EPUB package read; one result supplies both metadata and cover. */
     private val epubParser: (File) -> EpubResult = EpubBook::parse,
+    /**
+     * Measure character and chapter counts for each imported book.
+     *
+     * Injectable so tests can pin the numbers and so a future setting can turn
+     * the (potentially slow) full-text scan off. [BookStats.measure] never
+     * throws; a book it cannot measure is imported with unknown stats.
+     */
+    private val statsMeasurer: (File, BookFormat) -> BookStats.Stats = BookStats::measure,
+    /**
+     * Whether a missing table of contents fails the import.
+     *
+     * Off by default: an EPUB whose TOC cannot be resolved is still readable —
+     * the reader falls back to file-name chapter labels — so refusing it would
+     * cost the user a readable book. The verdict is still reported through
+     * [BookFailure.error] when this is on.
+     */
+    private val rejectBrokenToc: Boolean = false,
 ) {
     private data class PreparedImport(
         val outcome: ImportOutcome,
         val cover: BookCover? = null,
+        val stats: BookStats.Stats = BookStats.Stats.UNKNOWN,
+        val createdAt: Long = 0L,
     )
 
-    /** Import one book and return the existing row unchanged for a duplicate. */
+    /**
+     * Import one book and return the existing row unchanged for a duplicate.
+     *
+     * Kept as-is for the existing callers and tests; [importBookDetailed] is
+     * the variant that also carries the measurements and the cover bytes.
+     */
     suspend fun importBook(
         book: BookSource,
         booksOut: File,
         existingBook: (suspend (String) -> BookRecord?) = { null },
     ): ImportOutcome = importInternal(book, booksOut, existingBook).outcome
+
+    /**
+     * Import one book, returning the row plus the measurements and the cover
+     * bytes, so the caller can persist all of it without re-reading the file.
+     *
+     * A duplicate comes back as a success carrying the **existing** row — the
+     * book is already in the library, which is not an error.
+     */
+    suspend fun importBookDetailed(
+        book: BookSource,
+        booksOut: File,
+        existingBook: (suspend (String) -> BookRecord?) = { null },
+    ): ImportedBook {
+        val prepared = importInternal(book, booksOut, existingBook)
+        val outcome = prepared.outcome
+        return when (outcome) {
+            is ImportOutcome.Success -> ImportedBook(
+                record = outcome.record,
+                stats = prepared.stats,
+                createdAt = prepared.createdAt,
+                cover = prepared.cover,
+            )
+            is ImportOutcome.Failure -> ImportedBook(
+                // A failure has no row; the record carries the file name, so
+                // the caller can still report which file failed.
+                record = BookRecord(
+                    key = "",
+                    name = book.name,
+                    author = null,
+                    description = null,
+                    md5 = "",
+                    format = null,
+                    publisher = null,
+                    size = null,
+                    page = null,
+                    path = null,
+                ),
+                failure = outcome.reason,
+            )
+        }
+    }
 
     /**
      * Import a batch while retaining the original result shape. [existingMd5]
@@ -85,10 +194,18 @@ class ImportPipeline(
         existingMd5: (suspend (String) -> Boolean) = { false },
         onProgress: ((processed: Int, total: Int) -> Unit)? = null,
         existingRecord: (suspend (String) -> BookRecord?)? = null,
-    ): ImportResult {
+        /**
+         * Called with the file's display name before it is processed, so the
+         * host can show "now importing X" instead of a bare counter. Optional
+         * and defaulted so existing call sites and tests are unaffected.
+         */
+        onBookStarted: ((name: String) -> Unit)? = null,
+    ): BatchImportResult {
         val seenThisBatch = HashMap<String, BookRecord>(minOf(pending.size, BookRules.MAX_FILES))
         val records = ArrayList<BookRecord>(pending.size)
         val covers = LinkedHashMap<String, BookCover>(pending.size)
+        val stats = LinkedHashMap<String, BookStats.Stats>(pending.size)
+        val createdAt = LinkedHashMap<String, Long>(pending.size)
         val failures = ArrayList<BookFailure>()
         var duplicates = 0
         var unsupported = 0
@@ -97,6 +214,7 @@ class ImportPipeline(
         for (book in pending) {
             if (taken >= BookRules.MAX_FILES) continue
             taken++
+            onBookStarted?.invoke(book.name)
             var uncommitted: BookRecord? = null
             try {
                 val prepared = importInternal(book, booksOut) { md5 ->
@@ -106,7 +224,13 @@ class ImportPipeline(
                     is ImportOutcome.Failure -> {
                         when (outcome.reason) {
                             is ImportFailure.Unsupported, ImportFailure.Unknown -> unsupported++
-                            else -> failures.add(BookFailure(book.name, failureMessage(outcome.reason)))
+                            else -> failures.add(
+                                BookFailure(
+                                    name = book.name,
+                                    reason = failureMessage(outcome.reason),
+                                    error = outcome.reason.toImportError(),
+                                ),
+                            )
                         }
                     }
                     is ImportOutcome.Success -> {
@@ -122,6 +246,8 @@ class ImportPipeline(
                                 seenThisBatch[record.md5] = record
                                 records.add(record)
                                 prepared.cover?.let { covers[record.key] = it }
+                                if (prepared.stats.isKnown) stats[record.key] = prepared.stats
+                                if (prepared.createdAt > 0L) createdAt[record.key] = prepared.createdAt
                             }
                             uncommitted = null
                         }
@@ -136,12 +262,18 @@ class ImportPipeline(
                 uncommitted?.let { record ->
                     runCatching { deleteCopiedFile(record) }.exceptionOrNull()?.let(e::addSuppressed)
                 }
-                failures.add(BookFailure(book.name, e.message?.take(200) ?: "error"))
+                failures.add(
+                    BookFailure(
+                        name = book.name,
+                        reason = e.message?.take(200) ?: "error",
+                        error = ImportFailure.Io(e.message ?: "error").toImportError(),
+                    ),
+                )
             }
             onProgress?.invoke(taken, pending.size)
         }
 
-        return ImportResult(records, covers, duplicates, unsupported, failures)
+        return BatchImportResult(records, covers, duplicates, unsupported, failures, stats, createdAt)
     }
 
     private suspend fun importInternal(
@@ -175,7 +307,7 @@ class ImportPipeline(
             val format = when (detection) {
                 is FormatDetection.Supported -> detection.format
                 is FormatDetection.Unsupported -> return PreparedImport(
-                    ImportOutcome.Failure(ImportFailure.Unsupported(detection.reason)),
+                    ImportOutcome.Failure(ImportFailure.Unsupported(detection.reason, detection.format)),
                 )
                 FormatDetection.Unknown -> return PreparedImport(
                     ImportOutcome.Failure(ImportFailure.Unknown),
@@ -190,6 +322,22 @@ class ImportPipeline(
                 deleteFile(stored.file)
                 copied = null
                 return PreparedImport(ImportOutcome.Success(existing, duplicate = true))
+            }
+
+            // Typed pre-checks on the copied file: DRM, encoding, container
+            // integrity. Each returns null when it has no verdict, so a book is
+            // only refused on positive evidence.
+            val diagnostic = ImportDiagnostics.probeDrm(stored.file)
+                ?: if (ImportDiagnostics.needsEncodingProbe(format)) {
+                    ImportDiagnostics.probeEncoding(stored.file)
+                } else {
+                    null
+                }
+                ?: ImportDiagnostics.probeCorrupted(stored.file, format)
+            if (diagnostic != null) {
+                deleteFile(stored.file)
+                copied = null
+                return PreparedImport(ImportOutcome.Failure(diagnostic))
             }
 
             val fallbackName = BookRules.bookNameFromFile(book.name)
@@ -243,7 +391,23 @@ class ImportPipeline(
                 }
             }
             copied = null
-            return PreparedImport(ImportOutcome.Success(record, duplicate = false), cover)
+            // TOC verdict: only fatal when the caller asked for it (see
+            // [rejectBrokenToc]). A book with an unreadable TOC is still
+            // readable — the reader falls back to file-name chapter labels.
+            if (rejectBrokenToc && format == BookFormat.EPUB) {
+                ImportDiagnostics.probeToc(stored.file)?.let { broken ->
+                    deleteFile(stored.file)
+                    return PreparedImport(ImportOutcome.Failure(broken))
+                }
+            }
+            val measured = runCatching { statsMeasurer(stored.file, format) }
+                .getOrElse { BookStats.Stats.UNKNOWN }
+            return PreparedImport(
+                outcome = ImportOutcome.Success(record, duplicate = false),
+                cover = cover,
+                stats = measured,
+                createdAt = clock(),
+            )
         } catch (e: CancellationException) {
             copied?.let { file ->
                 runCatching { deleteFile(file) }.exceptionOrNull()?.let(e::addSuppressed)
@@ -275,5 +439,12 @@ class ImportPipeline(
         is ImportFailure.InsufficientSpace ->
             "insufficient space: ${failure.required} bytes required, ${failure.available} available"
         is ImportFailure.Io -> failure.message
+        is ImportFailure.DrmProtected ->
+            "DRM protected (encryptionType=${failure.encryptionType})"
+        is ImportFailure.EncodingUndecodable ->
+            "text encoding not recognised (tried ${failure.probed.joinToString()})"
+        is ImportFailure.Corrupted -> "corrupted file: ${failure.detail}"
+        is ImportFailure.PermissionLost -> "source unreadable: ${failure.detail}"
+        is ImportFailure.BrokenToc -> "broken table of contents: ${failure.detail}"
     }
 }

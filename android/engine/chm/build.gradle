@@ -1,0 +1,43 @@
+// engine/chm — CHM（Compiled HTML Help，ITSF/ITSP 复合文档 + LZX 压缩块）的
+// 原生解析器（P0-2 补强卡）。
+//
+// PURE KOTLIN JVM MODULE（与 :engine:fb2 / :engine:htmlbook 同一约定）：
+//  - 零外部运行时依赖：ITSF/ITSP 目录是几十行的字节序解析，LZX 解压器是
+//    按 LZX 规范（对照 libmspack 的 lzxd.c 行为）手写的 canonical Huffman
+//    解码，不引 7-Zip-JBinding（避免 .so 的 16 KB 页对齐与体积问题）；
+//  - 与阅读器解耦：本模块只产出 `List<TextBlock>`（"文件 → 块"生产者），
+//    分页/CFI/渲染由 :app 的 ReaderSession 统一承担。
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+dependencies {
+    // 扁平化器（HtmlFlattener/HtmlEntities）与块模型：CHM 的每个 HTML
+    // topic 与 EPUB 的 XHTML 章节走同一条 D0 扁平化管线。
+    api project(':engine:layout')
+    // 单文件 HTML → TextBlock 的封装（编码探测 + <title> 提取）——topic
+    // 就是单文件 HTML，直接复用而不是再写一份。
+    api project(':engine:htmlbook')
+    // 编码探测/解码（GBK/Big5/UTF-8…）：中文 CHM 的 topic 多为 GB2312/GBK。
+    api project(':engine:text')
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat 'full'
+    }
+}

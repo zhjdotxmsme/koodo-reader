@@ -61,7 +61,8 @@ object MobiParser {
 
         val metadata = readMetadata(db, record0, header, exth)
 
-        val text = readText(db, header)
+        val decoded = readText(db, header)
+        val text = decoded.text
 
         val resources = extractResources(db, header)
         val cover = resolveCover(resources, header, exth)
@@ -75,6 +76,10 @@ object MobiParser {
             encoding = header.encodingName,
             pdbName = db.name,
             kf8 = metadata.kf8,
+            // The directory is read from the decoded text: a MOBI stores its
+            // anchors there, and the byte offsets they carry have to be
+            // converted into character offsets.
+            toc = MobiToc.parse(text, byteToChar = { byteOffset -> decoded.offsets.charOffsetOf(byteOffset) }),
         )
     }
 
@@ -154,7 +159,7 @@ object MobiParser {
 
     // ---- text --------------------------------------------------------------
 
-    private fun readText(db: PalmDatabase, header: MobiHeader): String {
+    private fun readText(db: PalmDatabase, header: MobiHeader): TextWithOffsets {
         val huffCdicDecompressor: ((ByteArray) -> ByteArray)? = if (header.isHuffCdic) {
             val first = header.huffcdicIndex
             val count = header.numHuffcdicRecords
@@ -207,7 +212,13 @@ object MobiParser {
         // a record boundary and would corrupt if each record were decoded alone.
         val text = String(raw, header.charset)
         // Leading NUL padding is never meaningful content.
-        return text.trimStart('\u0000')
+        val trimmed = text.trimStart('\u0000')
+        return TextWithOffsets(
+            text = trimmed,
+            // The NULs that were trimmed sat in front of every character, so
+            // the character offsets shift by exactly that many.
+            offsets = ByteToCharOffsets(raw, header.charset, trimmedStart = text.length - trimmed.length),
+        )
     }
 
     /**

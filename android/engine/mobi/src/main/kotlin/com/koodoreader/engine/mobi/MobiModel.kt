@@ -105,6 +105,14 @@ data class MobiBook(
     /** PalmDB database name (the 32-byte NUL-padded header field). */
     val pdbName: String = "",
     val kf8: Boolean = false,
+    /**
+     * The book's table of contents, read from the text stream.
+     *
+     * The entries carry **character** offsets into [text] — the same
+     * coordinate system the reader positions in, so a directory entry and the
+     * reading position are directly comparable.
+     */
+    val toc: List<MobiTocEntry> = emptyList(),
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is MobiBook && metadata == other.metadata &&
@@ -128,3 +136,21 @@ private fun ByteArray?.contentEqualsNullable(other: ByteArray?): Boolean = when 
     other == null -> false
     else -> contentEquals(other)
 }
+
+/**
+ * One table-of-contents entry of a MOBI book.
+ *
+ * @param startOffset character offset of the entry's position in the text.
+ * @param endOffset character offset just past the entry's section, or -1 when
+ *   the next entry's start was not known.
+ * @param level nesting depth, 1 = top level.
+ * @param anchor the `id` of the anchor element in the text, when the entry
+ *   points at one (`<a filepos="…">` → the enclosing `<mbp:toc>` anchor).
+ */
+data class MobiTocEntry(
+    val title: String,
+    val startOffset: Int,
+    val endOffset: Int = -1,
+    val level: Int = 1,
+    val anchor: String? = null,
+)

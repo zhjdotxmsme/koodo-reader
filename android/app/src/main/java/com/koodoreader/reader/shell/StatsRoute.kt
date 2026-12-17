@@ -55,8 +55,9 @@ fun StatsRoute(
         viewModelFactory {
             initializer {
                 val db = KoodoDatabaseProvider.get(app)
+                val prefs = StatsPrefs(app)
                 StatsViewModel(
-                    repository = ReadingSessionWiring.repository(app),
+                    repository = StatsWiring.repository(app),
                     booksReadProvider = { db.bookDao().count().toInt() },
                     progressProvider = { ReaderProgressPrefs(app).allFractions() },
                     todayProvider = {
@@ -74,6 +75,10 @@ fun StatsRoute(
                     zoneOffsetProvider = {
                         java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
                     },
+                    goalsProvider = { prefs.loadGoals() },
+                    manualStats = StatsWiring.manualStats(app),
+                    // P1-7：私密书不计入统计（D-ST-02）——load() 协程里查 DAO。
+                    privateKeysProvider = { db.bookDao().privateKeys().toSet() },
                 )
             }
         }
@@ -87,6 +92,7 @@ fun StatsRoute(
         onClose = onBack,
         onChartTabSelected = viewModel::selectChartTab,
         onRangeSelected = viewModel::selectRange,
+        onYearSelected = viewModel::selectYear,
         showClose = showClose,
     )
 }

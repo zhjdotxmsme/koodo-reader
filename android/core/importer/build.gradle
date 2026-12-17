@@ -27,6 +27,23 @@ dependencies {
     implementation project(':core:archive')
     implementation project(':engine:layout')
     implementation project(':engine:mobi')
+    // Charset detection for plain-text books (ImportDiagnostics.probeEncoding)
+    // and the DRM verdict for MOBI/AZW (probeDrm). :engine:text already depends
+    // on :engine:layout, so this adds no cycle.
+    implementation project(':engine:text')
+    // The markup converters (FB2 / DOCX / HTML), for the formats that are
+    // turned into the EPUB-like internal structure.
+    implementation project(':engine:fb2')
+    implementation project(':engine:docx')
+    implementation project(':engine:htmlbook')
+    // CHM (P0-2 补强): ITSF/ITSP + LZX in pure Kotlin — the format Android
+    // reads natively while the desktop app cannot (NATIVE_ONLY in
+    // scripts/check-import-rules.js).
+    implementation project(':engine:chm')
+    // Coroutines: the import contract is suspend-based and streams progress as
+    // a Flow (BookImporter.importAll), so the host can import while it
+    // enumerates instead of waiting for a whole folder to be walked.
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.1'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     // `runBlocking` for the suspend pipeline API (JUnit 5 cannot invoke a

@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import com.koodoreader.core.designsystem.PageTransition
 import com.koodoreader.core.designsystem.MotionTokens
 import com.koodoreader.reader.shell.ReaderContentInsets
 import com.koodoreader.core.ui.theme.KoodoMotion
@@ -50,11 +51,15 @@ fun NativeTextReaderScreen(
     modifier: Modifier = Modifier,
     fontScale: Float = 1f,
     layoutOptions: PaginatorOptions = PaginatorOptions(),
+    /** How a page turn is animated. */
+    pageTransition: PageTransition = PageTransition.SLIDE,
     annotationStore: AnnotationStore = NoOpAnnotationStore,
     notesForHighlights: List<NoteEntity> = emptyList(),
     control: TextReaderScreenControl? = null,
     onLocationChanged: (TextLocation, ReaderFrame?) -> Unit = { _, _ -> },
     onLineSelected: (Offset) -> Unit = {},
+    /** Visible top in layout coordinates while scrolled (P0-7 popup follow). */
+    onScrollTopPx: (Float) -> Unit = {},
     onToggleChrome: () -> Unit = {},
     /**
      * Whether the reader page is in dark mode. Drives the highlight tint:
@@ -190,33 +195,79 @@ fun NativeTextReaderScreen(
                 // 自绘分页排版属引擎层，不引入 Pager；targetState 直接取
                 // ReaderView，出场帧仍渲染旧页内容。
                 var turnForward by remember { mutableStateOf(true) }
-                AnimatedContent(
-                    targetState = view,
-                    transitionSpec = {
-                        val dir = if (turnForward) 1 else -1
-                        (slideInHorizontally(tween(MotionTokens.PAGE, easing = KoodoMotion.Decelerate)) { it / 4 * dir } +
-                            fadeIn(tween(MotionTokens.PAGE, easing = KoodoMotion.Decelerate)))
-                            .togetherWith(
-                                slideOutHorizontally(tween(MotionTokens.PAGE, easing = KoodoMotion.Decelerate)) { -it / 4 * dir } +
-                                    fadeOut(tween(MotionTokens.PAGE, easing = KoodoMotion.Decelerate)),
-                            )
+                // The page-turn controller: it decides what a tap means while
+                // an animation is running, so a quick second tap is queued
+                // rather than starting a second animation (which would draw
+                // two pages at once — the after-image the acceptance case
+                // forbids).
+                val turnController = rememberPageTurnController(
+                    transition = pageTransition,
+                    onTurn = { forward ->
+                        if (forward) viewModel.goNext() else viewModel.goPrevious()
+                        readerView = viewModel.readerView()
+                        onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
                     },
-                    label = "pageTurn",
-                ) { pageView ->
+                )
+                // The turn is drawn by hand, so the old page and the new page
+                // are on screen together and the offsets decide which one
+                // moves. The old page is only available when it is in the
+                // current layout — a turn that crosses a chapter rebuilds it,
+                // and then only the new page is drawn.
+                val previousView = remember(view) {
+                    val previousPage = view.page - 1
+                    if (previousPage < 0) {
+                        null
+                    } else {
+                        view.layout.lines.firstOrNull { it.page == previousPage }?.let { _ ->
+                            view.copy(page = previousPage)
+                        }
+                    }
+                }
+                PageTurnHost(
+                    transition = pageTransition,
+                    direction = if (turnForward) 1 else -1,
+                    hasPrevious = previousView != null,
+                    controller = turnController,
+                    previous = {
+                        previousView?.let { old ->
+                            TextPageView(
+                                view = old,
+                                canGoNext = false,
+                                canGoPrevious = false,
+                                highlightBlockColors = NativeNoteHighlights.blockColorsForPage(
+                                    notesForHighlights,
+                                    old.layout,
+                                    old.page,
+                                    readerPageIsDark,
+                                ),
+                                sidemarkColors = NativeNoteHighlights.noteMarkColorsForPage(
+                                    notesForHighlights,
+                                    old.layout,
+                                    old.page,
+                                    readerPageIsDark,
+                                ),
+                                pageImages = pageImages,
+                                // The old page is on its way out: it must not
+                                // turn the page itself.
+                                onPageTurn = { },
+                            )
+                        }
+                    },
+                    next = {
                     TextPageView(
-                        view = pageView,
+                        view = view,
                         canGoNext = view.hasNextPage || viewModel.hasNextChapter(),
                         canGoPrevious = view.hasPrevPage || viewModel.hasPreviousChapter(),
                         highlightBlockColors = NativeNoteHighlights.blockColorsForPage(
                             notesForHighlights,
-                            pageView.layout,
-                            pageView.page,
+                            view.layout,
+                            view.page,
                             readerPageIsDark,
                         ),
                         sidemarkColors = NativeNoteHighlights.noteMarkColorsForPage(
                             notesForHighlights,
-                            pageView.layout,
-                            pageView.page,
+                            view.layout,
+                            view.page,
                             readerPageIsDark,
                         ),
                         pageImages = pageImages,
@@ -231,13 +282,18 @@ fun NativeTextReaderScreen(
                         },
                         onPageTurn = { forward ->
                             turnForward = forward
-                            if (forward) viewModel.goNext() else viewModel.goPrevious()
-                            readerView = viewModel.readerView()
-                            onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
+                            // The controller decides whether the turn happens
+                            // now or is queued behind a running animation.
+                            if (turnController.request(forward)) {
+                                if (forward) viewModel.goNext() else viewModel.goPrevious()
+                                readerView = viewModel.readerView()
+                                onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
+                            }
                         },
                         onToggleChrome = onToggleChrome,
                     )
-                }
+                    }
+                )
             }
             PageRenderMode.SCROLL -> {
                 val scrollHighlights = NativeNoteHighlights.blockColorsForLayout(
@@ -263,6 +319,7 @@ fun NativeTextReaderScreen(
                         )
                         onLineSelected(at)
                     },
+                    onScrollTopPx = onScrollTopPx,
                 )
             }
         }

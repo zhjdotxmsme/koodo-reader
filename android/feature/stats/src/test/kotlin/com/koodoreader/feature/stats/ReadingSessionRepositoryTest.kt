@@ -22,12 +22,14 @@ class ReadingSessionRepositoryTest {
         zoneOffsetMinutes: Int = 0,
         idleTimeoutMillis: Long = ReadingSessionRepository.DEFAULT_IDLE_TIMEOUT_MILLIS,
         flushIntervalMillis: Long = ReadingSessionRepository.DEFAULT_FLUSH_INTERVAL_MILLIS,
+        maxPageSeconds: Long = ReadingSessionRepository.DEFAULT_MAX_PAGE_SECONDS,
     ) = ReadingSessionRepository(
         store = store,
         zoneOffsetMinutes = { zoneOffsetMinutes },
         nowMillis = { now },
         idleTimeoutMillis = idleTimeoutMillis,
         flushIntervalMillis = flushIntervalMillis,
+        maxPageSeconds = maxPageSeconds,
     )
 
     @Test
@@ -219,5 +221,85 @@ class ReadingSessionRepositoryTest {
     fun `splitAcrossDays ignores empty and reversed spans`() {
         assertTrue(ReadingSessionRepository.splitAcrossDays(10L, 10L) { 0 }.isEmpty())
         assertTrue(ReadingSessionRepository.splitAcrossDays(20L, 10L) { 0 }.isEmpty())
+    }
+
+    // ── anti-idle cap (D-ST-01 防挂机, P1-8) ────────────────────────────────
+
+    @Test
+    fun `a single stretch stops accumulating at the cap`() = runBlocking {
+        val repository = repository(maxPageSeconds = 600L)
+        now = 0L
+        repository.begin("book-a")
+        // 10 个 120s tick = 1200s，封顶 600s。
+        repeat(10) {
+            now += 120_000L
+            repository.tick()
+        }
+        repository.end()
+
+        assertEquals(600L, store.loadAll().sumOf { it.seconds })
+    }
+
+    @Test
+    fun `re-begin resets the cap counter`() = runBlocking {
+        val repository = repository(maxPageSeconds = 600L)
+        now = 0L
+        repository.begin("book-a")
+        now += 600_000L
+        repository.tick() // 恰好到 600s 封顶
+        // 换书重新开始：计数器清零，新的 600s 又可用。
+        repository.begin("book-b")
+        now += 600_000L
+        repository.tick()
+        repository.end()
+
+        val byBook = store.loadAll().groupBy { it.bookKey }
+        assertEquals(600L, byBook.getValue("book-a").sumOf { it.seconds })
+        assertEquals(600L, byBook.getValue("book-b").sumOf { it.seconds })
+    }
+
+    @Test
+    fun `idle break restarts the cap without crediting the gap`() = runBlocking {
+        val repository = repository(maxPageSeconds = 600L, idleTimeoutMillis = 120_000L)
+        now = 0L
+        repository.begin("book-a")
+        now += 600_000L
+        repository.tick() // 封顶 600s
+        now += 5 * 60_000L // idle：不记时，断开重开
+        repository.tick()
+        now += 300_000L
+        repository.tick() // 新停留段 300s（计数器已重置）
+        repository.end()
+
+        assertEquals(900L, store.loadAll().sumOf { it.seconds })
+    }
+
+    @Test
+    fun `cap zero means unlimited`() = runBlocking {
+        val repository = repository(maxPageSeconds = 0L)
+        now = 0L
+        repository.begin("book-a")
+        repeat(5) {
+            now += 600_000L
+            repository.tick()
+        }
+        repository.end()
+
+        assertEquals(3_000L, store.loadAll().sumOf { it.seconds })
+    }
+
+    @Test
+    fun `words still credit after the time cap`() = runBlocking {
+        val repository = repository(maxPageSeconds = 600L)
+        now = 0L
+        repository.begin("book-a")
+        now += 700_000L
+        repository.tick(wordsDelta = 100L) // 时间封顶，但翻页字数照记
+        repository.end()
+
+        val row = store.loadAll().single()
+        // 700s tick 只记 600s 时间，字数 100 照常入账。
+        assertEquals(600L, row.seconds)
+        assertEquals(100L, row.words)
     }
 }

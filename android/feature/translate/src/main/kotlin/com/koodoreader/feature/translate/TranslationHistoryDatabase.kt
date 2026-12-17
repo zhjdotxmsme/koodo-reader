@@ -17,10 +17,21 @@ import androidx.room.RoomDatabase
  * `Migration(n, n + 1)` containing the same `CREATE TABLE` Room derives here —
  * the DAO compiles against either database.
  */
-@Database(entities = [TranslationHistoryEntity::class], version = 1, exportSchema = false)
+@Database(
+    entities = [
+        TranslationHistoryEntity::class,
+        // P1-2: per-paragraph cache behind the full-text translation engine
+        // (「缓存命中直接返回 + 中断后可续，已翻译段落不重复请求」).
+        TranslationSegmentCacheEntity::class,
+    ],
+    version = 2,
+    exportSchema = false,
+)
 abstract class TranslationHistoryDatabase : RoomDatabase() {
 
     abstract fun historyDao(): TranslationHistoryDao
+
+    abstract fun segmentCacheDao(): TranslationSegmentCacheDao
 
     companion object {
         const val NAME = "koodo_translation_history.db"
@@ -34,7 +45,11 @@ abstract class TranslationHistoryDatabase : RoomDatabase() {
                     context.applicationContext,
                     TranslationHistoryDatabase::class.java,
                     NAME,
-                ).build().also { instance = it }
+                )
+                    // v1 devices (P6 build) get the segment cache table
+                    // additively — no history data is touched.
+                    .addMigrations(SEGMENT_CACHE_MIGRATION_1_2)
+                    .build().also { instance = it }
             }
     }
 }

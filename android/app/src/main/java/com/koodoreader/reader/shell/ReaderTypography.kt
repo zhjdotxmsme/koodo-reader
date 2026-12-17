@@ -91,6 +91,52 @@ object ReaderTypography {
      *   default applies.
      * @param firstLineIndent whether the reader's first-line indent is on.
      */
+    /**
+     * The native track's options, built from [ReaderSettings].
+     *
+     * This is the track's single entry point for typography: every value the
+     * engine sees comes from the settings, so the four independent margins,
+     * the column gap and the alignment choice reach the engine instead of
+     * being lost on the way.
+     *
+     * @param density display density — the settings are in dp and the engine
+     *   works in physical pixels.
+     * @param settings the reader's typography.
+     */
+    fun paginatorOptions(
+        density: Float,
+        settings: com.koodoreader.core.designsystem.ReaderSettings,
+    ): PaginatorOptions = PaginatorOptions(
+        columnsPerPage = if (settings.twoColumn) 2 else 1,
+        // The column gap is what separates two columns; without it the
+        // columns touch, which is what the desktop produced before the gap
+        // was configurable.
+        columnGapPx = settings.columnGap * density,
+        fontSizePx = settings.fontSize,
+        lineHeightMultiple = settings.lineHeight,
+        // The engine takes one horizontal and one vertical margin, so the
+        // four independent margins are averaged per axis: the engine's page
+        // geometry is symmetric, and the four-way control is the reader's
+        // side of the same numbers.
+        marginHorizontalPx = settings.marginHorizontal * density,
+        marginVerticalPx = settings.marginVertical * density,
+        paraSpacingPx = if (settings.paragraphSpacing > 0f) {
+            settings.paragraphSpacing * density
+        } else {
+            CjkTypography.PARAGRAPH_SPACING_DP * density
+        },
+        textAlign = ReaderSettingsAdapter.toLayoutAlign(settings),
+        firstLineIndentPx = if (settings.textIndent) {
+            firstLineIndentPx(settings.fontSize * density)
+        } else {
+            0f
+        },
+        letterSpacingPx = letterSpacingPx(density, 1f, settings.letterSpacing),
+        textJustify = TextJustify.INTER_IDEOGRAPH,
+        quantizeColumnToCells = true,
+        languageAwareWidowsOrphans = true,
+    )
+
     fun paginatorOptions(
         density: Float,
         fontScale: Float = 1f,

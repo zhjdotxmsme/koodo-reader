@@ -27,6 +27,7 @@ object FormatChapterLoaders {
             }
             "fb2" -> Fb2ChapterLoader.open(file)
             "docx" -> DocxChapterLoader.open(file)
+            "chm" -> ChmChapterLoader.open(file)
             "html", "htm", "xhtml", "xml", "mhtml", "mht" -> WebChapterLoader.open(file)
             else -> throw IllegalArgumentException("Unsupported text format: $format")
         }

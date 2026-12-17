@@ -16,6 +16,8 @@ class ReaderOverflowCatalogTest {
                 ReaderOverflowActionId.SHARE,
                 ReaderOverflowActionId.READING_OPTIONS,
                 ReaderOverflowActionId.NOTES,
+                // P1-5: manual sync lives at the end of both menus.
+                ReaderOverflowActionId.SYNC_NOW,
             ),
             ReaderOverflowCatalog.pdfIds(),
         )
@@ -27,7 +29,7 @@ class ReaderOverflowCatalogTest {
         assertFalse(ids.contains(ReaderOverflowActionId.BIONIC))
         assertFalse(ids.contains(ReaderOverflowActionId.TWO_COLUMN))
         assertEquals(ReaderOverflowActionId.READING_OPTIONS, ids.first())
-        assertEquals(ReaderOverflowActionId.ASK_AI, ids.last())
+        assertEquals(ReaderOverflowActionId.SYNC_NOW, ids.last())
     }
 
     @Test

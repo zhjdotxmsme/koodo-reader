@@ -32,10 +32,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.koodoreader.core.designsystem.ReaderSettings
 import com.koodoreader.core.designsystem.SpaceTokens
 import com.koodoreader.engine.feature.TextRule
 import com.koodoreader.engine.feature.TextRuleJson
@@ -58,6 +62,24 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
     var gesture by remember { mutableStateOf(gestureStore.load()) }
     var pattern by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
+    val readerSettingsStore = remember(context) { ReaderSettingsStore(context) }
+    val storedSettings by readerSettingsStore.settings
+        .collectAsStateWithLifecycle(initialValue = ReaderSettings())
+    // The panel shows the MERGED view: the old state owns the values the
+    // desktop's wire format carries (size, spacing), the stored settings own
+    // the rest (the four margins, the alignment, the column gap, the
+    // author-CSS switch). Showing only one of them would hide half the
+    // controls.
+    val mergedSettings = remember(state, storedSettings) {
+        ReaderSettingsAdapter.toSettings(
+            features = state,
+            // The indent is one of the values the old state cannot express,
+            // so it comes from the stored half.
+            firstLineIndent = storedSettings.textIndent,
+            stored = storedSettings,
+        )
+    }
+    val scope = rememberCoroutineScope()
     val selectionActionPrefs = remember(context) { SelectionMenuActionPrefs(context) }
     var selectionActions by remember(selectionActionPrefs) {
         mutableStateOf(selectionActionPrefs.load())
@@ -253,6 +275,34 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                 onChecked = { commit(state.copy(doublePage = it)) },
             )
 
+            // ---- the typography the reader's settings object holds ----
+            // The values the old feature state cannot express: the four
+            // independent margins, the alignment, the column gap and the
+            // author-CSS switch. They live in their own store, because the
+            // old state's shape is the desktop's wire format.
+            Text(t("Typography"), style = MaterialTheme.typography.titleMedium)
+            ReaderSettingsPanel(
+                settings = mergedSettings,
+                onChange = { next ->
+                    // A change may touch either half: the values the old state
+                    // carries are written back to it, the rest to the store.
+                    commit(
+                        state.copy(
+                            fontScale = ReaderFeatureCodec.snappedFontScale(
+                                next.fontSize / ReaderFeatureCodec.FONT_SIZE_DEFAULT
+                            ),
+                            lineHeightRatio = next.lineHeight,
+                            letterSpacingSp = next.letterSpacing,
+                            paragraphSpacingPx = next.paragraphSpacing,
+                            columnsPerPage = if (next.twoColumn) 2 else 1,
+                            marginHorizontalPx = next.marginHorizontal,
+                        ),
+                    )
+                    scope.launch { readerSettingsStore.save(next) }
+                },
+                modifier = Modifier.padding(bottom = SpaceTokens.md.dp),
+            )
+
             Text(t("PDF display"), style = MaterialTheme.typography.titleMedium)
             Text(
                 t("Also adjustable while reading"),
@@ -403,6 +453,27 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                             label = { Text(t(action.titleKey)) },
                         )
                     }
+                }
+            }
+
+            // P0-7: the shape of the annotation popup (纸片/气泡/便签/经典).
+            Spacer(Modifier.height(16.dp))
+            Text(t("Annotation popup"), style = MaterialTheme.typography.titleMedium)
+            val popupStyle = com.koodoreader.engine.annotate.AnnotationPopupStyle.fromKey(
+                state.annotationPopupStyle,
+            )
+            val popupStyleLabels = listOf(
+                com.koodoreader.engine.annotate.AnnotationPopupStyle.PAPER_SLIP to t("Paper slip"),
+                com.koodoreader.engine.annotate.AnnotationPopupStyle.BUBBLE to t("Bubble"),
+                com.koodoreader.engine.annotate.AnnotationPopupStyle.STICKY to t("Sticky note"),
+                com.koodoreader.engine.annotate.AnnotationPopupStyle.CLASSIC to t("Classic"),
+            )
+            popupStyleLabels.forEach { (candidate, label) ->
+                TextButton(
+                    onClick = { commit(state.copy(annotationPopupStyle = candidate.key)) },
+                    contentPadding = PaddingValues(0.dp),
+                ) {
+                    Text(label + if (popupStyle == candidate) " ✓" else "")
                 }
             }
 

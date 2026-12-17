@@ -501,6 +501,7 @@ class MainActivity : Activity() {
             "application/x-cbt" -> "cbt"
             "application/x-cb7" -> "cb7"
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.ms-htmlhelp" -> "chm"
             else -> "epub"
         }
     }

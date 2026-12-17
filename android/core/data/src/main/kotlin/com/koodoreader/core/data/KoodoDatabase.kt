@@ -33,7 +33,7 @@ import com.koodoreader.core.data.entity.WordEntity
         PluginEntity::class,
         WordEntity::class,
     ],
-    version = 1,
+    version = KoodoMigrations.VERSION_3,
     exportSchema = true,
 )
 abstract class KoodoDatabase : RoomDatabase() {

@@ -20,6 +20,9 @@ enum class TextAlign(val desktopValue: String) {
     JUSTIFY("Justify"),
 
     RIGHT("Right"),
+
+    /** Centred: both edges are ragged, the line sits in the middle. */
+    CENTER("Center"),
     ;
 
     companion object {

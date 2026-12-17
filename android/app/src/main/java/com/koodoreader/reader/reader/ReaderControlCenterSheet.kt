@@ -59,6 +59,8 @@ fun ReaderControlCenterSheet(
     onFeatureChange: (ReaderFeatureState) -> Unit,
     chromeState: ReaderChromeUiState,
     onChromeState: (ReaderChromeUiState) -> Unit,
+    headerConfig: HeaderChromeConfig,
+    onHeaderConfig: (HeaderChromeConfig) -> Unit,
     marginDp: Int,
     onMarginDp: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -135,12 +137,20 @@ fun ReaderControlCenterSheet(
                         state = state,
                         onChange = onFeatureChange,
                     )
-                    ReaderControlCenterTab.ADVANCED -> AdvancedSection(
-                        state = state,
-                        onChange = onFeatureChange,
-                        chromeState = chromeState,
-                        onChromeState = onChromeState,
-                    )
+                    ReaderControlCenterTab.ADVANCED -> Column {
+                        AdvancedSection(
+                            state = state,
+                            onChange = onFeatureChange,
+                            chromeState = chromeState,
+                            onChromeState = onChromeState,
+                        )
+                        Spacer(Modifier.height(SpaceTokens.lg.dp))
+                        // P0-5: the configurable header/footer bar.
+                        HeaderChromeSection(
+                            config = headerConfig,
+                            onChange = onHeaderConfig,
+                        )
+                    }
                 }
             }
         }

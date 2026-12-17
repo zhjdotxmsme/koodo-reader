@@ -143,8 +143,36 @@ class ImportPipelineTest {
     }
 
     @Test
-    fun `epub without cover still imports (no cover in map)`() = runBlocking {
-        val noCover = makeEpub("plain.epub")
+    fun `onBookStarted reports each file before it is processed`() = runBlocking {
+        // The host shows "now importing X"; it needs the name before the work
+        // starts, not after, or a slow file looks like a stalled counter.
+        val started = mutableListOf<String>()
+        val result = pipeline.process(
+            listOf(
+                pending("one.txt", src("one.txt", byteArrayOf(1))),
+                pending("two.txt", src("two.txt", byteArrayOf(2))),
+            ),
+            booksOut,
+            onBookStarted = { started.add(it) },
+        )
+        assertEquals(2, result.imported)
+        assertEquals(listOf("one.txt", "two.txt"), started)
+    }
+
+    @Test
+    fun `onBookStarted is optional and does not change the result`() = runBlocking {
+        val input = listOf(pending("only.txt", src("only.txt", byteArrayOf(3))))
+        val withHook = pipeline.process(input, booksOut, onBookStarted = {})
+        val withoutHook = pipeline.process(
+            listOf(pending("only2.txt", src("only2.txt", byteArrayOf(4)))),
+            booksOut,
+        )
+        assertEquals(1, withHook.imported)
+        assertEquals(1, withoutHook.imported)
+    }
+
+    @Test
+    fun `epub without cover still imports (no cover in map)`() = runBlocking {        val noCover = makeEpub("plain.epub")
         val result = pipeline.process(listOf(pending("plain.epub", noCover)), booksOut)
         assertEquals(1, result.imported)
         assertFalse(result.covers.values.any { it.extension.isNotBlank() })

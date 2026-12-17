@@ -29,4 +29,12 @@ interface BookDao {
 
     @Query("SELECT COUNT(*) FROM books")
     suspend fun count(): Long
+
+    /** 全部私密书的 key（P1-7：统计过滤 / 备份排除用）。 */
+    @Query("SELECT `key` FROM books WHERE is_private = 1")
+    suspend fun privateKeys(): List<String>
+
+    /** 私密标记切换。 */
+    @Query("UPDATE books SET is_private = :isPrivate WHERE `key` = :key")
+    suspend fun setPrivate(key: String, isPrivate: Boolean)
 }

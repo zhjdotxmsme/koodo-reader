@@ -134,6 +134,10 @@ include ':engine:htmlbook'
 // Native DOCX (WordprocessingML subset) converter (P5.5d) — IMPLEMENTED
 // (DocxDocument: OOXML zip → document.xml → blocks); registered below.
 include ':engine:docx'
+// Native CHM (Compiled HTML Help) converter (P0-2 补强) — ITSF/ITSP 复合
+// 文档 + LZX 解压（手写，无 .so）+ topic → TextBlock，与 EPUB 同一条
+// D0 扁平化管线。
+include ':engine:chm'
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

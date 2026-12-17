@@ -33,6 +33,7 @@ class NativeTextSession(
             viewportHeightPx = height,
             marginHorizontalPx = options.marginHorizontalPx,
             marginVerticalPx = options.marginVerticalPx,
+            columnGapPx = options.columnGapPx,
             fontSizePx = options.fontSizePx,
             lineHeightMultiple = options.lineHeightMultiple,
             paraSpacingPx = options.paraSpacingPx,

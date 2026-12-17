@@ -3,6 +3,7 @@ package com.koodoreader.reader.reader
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.koodoreader.core.designsystem.SpaceTokens
 import com.koodoreader.core.designsystem.ThemeKind
+import com.koodoreader.feature.translate.FullTextTranslationMode
 import com.koodoreader.core.ui.component.koodoPressScale
 import com.koodoreader.core.ui.theme.ThemeSpecBridge
 import com.koodoreader.reader.epubhost.FoliateAppearance
@@ -269,6 +272,47 @@ fun LayoutSection(
                 onChange = { onChange(state.copy(paragraphMode = it)) },
             )
         }
+        // P1-2: full-text translation for text-based books (EPUB / TXT / MD).
+        if (format == ReaderFormatKind.REFLOW || format == ReaderFormatKind.TEXT) {
+            val ftMode = ReaderFeatureCodec.fullTextModeOf(state.fullTextTranslationMode)
+            ReaderSettingSwitch(
+                label = t("Full text translation"),
+                checked = ftMode.isNotEmpty(),
+                onChange = { on ->
+                    onChange(
+                        state.copy(
+                            fullTextTranslationMode =
+                                if (on) FullTextTranslationMode.INLINE_NAME else "",
+                        ),
+                    )
+                },
+            )
+            if (ftMode.isNotEmpty()) {
+                Spacer(Modifier.height(SpaceTokens.xs.dp))
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(
+                        selected = ftMode == FullTextTranslationMode.INLINE_NAME,
+                        onClick = { onChange(state.copy(fullTextTranslationMode = FullTextTranslationMode.INLINE_NAME)) },
+                        modifier = Modifier.koodoPressScale(),
+                        label = { Text(t("Bilingual translation")) },
+                    )
+                    Spacer(Modifier.width(SpaceTokens.xs.dp))
+                    FilterChip(
+                        selected = ftMode == FullTextTranslationMode.SPLIT_NAME,
+                        onClick = { onChange(state.copy(fullTextTranslationMode = FullTextTranslationMode.SPLIT_NAME)) },
+                        modifier = Modifier.koodoPressScale(),
+                        label = { Text(t("Two columns")) },
+                    )
+                    Spacer(Modifier.width(SpaceTokens.xs.dp))
+                    FilterChip(
+                        selected = ftMode == FullTextTranslationMode.REPLACE_NAME,
+                        onClick = { onChange(state.copy(fullTextTranslationMode = FullTextTranslationMode.REPLACE_NAME)) },
+                        modifier = Modifier.koodoPressScale(),
+                        label = { Text(t("Only translation")) },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -467,5 +511,145 @@ internal fun ReaderSettingSwitch(
     ) {
         Text(text = label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+/**
+ * One editable side of the P0-5 header/footer.
+ *
+ * A dedicated holder (rather than a `Triple`) because [update] is a lambda
+ * whose parameter type must be explicit for the Kotlin type inference to
+ * accept both the left and the right instance in one `listOf`.
+ */
+private data class HeaderChromeSide(
+    val label: String,
+    val vars: List<HeaderVar>,
+    val update: (List<HeaderVar>) -> HeaderChromeConfig,
+)
+
+/**
+ * P0-5 configurable header/footer bar.
+ *
+ * The bar itself renders where the reading content lives
+ * ([ReaderChromeBar]); this section only edits the configuration. When the
+ * user first enables it we seed a sensible default (title on the left,
+ * page + battery on the right) so the switch does not appear dead.
+ */
+@Composable
+fun HeaderChromeSection(
+    config: HeaderChromeConfig,
+    onChange: (HeaderChromeConfig) -> Unit,
+) {
+    Column {
+        ReaderSettingSwitch(
+            label = t("Header & footer"),
+            checked = config.enabled,
+            onChange = { enabled ->
+                val next = config.copy(enabled = enabled)
+                onChange(
+                    if (enabled && next.left.isEmpty() && next.right.isEmpty()) {
+                        next.copy(
+                            left = listOf(HeaderVar.BOOK_TITLE),
+                            right = listOf(HeaderVar.PAGE, HeaderVar.BATTERY),
+                        )
+                    } else {
+                        next
+                    }
+                )
+            },
+        )
+        if (!config.enabled) return@Column
+        Spacer(Modifier.height(8.dp))
+        Text(t("Position"), style = MaterialTheme.typography.labelLarge)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = 4.dp),
+        ) {
+            listOf(
+                ChromePosition.TOP to t("Top (header)"),
+                ChromePosition.BOTTOM to t("Bottom (footer)"),
+            ).forEach { (position, label) ->
+                FilterChip(
+                    selected = config.position == position,
+                    onClick = { onChange(config.copy(position = position)) },
+                    modifier = Modifier.koodoPressScale(),
+                    label = { Text(label) },
+                )
+            }
+        }
+        // A local data holder instead of Triple: the third slot is a lambda,
+        // and Triple's type inference cannot unify the two lambdas that
+        // capture `config` with different `copy` calls.
+        val sides = listOf(
+            HeaderChromeSide(
+                label = t("Left side"),
+                vars = config.left,
+                update = { vars -> config.copy(left = vars) },
+            ),
+            HeaderChromeSide(
+                label = t("Right side"),
+                vars = config.right,
+                update = { vars -> config.copy(right = vars) },
+            ),
+        )
+        for (side in sides) {
+            Text(side.label, style = MaterialTheme.typography.labelLarge)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                HeaderVar.entries.forEach { variable ->
+                    // Multi-select: a variable may appear on both sides; the
+                    // render order is the order it is (re)added.
+                    val selected = variable in side.vars
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            val next = if (selected) {
+                                side.vars - variable
+                            } else {
+                                side.vars + variable
+                            }
+                            onChange(side.update(next))
+                        },
+                        modifier = Modifier.koodoPressScale(),
+                        label = { Text(t(variable.labelKey())) },
+                    )
+                }
+            }
+        }
+        Text(t("Header font size"), style = MaterialTheme.typography.labelLarge)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = 4.dp),
+        ) {
+            listOf(10, 12, 13, 15, 18).forEach { sp ->
+                FilterChip(
+                    selected = config.fontSizeSp == sp,
+                    onClick = { onChange(config.copy(fontSizeSp = sp)) },
+                    modifier = Modifier.koodoPressScale(),
+                    label = { Text("$sp sp") },
+                )
+            }
+        }
+        Text(t("Alignment"), style = MaterialTheme.typography.labelLarge)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = 4.dp),
+        ) {
+            listOf(
+                HeaderVerticalAlign.TOP to t("Top"),
+                HeaderVerticalAlign.CENTER to t("Middle"),
+                HeaderVerticalAlign.BOTTOM to t("Bottom"),
+            ).forEach { (align, label) ->
+                FilterChip(
+                    selected = config.verticalAlign == align,
+                    onClick = { onChange(config.copy(verticalAlign = align)) },
+                    modifier = Modifier.koodoPressScale(),
+                    label = { Text(label) },
+                )
+            }
+        }
     }
 }

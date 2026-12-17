@@ -32,9 +32,69 @@ class LibraryPrefs(context: Context) {
         get() = sp.getBoolean(KEY_SORT_ASC, false)
         set(value) = sp.edit().putBoolean(KEY_SORT_ASC, value).apply()
 
+    /**
+     * The full sort chain, "FIELD:asc|FIELD:desc" (highest priority first).
+     *
+     * Absent (older install) means "derive from [sortField]/[sortAscending]",
+     * so an upgrade keeps the sort the reader had. A chain that has collapsed
+     * back to one key clears this key again, keeping the prefs minimal.
+     */
+    var sortChain: List<SortKey>?
+        get() = sp.getString(KEY_SORT_CHAIN, null)?.let(::parseChain)
+        set(value) {
+            if (value.isNullOrEmpty()) {
+                sp.edit().remove(KEY_SORT_CHAIN).apply()
+            } else {
+                sp.edit().putString(KEY_SORT_CHAIN, encodeChain(value)).apply()
+            }
+        }
+
+    /** How the shelf is partitioned into sections. */
+    var groupBy: GroupBy
+        get() = runCatching {
+            GroupBy.valueOf(sp.getString(KEY_GROUP_BY, GroupBy.NONE.name)!!)
+        }.getOrDefault(GroupBy.NONE)
+        set(value) = sp.edit().putString(KEY_GROUP_BY, value.name).apply()
+
+    /**
+     * The SAF tree URI of the last folder import, so the folder can be scanned
+     * again without picking it from the root every time. The read permission
+     * is already persisted by the import path; this only remembers WHICH tree.
+     */
+    var lastImportTreeUri: String?
+        get() = sp.getString(KEY_LAST_IMPORT_TREE, null)
+        set(value) = sp.edit().putString(KEY_LAST_IMPORT_TREE, value).apply()
+
+    private fun parseChain(raw: String): List<SortKey>? {
+        val keys = raw.split('|').mapNotNull { part ->
+            val idx = part.lastIndexOf(':')
+            if (idx <= 0) return@mapNotNull null
+            val field = runCatching { SortField.valueOf(part.substring(0, idx)) }.getOrNull()
+                ?: return@mapNotNull null
+            SortKey(field, ascending = part.substring(idx + 1) == "asc")
+        }
+        // An unreadable or empty chain is "no chain", not "empty sort".
+        return keys.takeIf { it.isNotEmpty() }
+    }
+
+    private fun encodeChain(keys: List<SortKey>): String =
+        keys.joinToString("|") { "${it.field.name}:${if (it.ascending) "asc" else "desc"}" }
+
     var viewGrid: Boolean
         get() = sp.getBoolean(KEY_VIEW_GRID, true)
         set(value) = sp.edit().putBoolean(KEY_VIEW_GRID, value).apply()
+
+    /**
+     * Grid shows covers alone, without the title/author lines below them.
+     *
+     * A separate flag rather than a third value of [viewGrid]: it only applies
+     * to the grid, and folding it in would make "list" and "compact grid"
+     * mutually exclusive when they are not. Defaults to off so an existing
+     * install keeps the layout it had.
+     */
+    var coverOnly: Boolean
+        get() = sp.getBoolean(KEY_COVER_ONLY, false)
+        set(value) = sp.edit().putBoolean(KEY_COVER_ONLY, value).apply()
 
     /** UI language: I18nState.SYSTEM or a locale code (e.g. "en", "zh-CN"). */
     var language: String
@@ -48,6 +108,18 @@ class LibraryPrefs(context: Context) {
 
     fun trashed(): Set<String> = stringSet(KEY_TRASHED)
     fun setTrashed(keys: Set<String>) = sp.edit().putStringSet(KEY_TRASHED, keys).apply()
+
+    // ── P1-7 私密书 ────────────────────────────────────────────────────────
+
+    /** 私密书当前是否显示（默认隐藏；下拉隐藏手势/开关切换）。 */
+    var showPrivate: Boolean
+        get() = sp.getBoolean(KEY_SHOW_PRIVATE, false)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_PRIVATE, v).apply()
+
+    /** 导入时自动设为私密（可选开关，默认关）。 */
+    var autoPrivateImport: Boolean
+        get() = sp.getBoolean(KEY_AUTO_PRIVATE, false)
+        set(v) = sp.edit().putBoolean(KEY_AUTO_PRIVATE, v).apply()
 
     // ------------------------------------------------------ manual order
 
@@ -98,9 +170,15 @@ class LibraryPrefs(context: Context) {
         const val KEY_SORT_FIELD = "sortField"
         const val KEY_SORT_ASC = "sortAscending"
         const val KEY_VIEW_GRID = "viewGrid"
+        const val KEY_COVER_ONLY = "coverOnly"
+        const val KEY_SORT_CHAIN = "sortChain"
+        const val KEY_GROUP_BY = "groupBy"
+        const val KEY_LAST_IMPORT_TREE = "lastImportTreeUri"
         const val KEY_LANGUAGE = "language"
         const val KEY_FAVORITES = "favoriteBooks" // desktop config key parity
         const val KEY_TRASHED = "deletedBooks" // desktop config key parity
+        const val KEY_SHOW_PRIVATE = "showPrivateBooks"
+        const val KEY_AUTO_PRIVATE = "autoPrivateImport"
         const val KEY_MANUAL_ORDER = "manualOrder"
         const val KEY_SHELVES = "shelfList"
     }

@@ -268,19 +268,34 @@ export function appearanceCss(opts) {
     const family = String(o.fontFamily || '').replace(/[;"{}\\]/g, '');
     const lineHeight = Number(o.lineHeight || 1.5);
     const margin = Math.max(0, Number(o.marginPx || 0));
-    const scheme = o.colorScheme === 'dark' ? 'dark' : 'light';
-    let css = 'html { color-scheme: ' + scheme + ' !important; background: ' + bg
-        + ' !important; background-color: ' + bg + ' !important; }';
-    css += 'html, body { background: ' + bg + ' !important; background-color: ' + bg
-        + ' !important; background-image: none !important; color: ' + fg
-        + ' !important; -webkit-text-fill-color: ' + fg + ' !important; font-size: '
-        + size + 'px !important; line-height: ' + lineHeight + ' !important; padding: '
-        + margin + 'px !important; -webkit-user-select: text; user-select: text; }';
+    // A fixed-layout book is a set of images with their own colours. The
+    // theme must not tint them, so the scheme is pinned to light and the
+    // page keeps the author's own background.
+    const isFixedLayout = o.isFixedLayout === true;
+    const scheme = isFixedLayout ? 'light' : (o.colorScheme === 'dark' ? 'dark' : 'light');
+    let css = 'html { color-scheme: ' + scheme + ' !important;'
+        + (isFixedLayout ? '' : ' background: ' + bg + ' !important; background-color: ' + bg + ' !important;')
+        + ' }';
+    // A fixed-layout book keeps its own page background and its own text
+    // colours: the theme is not applied to it at all.
+    css += isFixedLayout
+        ? ('html, body { background-image: none !important; font-size: ' + size
+            + 'px !important; line-height: ' + lineHeight + ' !important; padding: '
+            + margin + 'px !important; -webkit-user-select: text; user-select: text; }')
+        : ('html, body { background: ' + bg + ' !important; background-color: ' + bg
+            + ' !important; background-image: none !important; color: ' + fg
+            + ' !important; -webkit-text-fill-color: ' + fg + ' !important; font-size: '
+            + size + 'px !important; line-height: ' + lineHeight + ' !important; padding: '
+            + margin + 'px !important; -webkit-user-select: text; user-select: text; }');
     if (family) css += ' body { font-family: ' + family + ', serif !important; }';
-    css += 'body, body *:not(img):not(image):not(svg):not(video):not(canvas):not(source) {'
-        + ' color: ' + fg + ' !important; -webkit-text-fill-color: ' + fg
-        + ' !important; background-color: transparent !important; }';
-    css += 'a, a:link, a:visited { color: ' + fg + ' !important; }';
+    if (!isFixedLayout) {
+        css += 'body, body *:not(img):not(image):not(svg):not(video):not(canvas):not(source) {'
+            + ' color: ' + fg + ' !important; -webkit-text-fill-color: ' + fg
+            + ' !important; background-color: transparent !important; }';
+    }
+    if (!isFixedLayout) {
+        css += 'a, a:link, a:visited { color: ' + fg + ' !important; }';
+    }
     if (o.invertImages) {
         css += 'img, image, video, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }';
     }
@@ -477,11 +492,45 @@ async function defaultFetchFile(url) {
  * @param {object}   [options.view]       foliate-view element
  * @param {object}   [options.host]       optional event sink for relocate
  */
+/**
+ * Remove the author's own styling from a chapter document.
+ *
+ * A book whose own CSS is hostile — a fixed 12px size, a black page, a
+ * centred column, a `!important` on everything — cannot be made readable by
+ * overriding it rule by rule: every reader setting has to win a specificity
+ * fight the author rigged. Stripping the author's styles is the only honest
+ * answer, and the result is plain text laid out with the reader's typography.
+ *
+ * What is removed:
+ *  - `<style>` elements,
+ *  - `<link rel="stylesheet">` elements,
+ *  - inline `style` attributes (they are just as author-controlled).
+ *
+ * What is kept: the document structure (headings, paragraphs, images, links),
+ * because the reader's typography needs something to apply to.
+ *
+ * @param {Document} doc the chapter document.
+ */
+export function stripAuthorStyles(doc) {
+    if (!doc || !doc.querySelectorAll) return;
+    for (const el of doc.querySelectorAll('style')) el.remove();
+    for (const el of doc.querySelectorAll('link[rel~="stylesheet"], link[rel="stylesheet"]')) {
+        el.remove();
+    }
+    for (const el of doc.querySelectorAll('[style]')) el.removeAttribute('style');
+}
+
 export function createFoliateEngine(options) {
     const log = (options && options.log) || function () {};
     const fetchFile = (options && options.fetchFile) || defaultFetchFile;
     const openBook = options && options.openBook;
     const view = options && options.view;
+    /**
+     * Whether the author's CSS is stripped from every chapter.
+     *
+     * Off by default: most books are better with their own design.
+     */
+    let disableAuthorCss = false;
     const host = options && options.host;
 
     let book = null;
@@ -544,7 +593,67 @@ export function createFoliateEngine(options) {
         applyRulesToBook(book, textRulesJson);
         lastAppliedTextRulesJson = textRulesJson;
         if (view && view.renderer && typeof view.renderer.setStyles === 'function') {
-            view.renderer.setStyles(appearanceCss(appearance));
+            // `view.isFixedLayout` is known by now: `view.open(book)` ran above.
+            // The full stylesheet is rebuilt (not just the appearance CSS) so a
+            // fixed-layout book keeps the theme off its pages, whatever order
+            // the settings and the book were opened in.
+            try {
+                const mod = await import('./readest-style.mjs');
+                const themeCodeNow = {
+                    bg: appearance.bg,
+                    fg: appearance.fg,
+                    primary: appearance.fg,
+                    isDarkMode: !!appearance.isDarkMode,
+                };
+                const viewSettingsNow = {
+                    marginTopPx: appearance.marginPx || 0,
+                    marginRightPx: appearance.marginPx || 0,
+                    marginBottomPx: appearance.marginPx || 0,
+                    marginLeftPx: appearance.marginPx || 0,
+                    writingMode: 'auto',
+                    vertical: false,
+                    useBookLayout: false,
+                    overrideLayout: true,
+                    paragraphMargin: 1,
+                    lineHeight: Number(appearance.lineHeight || 1.5),
+                    wordSpacing: 0,
+                    letterSpacing: 0,
+                    textIndent: 0,
+                    fullJustification: false,
+                    hyphenation: false,
+                    serifFont: 'Georgia',
+                    sansSerifFont: 'Arial',
+                    monospaceFont: 'Consolas',
+                    defaultFont: appearance.defaultFont || 'serif',
+                    defaultCJKFont: 'Noto Serif CJK SC',
+                    defaultFontSize: Number(appearance.defaultFontSize || 13.6),
+                    minimumFontSize: 12,
+                    fontWeight: 400,
+                    overrideFont: false,
+                    overrideColor: appearance.overrideColor !== false,
+                    invertImgColorInDark: false,
+                    backgroundTextureId: '',
+                    isEink: false,
+                    isFixedLayout: !!view.isFixedLayout,
+                    userStylesheet: '',
+                    zoomLevel: 100,
+                    scrolled: flow === 'scrolled',
+                    maxColumnCount,
+                    gapPercent: 5,
+                    showHeader: false,
+                    showFooter: false,
+                };
+                const cssNow = mod.getStyles(viewSettingsNow, themeCodeNow);
+                lastRendererCss = cssNow;
+                view.renderer.setStyles(cssNow);
+            } catch (e) {
+                // The module is unavailable: the appearance CSS still honours
+                // the fixed-layout flag.
+                view.renderer.setStyles(appearanceCss({
+                    ...appearance,
+                    isFixedLayout: !!view.isFixedLayout,
+                }));
+            }
         }
         // Load the first page. `View.open()` only mounts the renderer; it does
         // NOT navigate, so without this the book stays on an empty first page
@@ -561,6 +670,15 @@ export function createFoliateEngine(options) {
             } catch (e) {
                 log('warn', 'initial navigation failed: ' + e)
             }
+        }
+        // The author's CSS is stripped as each chapter arrives, so a book
+        // opened with the switch already on never shows its own styling.
+        if (view && typeof view.addEventListener === 'function') {
+            view.addEventListener('load', (ev) => {
+                if (!disableAuthorCss) return;
+                const detail = (ev && ev.detail) || {};
+                if (detail.doc) stripAuthorStyles(detail.doc);
+            });
         }
         if (view && typeof view.addEventListener === 'function') {
             view.addEventListener('relocate', (ev) => {
@@ -580,6 +698,23 @@ export function createFoliateEngine(options) {
             title: (book.metadata && book.metadata.title) || '',
             sectionCount: (book.sections && book.sections.length) || 0,
         };
+    }
+
+    /**
+     * The flow the renderer is actually in.
+     *
+     * The reader's setting reaches the engine as a payload field, and the
+     * engine applies it as the renderer's `flow` attribute. This reports what
+     * the engine ended up with, which is the only way to tell "the setting did
+     * not arrive" from "the setting arrived but was ignored".
+     */
+    function rendererFlow() {
+        if (!view || !view.renderer) return '';
+        const flow = view.renderer.getAttribute('flow') || '';
+        const scrolled = typeof view.renderer.scrolled === 'boolean'
+            ? view.renderer.scrolled
+            : false;
+        return JSON.stringify({ flow, scrolled, renderer: view.renderer.tagName || '' });
     }
 
     function toc() {
@@ -662,6 +797,50 @@ export function createFoliateEngine(options) {
         return JSON.stringify(hits);
     }
 
+    /**
+     * Build the stylesheet for the current settings.
+     *
+     * The fixed-layout flag is read from the view, so this must be called
+     * *after* the book is open — otherwise a comic would be styled as if it
+     * were a text book and its pages would be tinted by the theme.
+     */
+    async function buildStyles(viewSettings, themeCode, userSheet) {
+        // The view knows the layout only once the book is open.
+        viewSettings.isFixedLayout = !!(view && view.isFixedLayout);
+        try {
+            const mod = await import('./readest-style.mjs');
+            // `getStyles` appends `viewSettings.userStylesheet` as the LAST
+            // segment of its own template, so it is not appended again here:
+            // doing so duplicated every user rule (and made the second copy
+            // win, so the first was dead weight).
+            return mod.getStyles(viewSettings, themeCode);
+        } catch (e) {
+            // The style module is unavailable: the appearance CSS still
+            // honours the fixed-layout flag, and the user's sheet has to be
+            // appended by hand because `appearanceCss` does not take one.
+            let css = appearanceCss({ ...appearance, isFixedLayout: viewSettings.isFixedLayout });
+            if (userSheet) css += '\n' + userSheet;
+            return css;
+        }
+    }
+
+    /**
+     * Turn the author's CSS off (or on) for every chapter.
+     *
+     * Chapters already loaded are stripped immediately; the ones loaded later
+     * are stripped as they arrive.
+     */
+    function setDisableAuthorCss(enabled) {
+        disableAuthorCss = !!enabled;
+        if (!disableAuthorCss || !view || !view.renderer) return;
+        const contents = typeof view.renderer.getContents === 'function'
+            ? view.renderer.getContents()
+            : [];
+        for (const item of contents) {
+            if (item && item.doc) stripAuthorStyles(item.doc);
+        }
+    }
+
     async function setViewSettings(opts) {
         appearance = Object.assign({}, appearance, opts || {});
         flow = opts && opts.scrolled === false ? 'paginated' : 'scrolled';
@@ -681,6 +860,10 @@ export function createFoliateEngine(options) {
             }
         }
         const userSheet = String((opts && opts.userStylesheet) || '');
+        // The author's own styling is stripped when the reader asked for plain
+        // text. The chapters already loaded are stripped immediately; the ones
+        // loaded later are stripped as they arrive.
+        setDisableAuthorCss(!!(opts && opts.disableAuthorCss));
         const maxInlineSizePx = Math.max(
             320,
             Number((opts && opts.maxInlineSizePx) || 720),
@@ -693,10 +876,14 @@ export function createFoliateEngine(options) {
             base100: appearance.bg,
         };
         const viewSettings = {
-            marginTopPx: appearance.marginPx || 0,
-            marginRightPx: appearance.marginPx || 0,
-            marginBottomPx: appearance.marginPx || 0,
-            marginLeftPx: appearance.marginPx || 0,
+            // The four margins come from the host. They are **signed**: a
+            // negative margin is what makes an edge-to-edge page, so the
+            // value is passed as it is — `|| 0` would swallow both a zero
+            // and a negative margin.
+            marginTopPx: Number.isFinite(opts.marginTopPx) ? opts.marginTopPx : (appearance.marginPx || 0),
+            marginRightPx: Number.isFinite(opts.marginRightPx) ? opts.marginRightPx : (appearance.marginPx || 0),
+            marginBottomPx: Number.isFinite(opts.marginBottomPx) ? opts.marginBottomPx : (appearance.marginPx || 0),
+            marginLeftPx: Number.isFinite(opts.marginLeftPx) ? opts.marginLeftPx : (appearance.marginPx || 0),
             writingMode: 'auto',
             vertical: false,
             useBookLayout: false,
@@ -708,6 +895,9 @@ export function createFoliateEngine(options) {
             textIndent: 0,
             fullJustification: false,
             hyphenation: false,
+            // The column gap and the alignment the reader chose.
+            columnGapPx: Number(opts.columnGapPx) || 0,
+            textAlign: String(opts.textAlign || 'justify'),
             serifFont: 'Georgia',
             sansSerifFont: 'Arial',
             monospaceFont: 'Consolas',
@@ -721,6 +911,9 @@ export function createFoliateEngine(options) {
             invertImgColorInDark: false,
             backgroundTextureId: '',
             isEink: false,
+            // A fixed-layout book (a comic, a picture book) keeps its own
+            // colours: the theme must not tint its pages.
+            isFixedLayout: !!(view && view.isFixedLayout),
             userStylesheet: userSheet,
             zoomLevel: 100,
             scrolled: flow === 'scrolled',
@@ -729,14 +922,7 @@ export function createFoliateEngine(options) {
             showHeader: false,
             showFooter: false,
         };
-        let css = '';
-        try {
-            const mod = await import('./readest-style.mjs');
-            css = mod.getStyles(viewSettings, themeCode);
-        } catch (e) {
-            css = appearanceCss(appearance);
-        }
-        if (userSheet) css += '\n' + userSheet;
+        const css = await buildStyles(viewSettings, themeCode, userSheet);
         lastRendererCss = css;
         if (view && view.renderer) {
             if (typeof view.renderer.setStyles === 'function') view.renderer.setStyles(css);
@@ -744,6 +930,31 @@ export function createFoliateEngine(options) {
                 view.renderer.setAttribute('flow', flow);
                 // Host owns swipe / volume-key turns so foliate does not double-flip.
                 view.renderer.setAttribute('no-swipe', '');
+                // The paginator's layered turn styles (slide / curl) are driven
+                // by `turn-style`. Map the reader's page-turn setting to the
+                // styles foliate actually implements; NONE/SCROLL and unknown
+                // values fall back to the default push animation. Set/remove
+                // rather than leaving a stale style behind when the reader
+                // switches modes.
+                const turnStyle = String((opts && opts.pageTransition) || '').trim().toLowerCase();
+                if (turnStyle === 'sliding' || turnStyle === 'slide' || turnStyle === 'cover') {
+                    view.renderer.setAttribute('turn-style', 'slide');
+                } else if (turnStyle === 'mimical' || turnStyle === 'flip' || turnStyle === 'curve') {
+                    view.renderer.setAttribute('turn-style', 'curl');
+                } else if (typeof view.renderer.removeAttribute === 'function') {
+                    view.renderer.removeAttribute('turn-style');
+                }
+                // paginator.js gates every animated turn — including
+                // host-initiated view.next()/prev() — behind `animated`.
+                // Without it the layered slide/curl (and even the plain
+                // cssAnimateScroll push) is skipped and turns snap instantly,
+                // so the WebView track could never agree with the native one.
+                // `eink` stays absent: the e-ink two-phase path is separate.
+                if (turnStyle !== 'none' && turnStyle !== 'scroll') {
+                    view.renderer.setAttribute('animated', '');
+                } else if (typeof view.renderer.removeAttribute === 'function') {
+                    view.renderer.removeAttribute('animated');
+                }
                 view.renderer.setAttribute('max-column-count', String(maxColumnCount));
                 view.renderer.setAttribute('max-inline-size', maxInlineSizePx + 'px');
                 view.renderer.setAttribute('gap', '5%');
@@ -951,6 +1162,8 @@ export function createFoliateEngine(options) {
         search,
         setAppearance,
         setViewSettings,
+        setDisableAuthorCss,
+        rendererFlow,
         selectedRange,
         addHighlight,
         removeHighlight,
@@ -979,6 +1192,8 @@ export const METHODS = [
     'search',
     'setAppearance',
     'setViewSettings',
+    'setDisableAuthorCss',
+    'rendererFlow',
     'selectedRange',
     'selectionEdges',
     'extendSelection',

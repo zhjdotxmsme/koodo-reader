@@ -18,8 +18,16 @@ class ReaderSystemBarPolicyTest {
 
     @Test
     fun `content insets ignore chrome and preserve system space`() {
-        assertEquals(72 + 24, ReaderContentInsetPolicy.topPx(72, 3f))
-        assertEquals(72 + 48, ReaderContentInsetPolicy.bottomPx(72, 3f))
+        // 用常量而非硬编码：留白 token 调整（TOP_EXTRA 8→4、BOTTOM_EXTRA 16→8）
+        // 不应让"inset 只加额外间距、不吃系统栏"的契约测试失效。
+        assertEquals(
+            72 + com.koodoreader.core.designsystem.SpaceTokens.READER_TOP_EXTRA * 3,
+            ReaderContentInsetPolicy.topPx(72, 3f),
+        )
+        assertEquals(
+            72 + com.koodoreader.core.designsystem.SpaceTokens.READER_BOTTOM_EXTRA * 3,
+            ReaderContentInsetPolicy.bottomPx(72, 3f),
+        )
     }
 
     @Test

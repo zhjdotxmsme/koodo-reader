@@ -13,6 +13,9 @@ class ReaderEnginePolicyTest {
         assertTrue(ReaderEnginePolicy.useFoliate("azw3"))
         assertFalse(ReaderEnginePolicy.useFoliate("pdf"))
         assertFalse(ReaderEnginePolicy.useFoliate("cbz"))
+        // CHM is native-only: never foliate, always chapter-loader.
+        assertFalse(ReaderEnginePolicy.useFoliate("chm"))
+        assertFalse(ReaderEnginePolicy.useFoliate("chm", ReaderEnginePolicy.CANVAS))
     }
 
     @Test
@@ -33,5 +36,8 @@ class ReaderEnginePolicyTest {
         assertTrue(ReaderEnginePolicy.useChapterLoaderCanvas("epub", ReaderEnginePolicy.CANVAS))
         assertFalse(ReaderEnginePolicy.useChapterLoaderCanvas("epub", ReaderEnginePolicy.FOLIATE))
         assertFalse(ReaderEnginePolicy.useChapterLoaderCanvas("pdf", ReaderEnginePolicy.CANVAS))
+        // CHM routes to chapter loader even on the default foliate engine.
+        assertTrue(ReaderEnginePolicy.useChapterLoaderCanvas("chm", ReaderEnginePolicy.FOLIATE))
+        assertTrue(ReaderEnginePolicy.useChapterLoaderCanvas("chm", ReaderEnginePolicy.CANVAS))
     }
 }

@@ -25,8 +25,18 @@ object BookRules {
     /** Directory depth below the root to enumerate (folderBridge FOLDER_DEPTH). */
     const val FOLDER_DEPTH: Int = 2
 
-    /** Supported native book extensions, in registry order. */
-    val BOOK_EXTENSIONS: List<String> = BookFormat.entries.map { it.extension }
+    /**
+     * Supported native book extensions, in registry order.
+     *
+     * Only formats this build can actually read: [BookFormat.CBR] is
+     * recognised by the registry but excluded here, so a folder scan never
+     * feeds it to the pipeline. It reaches the importer only when the user
+     * picks the file directly, where the refusal can name the format and
+     * suggest a way forward. CHM became readable with the P0-2 补强 card
+     * (`:engine:chm`) and is part of this whitelist.
+     */
+    val BOOK_EXTENSIONS: List<String> =
+        BookFormat.entries.filter { it.isNativelyReadable }.map { it.extension }
 
     /**
      * Extensions the **library import UI** offers (folder / multi-file picker).
@@ -37,7 +47,19 @@ object BookRules {
         listOf("epub", "pdf", "mobi", "azw", "azw3")
 
     /** Canonical MIME type per supported native book extension. */
-    val MIME_BY_EXT: Map<String, String> = BookFormat.entries.associate { it.extension to it.mime }
+    val MIME_BY_EXT: Map<String, String> =
+        BOOK_EXTENSIONS.associateWith { ext -> BookFormat.entries.first { it.extension == ext }.mime }
+
+    /**
+     * MIME type per recognised extension, including formats this build cannot
+     * read ([BookFormat.CBR]).
+     *
+     * Used by the OS intent filters and the Wi-Fi upload endpoint, which must
+     * accept the file and then explain the refusal — dropping it silently at
+     * the edge would leave the user with no idea what happened.
+     */
+    val RECOGNISED_MIME_BY_EXT: Map<String, String> =
+        BookFormat.entries.associate { it.extension to it.mime }
 
     /**
      * Lower-cased extension of a file name (without the dot), or "" when there

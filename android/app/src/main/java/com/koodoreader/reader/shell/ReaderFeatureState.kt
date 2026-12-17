@@ -1,6 +1,7 @@
 package com.koodoreader.reader.shell
 
 import com.koodoreader.core.designsystem.CjkTypography
+import com.koodoreader.feature.translate.FullTextTranslationMode
 import kotlin.math.roundToInt
 
 /**
@@ -51,6 +52,13 @@ data class ReaderFeatureState(
     val orientation: String = "system",
     /** Custom page background ARGB; null = theme default. */
     val customBackgroundArgb: Int? = null,
+    /**
+     * P1-2: full-text translation display mode — `""` (off), `FullTextTranslationMode`
+     * INLINE (对照·段后插译) / SPLIT (对照·双栏) / REPLACE (替换·整章换文).
+     */
+    val fullTextTranslationMode: String = "",
+    /** Which of the four P0-7 shapes the annotation popup wears. */
+    val annotationPopupStyle: String = com.koodoreader.engine.annotate.AnnotationPopupStyle.CLASSIC.key,
 )
 
 object ReaderFeatureCodec {
@@ -80,6 +88,8 @@ object ReaderFeatureCodec {
     const val KEY_KEEP_SCREEN_ON = "keepScreenOn"
     const val KEY_ORIENTATION = "orientation"
     const val KEY_CUSTOM_BACKGROUND = "customBackgroundArgb"
+    const val KEY_FULL_TEXT_TRANSLATION = "fullTextTranslationMode"
+    const val KEY_ANNOTATION_POPUP_STYLE = "annotationPopupStyle"
 
     const val ORIENTATION_SYSTEM = "system"
     const val ORIENTATION_PORTRAIT = "portrait"
@@ -134,6 +144,9 @@ object ReaderFeatureCodec {
             it == ORIENTATION_PORTRAIT || it == ORIENTATION_LANDSCAPE
         } ?: ORIENTATION_SYSTEM,
         customBackgroundArgb = map[KEY_CUSTOM_BACKGROUND]?.toIntOrNull(),
+        fullTextTranslationMode = fullTextModeOf(map[KEY_FULL_TEXT_TRANSLATION]),
+        annotationPopupStyle = com.koodoreader.engine.annotate.AnnotationPopupStyle
+            .fromKey(map[KEY_ANNOTATION_POPUP_STYLE]).key,
     )
 
     fun toMap(state: ReaderFeatureState): Map<String, String> = mapOf(
@@ -162,7 +175,18 @@ object ReaderFeatureCodec {
         KEY_KEEP_SCREEN_ON to state.keepScreenOn.toString(),
         KEY_ORIENTATION to state.orientation,
         KEY_CUSTOM_BACKGROUND to state.customBackgroundArgb?.toString().orEmpty(),
+        KEY_FULL_TEXT_TRANSLATION to fullTextModeOf(state.fullTextTranslationMode),
+        KEY_ANNOTATION_POPUP_STYLE to com.koodoreader.engine.annotate.AnnotationPopupStyle
+            .fromKey(state.annotationPopupStyle).key,
     )
+
+    /**
+     * Sanitize the persisted full-text-translation mode (P1-2): any value that
+     * is not one of `FullTextTranslationMode`'s names (or blank) reads back as
+     * off (`""`) — old and new builds never crash on each other's values.
+     */
+    fun fullTextModeOf(raw: String?): String =
+        FullTextTranslationMode.fromName(raw)?.let { FullTextTranslationMode.nameOf(it) } ?: ""
 
     /**
      * The paragraph gap actually applied, in **dp**.

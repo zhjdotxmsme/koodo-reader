@@ -6,14 +6,20 @@ import androidx.lifecycle.viewModelScope
 import com.koodoreader.core.data.KoodoDatabaseProvider
 import com.koodoreader.core.data.entity.BookmarkEntity
 import com.koodoreader.core.data.entity.NoteEntity
+import com.koodoreader.core.dbio.DataExport
 import com.koodoreader.engine.annotate.AnnotationCodec
 import com.koodoreader.engine.annotate.AnnotationKind
 import com.koodoreader.engine.annotate.BookmarkRow
 import com.koodoreader.engine.annotate.NoteRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Which slice of the annotation store the Notes tab shows. */
 enum class NotesFilter(val labelKey: String) {
@@ -185,6 +191,73 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         initialValue = NotesUiState(),
     )
 
+    /**
+     * Remove one annotation from the Notes list.
+     *
+     * Before this the Notes tab was read-only: the only way to delete a
+     * highlight was to open its book and use the in-reader annotation panel.
+     * The kind decides which table owns the row, because the two live in
+     * different DAOs.
+     */
+    fun delete(item: NoteListItem) {
+        viewModelScope.launch {
+            when (item.kind) {
+                AnnotationKind.BOOKMARK -> db.bookmarkDao().deleteByKey(item.key)
+                else -> db.noteDao().deleteByKey(item.key)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- export
+
+    /** Where an export goes; the screen turns [Done] into a share sheet. */
+    sealed interface ExportState {
+        data object Idle : ExportState
+        data object Running : ExportState
+        data class Done(val file: java.io.File) : ExportState
+        data class Failed(val message: String) : ExportState
+    }
+
+    private val _exportState = MutableStateFlow<ExportState>(ExportState.Idle)
+    val exportState: StateFlow<ExportState> = _exportState
+
+    private val exportDir = java.io.File(app.cacheDir, "data-export")
+
+    /**
+     * Export every note and highlight through the same encoder Settings →
+     * Backup uses (`DesktopBridge` rows + `DataExport.writeExport`), so a file
+     * exported here is byte-identical to one exported there. Bookmarks are not
+     * part of the desktop export format and are not included.
+     */
+    fun exportAnnotations(format: DataExport.Format) {
+        if (_exportState.value is ExportState.Running) return
+        viewModelScope.launch {
+            _exportState.value = ExportState.Running
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val notes = db.noteDao().observeAll().first()
+                    val books = db.bookDao().observeAll().first().associate { it.key to it }
+                    val rows = notes.map { DesktopBridge.noteRowForExport(it, books) }
+                    require(rows.isNotEmpty()) { "No notes or highlights to export" }
+                    DataExport.writeExport(
+                        outDir = exportDir,
+                        records = rows,
+                        format = format,
+                        type = "Note",
+                    )
+                }
+            }
+            _exportState.value = result.fold(
+                onSuccess = { ExportState.Done(it) },
+                onFailure = { ExportState.Failed(it.message ?: "export failed") },
+            )
+        }
+    }
+
+    /** Reset after the share sheet has been shown (or the error dismissed). */
+    fun consumeExportState() {
+        _exportState.value = ExportState.Idle
+    }
 }
 
 /**

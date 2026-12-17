@@ -13,6 +13,7 @@ import com.koodoreader.core.sync.ProgressConflict
 import com.koodoreader.core.sync.ProgressMergePlan
 import com.koodoreader.core.sync.SyncCoordinator
 import com.koodoreader.core.sync.SyncMerge
+import com.koodoreader.core.sync.SyncObfuscation
 import com.koodoreader.core.sync.SyncSnapshot
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,17 @@ sealed interface BackupUiState {
         /** bookKey → display title, for the dialog. */
         val titles: Map<String, String>,
     ) : BackupUiState
+
+    /**
+     * 数据变少被检出（P1-6）：同步已自动暂停，提示用户从更完整的来源
+     * （上次备份 / 远端快照）恢复。[missing] 各表差值、[reference] 参照侧
+     * 记录数，供 UI 展示"那边还有什么"。
+     */
+    data class DataLossDetected(
+        val missing: DataLossGuard.RecordCounts,
+        val reference: DataLossGuard.RecordCounts,
+        val richerSource: DataLossGuard.Source,
+    ) : BackupUiState
 }
 
 class BackupViewModel(app: Application) : AndroidViewModel(app) {
@@ -60,6 +72,12 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
     private val exportDir = File(app.cacheDir, "data-export")
     private val syncPrefs = SyncPrefs(app)
     private val progressPrefs = ReaderProgressPrefs(app)
+
+    /** 上传闸门用的网络探针（手动 Push 与自动同步共用）。 */
+    private val networkProbe = SyncGate.defaultProbe(app)
+
+    /** 自动同步策略层：进程级单例，书架/阅读器/备份页共用（见 SyncAutoHolder）。 */
+    val syncAuto: SyncAutoController = SyncAutoHolder.get(app)
 
     private val _state = MutableStateFlow<BackupUiState>(BackupUiState.Idle)
     val state: StateFlow<BackupUiState> = _state
@@ -89,10 +107,24 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
     /** Push a JSON sync snapshot to the configured [SyncPrefs] target. */
     fun syncPush() {
         if (_state.value is BackupUiState.Running || _state.value is BackupUiState.Conflicts) return
+        if (syncPrefs.syncPausedByDataLoss) {
+            // P1-6：数据变少检出后禁止上传——坏状态不许上云。
+            _state.value = BackupUiState.DataLossDetected(
+                missing = DataLossGuard.RecordCounts(0, 0, 0, 0),
+                reference = syncPrefs.lastHealthyCounts
+                    ?: DataLossGuard.RecordCounts(0, 0, 0, 0),
+                richerSource = DataLossGuard.Source.LAST_BACKUP,
+            )
+            return
+        }
         viewModelScope.launch {
             _state.value = BackupUiState.Running("Uploading sync snapshot…")
             val report = runCatching {
                 withContext(Dispatchers.IO) {
+                    val settings = syncPrefs.settings
+                    if (settings.wifiOnly && !SyncGate.canUpload(settings, networkProbe.current())) {
+                        error("Sync is restricted to Wi-Fi")
+                    }
                     val target = SyncTransportFactory.target(syncPrefs)
                         ?: error("Sync target is not configured")
                     val featureState = ReaderFeaturePrefs(getApplication()).load()
@@ -101,7 +133,13 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         progressPrefs,
                         ReaderFeatureCodec.toMap(featureState),
                     )
-                    SyncCoordinator.export(target, SyncSnapshotBuilder.encode(snapshot))
+                    var bytes = SyncSnapshotBuilder.encode(snapshot)
+                    if (settings.encryptBeforeUpload) {
+                        bytes = SyncObfuscation.encode(bytes, syncPrefs.secret)
+                    }
+                    SyncCoordinator.export(target, bytes)
+                    // 推送成功 = 本机是已知最新状态，更新健康基线。
+                    syncPrefs.lastHealthyCounts = DataLossGuard.RecordCounts.of(snapshot)
                 }
             }
             _state.value = report.fold(
@@ -126,14 +164,48 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         ?: error("Sync target is not configured")
                     val bytes = SyncCoordinator.import(target)
                         ?: error("Remote snapshot missing")
-                    val snapshot = SyncSnapshotBuilder.decode(bytes)
+                    // 混淆快照带 magic header；旧明文快照照常解码（向后兼容）。
+                    val payload = if (SyncObfuscation.isObfuscated(bytes.toString(Charsets.UTF_8))) {
+                        SyncObfuscation.decode(bytes, syncPrefs.secret)
+                    } else {
+                        bytes
+                    }
+                    val snapshot = SyncSnapshotBuilder.decode(payload)
+                    val remoteCounts = DataLossGuard.RecordCounts.of(snapshot)
+                    val currentCounts = DataLossGuard.RecordCounts(
+                        books = db.bookDao().count().toInt(),
+                        notes = db.noteDao().observeAll().first().size,
+                        bookmarks = db.bookmarkDao().observeAll().first().size,
+                        progress = SyncSnapshotBuilder.progressRows(db, progressPrefs).size,
+                    )
+                    // P1-6 数据变少检测：以「上次健康基线」为参照，本机任一表
+                    // 比基线少 → 先停同步（坏状态不上云），再引导从最完整
+                    // 来源恢复；远端快照明显更完整时也提示（此时不覆盖本地，
+                    // 让用户走备份导入或冲突弹窗，绝不静默合并）。
+                    val verdict = DataLossGuard.judge(
+                        current = currentCounts,
+                        reference = syncPrefs.lastHealthyCounts,
+                        source = DataLossGuard.Source.LAST_BACKUP,
+                    )
+                    if (verdict is DataLossGuard.Verdict.Shrunk) {
+                        syncPrefs.syncPausedByDataLoss = true
+                        return@withContext BackupUiState.DataLossDetected(
+                            missing = verdict.missing,
+                            reference = verdict.reference,
+                            richerSource = verdict.richerSource,
+                        )
+                    }
                     val plan = SyncMerge.planProgress(
                         local = SyncSnapshotBuilder.progressRows(db, progressPrefs),
                         remote = snapshot.progress,
                     )
                     if (plan.isClean) {
                         SyncSnapshotBuilder.apply(db, snapshot, progressPrefs, plan.applyRemote)
-                            .let { BackupUiState.Finished(summarize(it), it) }
+                            .let {
+                                // 合并是只增不减的（apply 语义），更新健康基线。
+                                syncPrefs.lastHealthyCounts = currentCounts
+                                BackupUiState.Finished(summarize(it), it)
+                            }
                     } else {
                         pendingPull = PendingPull(snapshot, plan)
                         BackupUiState.Conflicts(
@@ -184,6 +256,25 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncPrefs(): SyncPrefs = syncPrefs
+
+    /**
+     * P1-6：数据变少检出后的手动恢复入口。用户从备份导入（[importBackup]
+     * 成功也会清标记）或确认当前状态后调用——清掉暂停标记并刷新健康基线。
+     */
+    fun resumeSyncAfterDataLoss() {
+        syncPrefs.syncPausedByDataLoss = false
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                syncPrefs.lastHealthyCounts = DataLossGuard.RecordCounts(
+                    books = db.bookDao().count().toInt(),
+                    notes = db.noteDao().observeAll().first().size,
+                    bookmarks = db.bookmarkDao().observeAll().first().size,
+                    progress = SyncSnapshotBuilder.progressRows(db, progressPrefs).size,
+                )
+            }
+            if (_state.value is BackupUiState.DataLossDetected) _state.value = BackupUiState.Idle
+        }
+    }
 
     /** Import desktop → native from a SAF-picked zip (or unpacked tree uri). */
     fun importBackup(uri: Uri) {
@@ -248,6 +339,9 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val imported = report.getOrThrow()
+            // 备份导入成功 = 数据已从更完整来源恢复（P1-6）：清暂停标记，
+            // 以导入后的状态为新的健康基线。
+            syncPrefs.syncPausedByDataLoss = false
             _state.value = BackupUiState.Finished(
                 formatImportReport(imported, preferenceWarnings),
             )
@@ -279,6 +373,17 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = BackupUiState.Errored(report.exceptionOrNull()?.message ?: "export failed")
             } else {
                 val r = report.getOrThrow()
+                // 导出成功 = 产生了一份可恢复的完整备份（P1-6）：把导出时刻
+                // 的记录数写为健康基线（r.tables 有 books/notes/bookmarks/
+                // plugins/words；进度不在备份表里，用当前行数）。
+                withContext(Dispatchers.IO) {
+                    syncPrefs.lastHealthyCounts = DataLossGuard.RecordCounts(
+                        books = r.tables["books"] ?: 0,
+                        notes = r.tables["notes"] ?: 0,
+                        bookmarks = r.tables["bookmarks"] ?: 0,
+                        progress = SyncSnapshotBuilder.progressRows(db, progressPrefs).size,
+                    )
+                }
                 _state.value = BackupUiState.Finished(
                     buildString {
                         append("Wrote ").append(r.file.name)

@@ -203,4 +203,46 @@ class LibraryLogicTest {
         assertEquals(listOf("k2"), LibraryLogic.filterByQuery(books, "PDF").map { it.key })
         assertEquals(listOf("k1", "k3"), LibraryLogic.filterByQuery(books, "s").map { it.key })
     }
+
+    // ------------------------------------------------- reading status lens
+
+    @Test
+    fun `reading status filter buckets books by progress`() {
+        // Unread is "never opened OR opened and immediately closed"; finished is
+        // effectively the end. A book with no progress entry and a book at 0.0
+        // must land in the same bucket, or "Unread" would hide half the unread
+        // books depending on whether a position was ever written.
+        assertTrue(ReadingStatusFilter.UNREAD.matches(null))
+        assertTrue(ReadingStatusFilter.UNREAD.matches(0f))
+        assertTrue(ReadingStatusFilter.UNREAD.matches(0.01f))
+
+        assertTrue(ReadingStatusFilter.IN_PROGRESS.matches(0.5f))
+        assertTrue(ReadingStatusFilter.IN_PROGRESS.matches(0.02f))
+        assertFalse(ReadingStatusFilter.IN_PROGRESS.matches(0f))
+        assertFalse(ReadingStatusFilter.IN_PROGRESS.matches(1f))
+
+        assertTrue(ReadingStatusFilter.FINISHED.matches(1f))
+        assertTrue(ReadingStatusFilter.FINISHED.matches(0.99f))
+        assertFalse(ReadingStatusFilter.FINISHED.matches(0.5f))
+
+        // ALL is a pass-through, including for a book that was never opened.
+        assertTrue(ReadingStatusFilter.ALL.matches(null))
+        assertTrue(ReadingStatusFilter.ALL.matches(0.37f))
+    }
+
+    @Test
+    fun `reading status filter buckets are exhaustive and disjoint`() {
+        // Every fraction must match at least one bucket, and the three narrow
+        // buckets must never overlap — otherwise a book could be both "unread"
+        // and "finished", and the chip row would be a lie.
+        val samples = listOf(null, 0f, 0.001f, 0.01f, 0.02f, 0.5f, 0.98f, 0.99f, 1f)
+        for (f in samples) {
+            val hits = listOf(
+                ReadingStatusFilter.UNREAD,
+                ReadingStatusFilter.IN_PROGRESS,
+                ReadingStatusFilter.FINISHED,
+            ).count { it.matches(f) }
+            assertEquals("fraction $f must match exactly one bucket", 1, hits)
+        }
+    }
 }

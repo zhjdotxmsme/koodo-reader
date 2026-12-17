@@ -18,6 +18,10 @@ data class SortableBook(
     val size: Long? = null,
     /** Reading progress 0..1, or null when the book was never opened. */
     val progressFraction: Float? = null,
+    /** Only used by the fielded search (`publisher:`); not a sort key. */
+    val publisher: String? = null,
+    /** Only used by the fielded search (`description:`); not a sort key. */
+    val description: String? = null,
 )
 
 /** [labelKey] is the desktop i18n key (react-i18next parity, see en.json). */
@@ -37,6 +41,58 @@ data class SortSpec(val field: SortField, val ascending: Boolean) {
         val DEFAULT = SortSpec(SortField.ADDED, ascending = false)
     }
 }
+
+/**
+ * One key of a multi-key sort.
+ *
+ * The desktop and readest both let a reader say "sort by author, then by
+ * title" — one field is never enough once a library has two books by the same
+ * author. [SortSpec] stays as the single-key form (it is what the prefs layer
+ * stores and what the flat sort sheet edits); this is the chain that runs when
+ * the reader has built one up.
+ */
+data class SortKey(val field: SortField, val ascending: Boolean)
+
+/**
+ * A whole sort: an ordered list of keys, highest priority first.
+ *
+ * Mirrors readest's `librarySortOrder: LibrarySortCriterion[]`, where the
+ * comparator walks the list and the first non-zero comparison wins
+ * (`createBookSorter` in its `libraryUtils.ts`). A single-key chain is exactly
+ * the old behaviour, so [SortOrder.of] converts a [SortSpec] losslessly.
+ */
+data class SortOrder(val keys: List<SortKey>) {
+    /** True when this chain can be expressed as the single [SortSpec] the prefs store. */
+    val single: SortSpec?
+        get() = keys.singleOrNull()?.let { SortSpec(it.field, it.ascending) }
+
+    companion object {
+        fun of(spec: SortSpec): SortOrder = SortOrder(listOf(SortKey(spec.field, spec.ascending)))
+    }
+}
+
+/**
+ * How the shelf is partitioned into sections.
+ *
+ * readest offers group / series / author / tag / subject / status
+ * (`LibraryGroupByType`). Only author and format are possible here: `books` is
+ * frozen by schema.lock and carries no series, tag or subject column, so those
+ * dimensions have nothing to read. Status is deliberately absent too — it is
+ * already the reading-status filter, and doing it twice would leave two
+ * controls that both partition the shelf.
+ */
+enum class GroupBy(val labelKey: String) {
+    NONE("No grouping"),
+    AUTHOR("Author"),
+    FORMAT("Format"),
+}
+
+/** One labelled section of the shelf; [label] is null for the ungrouped bucket. */
+data class BookGroup(
+    val key: String,
+    val label: String?,
+    val books: List<SortableBook>,
+)
 
 /** Result of a trash/favorite transition (mirrors bookDrag.ts counters). */
 data class ShelfTransition(
@@ -59,51 +115,94 @@ object LibraryLogic {
         spec: SortSpec,
         manualOrder: List<String> = emptyList(),
         recentMillis: Map<String, Long> = emptyMap(),
+    ): List<String> = sortedKeysByOrder(
+        books,
+        SortOrder.of(spec),
+        manualOrder,
+        recentMillis,
+    )
+
+    /**
+     * Keys of [books] ordered by a chain of keys, first key highest priority.
+     *
+     * This is readest's `createBookSorter` rule: walk the criteria in order and
+     * let the FIRST non-zero comparison decide, falling through to the next key
+     * only on a tie. A one-key chain therefore behaves exactly like the old
+     * single-field sort, which is what makes the change safe for every existing
+     * caller and test.
+     */
+    fun sortedKeysByOrder(
+        books: List<SortableBook>,
+        order: SortOrder,
+        manualOrder: List<String> = emptyList(),
+        recentMillis: Map<String, Long> = emptyMap(),
     ): List<String> {
+        if (order.keys.isEmpty()) return books.asSortingBase().map { it.key }
         val base = books.asSortingBase()
-        return when (spec.field) {
-            SortField.MANUAL -> {
-                val index = manualOrder.withIndex().associate { (i, k) -> k to i }
-                base.sortedWith(
-                    compareBy({ index[it.key] ?: Int.MAX_VALUE }, { it.key }),
-                ).map { it.key }
+        val byCriterion = order.keys
+            .map { keyComparator(it, manualOrder, recentMillis) }
+            .reduceOrNull { acc, next -> acc.then(next) }
+        // The book key is the final, always-decidable tiebreak, appended LAST so
+        // the chain's own keys keep priority. Without it a chain that ties on
+        // every key would inherit whatever order the upstream list happened to
+        // be in, so two runs could disagree.
+        val chain = byCriterion
+            ?.then(compareBy<SortableBook> { it.key })
+            ?: compareBy<SortableBook> { it.key }
+        return base.sortedWith(chain).map { it.key }
+    }
+
+    /**
+     * The comparator for one sort key, ignoring ties.
+     *
+     * `MANUAL` is not a comparison of a book property but of a stored position,
+     * so it needs the order list; everything else reads a property.
+     */
+    private fun keyComparator(
+        key: SortKey,
+        manualOrder: List<String>,
+        recentMillis: Map<String, Long>,
+    ): Comparator<SortableBook> = when (key.field) {
+        SortField.MANUAL -> {
+            val index = manualOrder.withIndex().associate { (i, k) -> k to i }
+            Comparator { a, b ->
+                // Unknown keys go last; equal positions then rely on the chain's
+                // final book-key tiebreak.
+                (index[a.key] ?: Int.MAX_VALUE).compareTo(index[b.key] ?: Int.MAX_VALUE)
             }
-            SortField.NAME -> base.sortedWith(textComparator(spec.ascending) { it.name }).map { it.key }
-            SortField.AUTHOR -> base.sortedWith(textComparator(spec.ascending) { it.author }).map { it.key }
-            SortField.FORMAT -> base.sortedWith(
-                textComparator(spec.ascending) { it.format?.lowercase() },
-            ).map { it.key }
-            SortField.ADDED -> {
-                // key starts with the creation timestamp → lexicographic works
-                val c = compareBy<SortableBook> { it.key }
-                val sorted = if (spec.ascending) base.sortedWith(c) else base.sortedWith(c.reversed())
-                sorted.map { b -> b.key }
+        }
+        SortField.NAME -> textComparator(key.ascending) { it.name }
+        SortField.AUTHOR -> textComparator(key.ascending) { it.author }
+        SortField.FORMAT -> textComparator(key.ascending) { it.format?.lowercase() }
+        SortField.ADDED -> {
+            // key starts with the creation timestamp → lexicographic works
+            val c = compareBy<SortableBook> { it.key }
+            if (key.ascending) c else c.reversed()
+        }
+        SortField.LAST_READ -> {
+            // Desktop parity (`handleFetchBooks`, sortField "recentRead"):
+            // the most recently read book comes FIRST, and a book that was
+            // never opened goes LAST. `ascending` reverses that whole list,
+            // which is what the desktop's "Ascend" toggle does.
+            //
+            // Never-read books get Long.MIN_VALUE so they share a bucket and
+            // land at the end; they must not be mixed in with the books that
+            // were read long ago, or the order reads as random.
+            val c = compareByDescending<SortableBook> {
+                recentMillis[it.key] ?: Long.MIN_VALUE
             }
-            SortField.LAST_READ -> {
-                // Desktop parity (`handleFetchBooks`, sortField "recentRead"):
-                // the most recently read book comes FIRST, and a book that was
-                // never opened goes LAST. `ascending` reverses that whole
-                // list, which is what the desktop's "Ascend" toggle does.
-                //
-                // Never-read books get Long.MIN_VALUE so they share a bucket
-                // and land at the end; they must not be mixed in with the
-                // books that were read long ago, or the order reads as random.
-                val c = compareByDescending<SortableBook> { recentMillis[it.key] ?: Long.MIN_VALUE }
-                    .thenBy { it.key }
-                val sorted = if (spec.ascending) base.sortedWith(c.reversed()) else base.sortedWith(c)
-                sorted.map { it.key }
+            if (key.ascending) c.reversed() else c
+        }
+        SortField.SIZE -> longComparator(key.ascending) { it.size }
+        SortField.PROGRESS -> {
+            // Progress is a fraction; a book never opened counts as 0, the same
+            // as the desktop (`locationObj[obj].percentage || 0`).
+            Comparator { a, b ->
+                val pa = a.progressFraction ?: 0f
+                val pb = b.progressFraction ?: 0f
+                val c = pa.compareTo(pb)
+                if (key.ascending) c else -c
             }
-            SortField.SIZE -> base.sortedWith(longComparator(spec.ascending) { it.size }).map { it.key }
-            SortField.PROGRESS -> base.sortedWith(
-                // Progress is a fraction; a book never opened counts as 0, the
-                // same as the desktop (`locationObj[obj].percentage || 0`).
-                Comparator<SortableBook> { a, b ->
-                    val pa = a.progressFraction ?: 0f
-                    val pb = b.progressFraction ?: 0f
-                    val c = pa.compareTo(pb)
-                    if (spec.ascending) c else -c
-                },
-            ).map { it.key }
         }
     }
 
@@ -185,10 +284,73 @@ object LibraryLogic {
         }
     }
 
-    fun filterByQuery(books: List<SortableBook>, query: String): List<SortableBook> =
-        books.filter { matchesQuery(it, query) }
+    /**
+     * Search predicate. A query that names a known field (`author:herbert`) is
+     * parsed as a fielded query; everything else keeps the plain
+     * title/author/format substring match, so a colon in a title or an old
+     * search still behaves exactly as before.
+     */
+    fun filterByQuery(books: List<SortableBook>, query: String): List<SortableBook> {
+        val q = query.trim()
+        if (q.isEmpty()) return books
+        val fielded = LibraryQuery.parse(q)
+        return if (fielded != null) books.filter(fielded) else books.filter { matchesQuery(it, q) }
+    }
+
+    // ------------------------------------------------------------ grouping
+
+    /**
+     * Partition ordered [books] into labelled sections.
+     *
+     * readest's `createBookGroups` lets a reader collapse the shelf into
+     * author / series / tag / status buckets. This schema has no tag or series
+     * column (`books` is frozen by schema.lock), so only the two dimensions the
+     * data actually supports are offered: author and format. Grouping by
+     * anything else would need a derived value the DB cannot answer.
+     *
+     * The input order is preserved inside each group, so the caller's sort still
+     * decides the within-group order — and the sections themselves are ordered
+     * by their first book, so the shelf's sort also decides the group order.
+     */
+    fun groupBooks(
+        books: List<SortableBook>,
+        groupBy: GroupBy,
+    ): List<BookGroup> {
+        if (groupBy == GroupBy.NONE) {
+            return listOf(BookGroup(key = "", label = null, books = books))
+        }
+        val buckets = LinkedHashMap<String, MutableList<SortableBook>>()
+        val ungrouped = ArrayList<SortableBook>()
+        for (book in books) {
+            val raw = when (groupBy) {
+                GroupBy.AUTHOR -> book.author
+                GroupBy.FORMAT -> book.format?.uppercase()
+                GroupBy.NONE -> null
+            }?.trim()
+            if (raw.isNullOrEmpty()) {
+                // A book with no author still has to appear somewhere; dropping
+                // it would silently shrink the shelf. It goes into a trailing
+                // "unknown" bucket rather than inventing a fake group name.
+                ungrouped.add(book)
+            } else {
+                buckets.getOrPut(raw) { mutableListOf() }.add(book)
+            }
+        }
+        val groups = buckets.map { (label, list) ->
+            BookGroup(key = label.lowercase(), label = label, books = list)
+        }
+        if (ungrouped.isEmpty()) return groups
+        return groups + BookGroup(key = UNGROUPED_KEY, label = null, books = ungrouped)
+    }
 
     // ------------------------------------------------------------ internal
+
+    /**
+     * Key of the trailing bucket that holds books with no value for the
+     * grouping field. Not a user-visible name — [BookGroup.label] is null there
+     * and the UI renders its own localised "Ungrouped" heading.
+     */
+    private const val UNGROUPED_KEY = "\u0000ungrouped"
 
     private fun List<SortableBook>.asSortingBase(): List<SortableBook> =
         sortedBy { it.key } // stable chronological base for every comparator

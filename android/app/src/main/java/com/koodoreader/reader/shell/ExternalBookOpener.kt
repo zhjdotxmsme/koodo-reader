@@ -104,12 +104,28 @@ class ExternalBookOpener(private val app: Application) {
     }
 }
 
+/**
+ * The message the user sees when a book cannot be opened.
+ *
+ * Each failure gets its own wording — "the file is DRM-protected" is
+ * actionable, "could not import book: …" is not. The wording lives here so
+ * every entry point (share sheet, "open with") reports the same thing.
+ */
 private val ImportFailure.userMessage: String
     get() = when (this) {
-        is ImportFailure.Unsupported -> "Unsupported book format"
+        is ImportFailure.Unsupported -> {
+            // `format` lives in another module, so it cannot be smart-cast.
+            val ext = format?.extension?.uppercase()
+            if (ext != null) "$ext files are not supported by this build" else "Unsupported book format"
+        }
         ImportFailure.Unknown -> "Unknown book format"
         is ImportFailure.InsufficientSpace -> "Not enough storage to import this book"
         is ImportFailure.Io -> "Could not import book: $message"
+        is ImportFailure.DrmProtected -> "This book is DRM-protected and cannot be read"
+        is ImportFailure.EncodingUndecodable -> "Could not decode the text (unsupported encoding)"
+        is ImportFailure.Corrupted -> "This file is corrupted: $detail"
+        is ImportFailure.PermissionLost -> "Access to this file was lost: $detail"
+        is ImportFailure.BrokenToc -> "This book has a broken table of contents"
     }
 
 private fun BookRecord.toEntity(): BookEntity = BookEntity(

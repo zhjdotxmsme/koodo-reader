@@ -19,6 +19,12 @@ object KoodoDatabaseProvider {
                 context.applicationContext,
                 KoodoDatabase::class.java,
                 KoodoDatabase.NAME,
-            ).build().also { instance = it }
+            )
+                // Without this, a database created by an older build would be
+                // destroyed and recreated on upgrade — taking the library with
+                // it. The migrations are additive and nullable, so every old
+                // row survives.
+                .addMigrations(*KoodoMigrations.ALL)
+                .build().also { instance = it }
         }
 }

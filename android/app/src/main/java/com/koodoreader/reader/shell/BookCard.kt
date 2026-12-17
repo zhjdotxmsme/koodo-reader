@@ -77,11 +77,21 @@ fun BookCard(
     onMoveToTrash: () -> Unit = {},
     onAddToShelf: () -> Unit = {},
     onShowDetails: () -> Unit = {},
+    /**
+     * Non-null when the shelf is showing a user shelf: offers "remove from this
+     * shelf". Without it a book could only leave a shelf by deleting the whole
+     * shelf (ShelfLogic.removeBooks had no caller).
+     */
+    onRemoveFromShelf: (() -> Unit)? = null,
+    /** P1-7：私密标记切换；null = 菜单不显示该项。 */
+    onTogglePrivate: (() -> Unit)? = null,
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onToggleSelection: () -> Unit = {},
     /** Reading progress 0..1; shown as a badge on the cover. */
     progressFraction: Float? = null,
+    /** Grid shows the artwork alone, no title/author lines. */
+    coverOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -92,6 +102,7 @@ fun BookCard(
         coverLoading = coverState is CoverState.Loading,
         selectionActive = selectionActive,
         selected = selected,
+        coverOnly = coverOnly,
         onClick = if (selectionActive) onToggleSelection else onClick,
         // Long-press now enters multi-select directly; the per-book menu moved
         // to an explicit MoreVert button (see below).
@@ -131,10 +142,26 @@ fun BookCard(
                     text = { Text(t("Move to trash")) },
                     onClick = { onMoveToTrash(); menuOpen = false },
                 )
+                val togglePrivateRow = onTogglePrivate
+                if (togglePrivateRow != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (book.isPrivate) t("Unmark as private") else t("Mark as private"))
+                        },
+                        onClick = { togglePrivateRow(); menuOpen = false },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(t("Add to shelf")) },
                     onClick = { onAddToShelf(); menuOpen = false },
                 )
+                val removeFromShelfRow = onRemoveFromShelf
+                if (removeFromShelfRow != null) {
+                    DropdownMenuItem(
+                        text = { Text(t("Remove from shelf")) },
+                        onClick = { removeFromShelfRow(); menuOpen = false },
+                    )
+                }
             }
         },
         modifier = modifier.then(
@@ -164,6 +191,10 @@ fun BookListRow(
     onMoveToTrash: (() -> Unit)? = null,
     onAddToShelf: (() -> Unit)? = null,
     onShowDetails: (() -> Unit)? = null,
+    /** Non-null while a user shelf is shown: offers "remove from this shelf". */
+    onRemoveFromShelf: (() -> Unit)? = null,
+    /** P1-7：私密标记切换；null = 菜单不显示该项。 */
+    onTogglePrivate: (() -> Unit)? = null,
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onToggleSelection: () -> Unit = {},
@@ -174,7 +205,7 @@ fun BookListRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     val hasMenu = onToggleFavorite != null || onMoveToTrash != null || onAddToShelf != null ||
-        onShowDetails != null
+        onShowDetails != null || onRemoveFromShelf != null
     val coverState = rememberCoverState(book.cover, book.key, coverVersion)
     KoodoBookRow(
         model = book.toCardModel(isFavorite, progressFraction),
@@ -220,10 +251,26 @@ fun BookListRow(
                     text = { Text(t("Move to trash")) },
                     onClick = { onMoveToTrash?.invoke(); menuOpen = false },
                 )
+                val togglePrivate = onTogglePrivate
+                if (togglePrivate != null) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (book.isPrivate) t("Unmark as private") else t("Mark as private"))
+                        },
+                        onClick = { togglePrivate(); menuOpen = false },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(t("Add to shelf")) },
                     onClick = { onAddToShelf?.invoke(); menuOpen = false },
                 )
+                val removeFromShelf = onRemoveFromShelf
+                if (removeFromShelf != null) {
+                    DropdownMenuItem(
+                        text = { Text(t("Remove from shelf")) },
+                        onClick = { removeFromShelf(); menuOpen = false },
+                    )
+                }
             }
         }) else ({}),
         modifier = modifier.then(

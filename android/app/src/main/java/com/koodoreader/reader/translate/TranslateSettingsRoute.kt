@@ -37,13 +37,11 @@ import androidx.compose.ui.unit.dp
 import com.koodoreader.feature.translate.ApiPlan
 import com.koodoreader.feature.translate.CredentialField
 import com.koodoreader.feature.translate.CredentialsStore
-import com.koodoreader.feature.translate.DeepLTranslateProvider
 import com.koodoreader.feature.translate.EncryptedSecretStore
-import com.koodoreader.feature.translate.GoogleTranslateProvider
-import com.koodoreader.feature.translate.MicrosoftTranslateProvider
 import com.koodoreader.feature.translate.ProviderCredentials
 import com.koodoreader.feature.translate.ProviderSelector
 import com.koodoreader.feature.translate.TranslationProvider
+import com.koodoreader.feature.translate.TranslationProviderFactory
 import com.koodoreader.feature.translate.TranslationSourceId
 import com.koodoreader.feature.translate.AiModelConfig
 import com.koodoreader.reader.shell.AiModelPrefs
@@ -110,14 +108,11 @@ class CredentialForm(
 }
 
 /**
- * The provider list — one owner of the set, shared with
+ * The provider list — built by [TranslationProviderFactory] (P1-2 全局约束:
+ * Provider 走接口 + 工厂，禁止在调用方硬编码实例), shared with
  * [com.koodoreader.reader.translate.rememberTranslationPopupController].
  */
-val TRANSLATION_PROVIDERS: List<TranslationProvider> = listOf(
-    GoogleTranslateProvider(),
-    MicrosoftTranslateProvider(),
-    DeepLTranslateProvider(),
-)
+val TRANSLATION_PROVIDERS: List<TranslationProvider> = TranslationProviderFactory.createAll()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

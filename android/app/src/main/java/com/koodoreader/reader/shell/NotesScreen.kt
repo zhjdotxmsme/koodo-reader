@@ -4,11 +4,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -16,6 +23,9 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import com.koodoreader.core.dbio.DataExport
+import com.koodoreader.reader.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,8 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import com.koodoreader.core.ui.component.koodoPressScale
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -53,9 +65,37 @@ fun NotesScreen(
 ) {
     var filterIndex by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
+    var exportDialogOpen by remember { mutableStateOf(false) }
     val filters = NotesFilter.entries
     val i18n = LocalI18n.current
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    // A finished export becomes a share sheet; the ViewModel only knows about
+    // files, not about activities.
+    LaunchedEffect(exportState) {
+        val done = exportState as? NotesViewModel.ExportState.Done ?: return@LaunchedEffect
+        runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                done.file,
+            )
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = when (done.file.extension.lowercase()) {
+                    "csv" -> "text/csv"
+                    "json" -> "application/json"
+                    "md" -> "text/markdown"
+                    else -> "text/plain"
+                }
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(android.content.Intent.createChooser(intent, null))
+        }
+        viewModel.consumeExportState()
+    }
 
     val selected = filters[filterIndex]
     val sections = remember(state.items, state.titles, selected, query) {
@@ -70,15 +110,30 @@ fun NotesScreen(
     val searched = query.isNotBlank()
 
     Column(modifier = modifier.fillMaxSize()) {
-        Text(
-            text = i18n.localization.t("Notes"),
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(
-                start = SpaceTokens.SCREEN_HORIZONTAL.dp,
-                end = SpaceTokens.SCREEN_HORIZONTAL.dp,
-                top = SpaceTokens.lg.dp,
-            ),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                    end = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                    top = SpaceTokens.lg.dp,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = i18n.localization.t("Notes"),
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.weight(1f),
+            )
+            // Export used to live only under Settings → Backup; a reader
+            // looking at their notes should be able to share them from here.
+            IconButton(onClick = { exportDialogOpen = true }) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_share),
+                    contentDescription = i18n.localization.t("Export"),
+                )
+            }
+        }
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +222,11 @@ fun NotesScreen(
                             ),
                         ) {
                             section.items.forEach { item ->
-                                NoteRow(item = item, onClick = { onJump(section.bookKey, item.cfi) })
+                                NoteRow(
+                                    item = item,
+                                    onClick = { onJump(section.bookKey, item.cfi) },
+                                    onDelete = { viewModel.delete(item) },
+                                )
                             }
                         }
                     }
@@ -175,42 +234,114 @@ fun NotesScreen(
             }
         }
     }
+
+    if (exportDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { exportDialogOpen = false },
+            title = { Text(i18n.localization.t("Export")) },
+            text = {
+                Column {
+                    // The same three formats Settings → Backup offers; the
+                    // encoder is shared, so the files are interchangeable.
+                    listOf(
+                        DataExport.Format.CSV to "CSV",
+                        DataExport.Format.JSON to "JSON",
+                        DataExport.Format.MD to "Markdown",
+                    ).forEach { (format, label) ->
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    exportDialogOpen = false
+                                    viewModel.exportAnnotations(format)
+                                }
+                                .padding(vertical = SpaceTokens.sm.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { exportDialogOpen = false },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(i18n.localization.t("Cancel")) }
+            },
+        )
+    }
+
+    (exportState as? NotesViewModel.ExportState.Failed)?.let { failed ->
+        AlertDialog(
+            onDismissRequest = { viewModel.consumeExportState() },
+            title = { Text(i18n.localization.t("Export")) },
+            text = { Text(failed.message) },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.consumeExportState() },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(i18n.localization.t("Confirm")) }
+            },
+        )
+    }
 }
 
 @Composable
-private fun NoteRow(item: NoteListItem, onClick: () -> Unit) {
+private fun NoteRow(item: NoteListItem, onClick: () -> Unit, onDelete: () -> Unit) {
     val i18n = LocalI18n.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(
-                horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
-                vertical = SpaceTokens.sm.dp,
-            ),
-    ) {
-        Text(
-            text = item.displayText,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = buildString {
-                append(kindLabel(item.kind, i18n))
-                if (item.chapter.isNotBlank()) append(" · ").append(item.chapter)
-                // The note body is already the primary line when there is no
-                // highlight, so only show it here as a secondary marker.
-                if (item.hasNote && item.selectedText.isNotBlank()) {
-                    append(" · ").append(item.noteText)
-                }
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 2.dp),
-        )
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(
+                    start = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                    end = 40.dp,
+                    top = SpaceTokens.sm.dp,
+                    bottom = SpaceTokens.sm.dp,
+                ),
+        ) {
+            Text(
+                text = item.displayText,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildString {
+                    append(kindLabel(item.kind, i18n))
+                    if (item.chapter.isNotBlank()) append(" · ").append(item.chapter)
+                    // The note body is already the primary line when there is no
+                    // highlight, so only show it here as a secondary marker.
+                    if (item.hasNote && item.selectedText.isNotBlank()) {
+                        append(" · ").append(item.noteText)
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        // A per-row menu instead of a swipe: swiping competes with the vertical
+        // scroll here, and the row's tap already means "jump to the passage".
+        IconButton(
+            onClick = { menuOpen = true },
+            modifier = Modifier.align(Alignment.TopEnd).size(40.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_more),
+                contentDescription = i18n.localization.t("More options"),
+            )
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(i18n.localization.t("Delete")) },
+                onClick = { menuOpen = false; onDelete() },
+            )
+        }
     }
 }
 

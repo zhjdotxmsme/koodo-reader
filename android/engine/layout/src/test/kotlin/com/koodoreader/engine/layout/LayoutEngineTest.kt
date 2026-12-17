@@ -295,6 +295,16 @@ class LayoutEngineTest {
     }
 
     @Test
+    fun `the column gap is carried by the options`() {
+        // The gap is a reader setting, so it travels with the options; the
+        // session hands `options.columnGapPx` to the tokens, and the tokens
+        // place the second column accordingly (see the two-column cases
+        // above, which set the gap on the tokens directly).
+        assertEquals(0f, PaginatorOptions().columnGapPx, EPS)
+        assertEquals(10f, PaginatorOptions(columnsPerPage = 2, columnGapPx = 10f).columnGapPx, EPS)
+    }
+
+    @Test
     fun `two-column layout with enough lines fills both columns`() {
         // contentWidth = 80, gap = 10 → columnWidth = 35 → 3 chars per line.
         // contentHeight = 80, lineH = 18 → 4 lines per column.
@@ -350,6 +360,17 @@ class LayoutEngineTest {
     }
 
     // ── text alignment ──────────────────────────────────────────────────────
+
+    @Test
+    fun `centred text sits in the middle of the column`() {
+        val result = LayoutEngine(TextMeasurers.mono()).layout(
+            doc(TextBlock.of("abc", elementIndex = 0)),
+            tokens(textAlign = TextAlign.CENTER),
+        )
+        // contentWidth = 80, text width = 30 → x = 10 + (80 - 30) / 2 = 35.
+        assertEquals(35f, line(result, 0).x, EPS)
+        assertEquals(30f, line(result, 0).width, EPS)
+    }
 
     @Test
     fun `right-aligned text hugs right column edge`() {

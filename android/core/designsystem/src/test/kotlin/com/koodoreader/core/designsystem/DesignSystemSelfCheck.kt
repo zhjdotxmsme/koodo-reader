@@ -278,7 +278,7 @@ fun main(args: Array<String>) {
         check(SpaceTokens.ALL.all { it % 4 == 0 }) { "spacing off the 4dp grid: ${SpaceTokens.ALL}" }
         check(SpaceTokens.GRID_GAP_HORIZONTAL == 12) { "grid horizontal gap != 12" }
         check(SpaceTokens.LIST_ITEM_VERTICAL == 12) { "list item vertical spacing != 12" }
-        check(SpaceTokens.READER_HORIZONTAL_DEFAULT == 20) { "reader horizontal default != 20" }
+        check(SpaceTokens.READER_HORIZONTAL_DEFAULT == 12) { "reader horizontal default != 12" }
     }
 
     // ─── Summary ───────────────────────────────────────────────────────────

@@ -25,6 +25,30 @@ const ENTITY_DIR = path.join(
 );
 const TABLES = ['books', 'notes', 'bookmarks', 'plugins', 'words'];
 
+/**
+ * Columns that exist ONLY in the Android Room entities, appended after the
+ * frozen desktop columns.
+ *
+ * The guard's purpose is desktop parity: the five tables must stay
+ * column-for-column readable from a desktop `.db`. A nullable column appended
+ * by an Android migration does not break that — `core/dbio` copies rows through
+ * an explicit column list (`DesktopDdl.COLUMNS`), so the desktop DDL and
+ * `schema.lock` are unaffected — but it does change the entity's column list,
+ * which is what this guard compares.
+ *
+ * So each entry must name the migration that added it. Anything not listed here
+ * still fails the guard, and so does a listed column that disappears or moves
+ * in front of a desktop column.
+ */
+const ANDROID_ONLY_COLUMNS = {
+  // KoodoMigrations.MIGRATION_1_2 — import-pipeline measurements
+  // (BookStats); without them there is no character count, hence no progress
+  // percentage and no "time left" estimate.
+  // KoodoMigrations.MIGRATION_2_3 — private book flag (P1-7): shelf-hidden +
+  // excluded from stats. Android-only concept; the desktop bridge ignores it.
+  books: ['total_chars', 'total_chapters', 'created_at', 'is_private'],
+};
+
 function fail(msg) {
   console.error(`[check-room-schema] ${msg}`);
   process.exit(2);
@@ -81,18 +105,47 @@ function main() {
     const actualCols = entity.columns.map((c) => c.name);
     const actualPk = entity.columns.filter((c) => c.pk).map((c) => c.name);
 
-    if (JSON.stringify(actualCols) !== JSON.stringify(expectedCols)) {
+    // Split the entity's columns into the desktop-frozen prefix and the
+    // documented Android-only suffix, then compare each part separately.
+    const allowedExtra = ANDROID_ONLY_COLUMNS[table] || [];
+    const desktopCols = actualCols.filter((c) => !allowedExtra.includes(c));
+    const extraCols = actualCols.filter((c) => allowedExtra.includes(c));
+
+    if (JSON.stringify(desktopCols) !== JSON.stringify(expectedCols)) {
       problems.push(
         `${table}: column mismatch\n` +
         `    schema.lock: [${expectedCols.join(', ')}]\n` +
-        `    room entity: [${actualCols.join(', ')}]`,
+        `    room entity: [${desktopCols.join(', ')}]`,
+      );
+    }
+    // An Android-only column that is listed but absent, or that sits in front
+    // of a desktop column, would silently reorder the desktop prefix.
+    const expectedExtra = allowedExtra.filter((c) => actualCols.includes(c));
+    if (JSON.stringify(extraCols) !== JSON.stringify(expectedExtra)) {
+      problems.push(
+        `${table}: Android-only columns out of order\n` +
+        `    expected suffix: [${expectedExtra.join(', ')}]\n` +
+        `    actual: [${extraCols.join(', ')}]`,
+      );
+    }
+    // An entity column that is neither a desktop column nor an allow-listed
+    // Android-only column is an undocumented schema change.
+    const unknown = actualCols.filter(
+      (c) => !expectedCols.includes(c) && !allowedExtra.includes(c),
+    );
+    if (unknown.length > 0) {
+      problems.push(
+        `${table}: undeclared non-desktop column(s) [${unknown.join(', ')}] — ` +
+        `add them to ANDROID_ONLY_COLUMNS with the migration that introduced them, ` +
+        `or drop them`,
       );
     }
     if (JSON.stringify(actualPk) !== JSON.stringify(expectedPk)) {
       problems.push(`${table}: primary key mismatch (lock=[${expectedPk}], room=[${actualPk}])`);
     }
     if (verbose) {
-      console.log(`[check-room-schema] ${table}: ${actualCols.length} columns, pk=[${actualPk}] OK`);
+      const suffix = extraCols.length ? ` + android-only [${extraCols.join(', ')}]` : '';
+      console.log(`[check-room-schema] ${table}: ${desktopCols.length} columns${suffix}, pk=[${actualPk}] OK`);
     }
   }
 

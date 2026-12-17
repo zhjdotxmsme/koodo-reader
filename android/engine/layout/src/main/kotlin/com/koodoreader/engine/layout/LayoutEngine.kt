@@ -26,6 +26,14 @@ package com.koodoreader.engine.layout
  */
 data class PaginatorOptions(
     val columnsPerPage: Int = 1,
+    /**
+     * The gap between the columns, in px.
+     *
+     * Zero (the default) means the columns touch, which is what a single
+     * column page wants and what the desktop produced before the gap was
+     * configurable. It only matters when [columnsPerPage] is above one.
+     */
+    val columnGapPx: Float = 0f,
     val widowsOrphans: Int = 2,
     val chapterStartsNewPage: Boolean = true,
     /** User-chosen font size in px (default 17 f = DesktopReaderConfig.FONT_SIZE_DEFAULT). */
@@ -376,10 +384,22 @@ class LayoutEngine(
         return LayoutResult(tokens, pages, flatLines, chapters, blocks, measurer)
     }
 
-    /** Ink x for a line: right-aligned lines hug the right column edge. */
+    /**
+     * Ink x for a line: where the line starts inside its column.
+     *
+     * - **Right**-aligned lines hug the right column edge.
+     * - **Centred** lines sit in the middle. The first-line indent counts
+     *   towards the line's width, because the indent is part of the line —
+     *   centring a line without it would push the text left of the centre.
+     * - Everything else starts at the column's left edge, offset by the indent.
+     */
     private fun inkX(align: TextAlign, columnLeft: Float, columnWidth: Float, indent: Float, width: Float): Float =
         when (align) {
             TextAlign.RIGHT -> columnLeft + (columnWidth - width).coerceAtLeast(0f)
+            TextAlign.CENTER -> {
+                val occupied = width + indent
+                columnLeft + ((columnWidth - occupied) / 2f).coerceAtLeast(0f)
+            }
             else -> columnLeft + indent
         }
 

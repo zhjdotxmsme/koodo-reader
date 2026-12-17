@@ -174,6 +174,80 @@ class ReaderSessionFactoryTest {
         return File(dir, "book.fb2").apply { writeText(xml, Charsets.UTF_8) }
     }
 
+    private fun chmFile(): File {
+        // 最小未压缩段 0 CHM：ITSF + 段 0 + ITSP + PMGL。
+        val out = java.io.ByteArrayOutputStream()
+        val blockLen = 0x1000
+        val topic = "<html><body><p>CHM 正文内容，来自原生 Kotlin 解析器。</p></body></html>"
+            .toByteArray(Charsets.UTF_8)
+
+        val files = linkedMapOf(
+            "/index.htm" to topic,
+            "/toc.hhc" to "<html><body><ul><li><param name=\"Name\" value=\"章节\"><param name=\"Local\" value=\"index.htm\"></li></ul></body></html>".toByteArray(Charsets.UTF_8),
+        )
+        val offsets = LinkedHashMap<String, Pair<Long, Long>>()
+        var pos = 0L
+        for ((path, bytes) in files) {
+            offsets[path] = pos to bytes.size.toLong()
+            pos += bytes.size
+        }
+
+        fun le32(v: Int) = byteArrayOf(
+            v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte(),
+        )
+        fun le64(v: Long): ByteArray = ByteArray(8) { i -> (v shr (8 * i)).toByte() }
+        fun cw(v: Long): ByteArray {
+            val parts = ArrayList<Long>()
+            var x = v
+            parts.add(x and 0x7F)
+            x = x ushr 7
+            while (x > 0) {
+                parts.add(x and 0x7F)
+                x = x ushr 7
+            }
+            parts.reverse()
+            return ByteArray(parts.size) { i ->
+                (parts[i].toInt() or if (i < parts.size - 1) 0x80 else 0).toByte()
+            }
+        }
+
+        val dirEntries = ArrayList<Triple<String, Int, Pair<Long, Long>>>()
+        dirEntries.add(Triple("/", 0, 0L to 0L))
+        for ((path, range) in offsets) dirEntries.add(Triple(path, 0, range))
+        val payload = java.io.ByteArrayOutputStream()
+        for ((path, space, range) in dirEntries) {
+            val name = path.toByteArray(Charsets.ISO_8859_1)
+            payload.write(cw(name.size.toLong())); payload.write(name)
+            payload.write(cw(space.toLong())); payload.write(cw(range.first)); payload.write(cw(range.second))
+        }
+        val freeSpace = blockLen - 0x14 - payload.size()
+
+        val dataOffset = 0x60L
+        val dirOffset = dataOffset + pos
+
+        out.write("ITSF".toByteArray())
+        out.write(le32(3)); out.write(le32(0x60)); out.write(le32(1)); out.write(le32(0))
+        out.write(le32(0x409)); out.write(ByteArray(32))
+        out.write(le64(0)); out.write(le64(0))
+        out.write(le64(dirOffset)); out.write(le64(0x54L + blockLen)); out.write(le64(dataOffset))
+
+        for ((_, bytes) in files) out.write(bytes)
+
+        out.write("ITSP".toByteArray())
+        out.write(le32(1)); out.write(le32(0x54)); out.write(le32(0x0A))
+        out.write(le32(blockLen)); out.write(le32(2)); out.write(le32(1))
+        out.write(le32(-1)); out.write(le32(0)); out.write(le32(-1))
+        out.write(le32(1)); out.write(le32(-1)); out.write(le32(0x409))
+        out.write(ByteArray(32))
+
+        out.write("PMGL".toByteArray())
+        out.write(le32(freeSpace)); out.write(le32(0)); out.write(le32(-1)); out.write(le32(-1))
+        out.write(payload.toByteArray())
+        out.write(ByteArray(freeSpace))
+
+        return File(dir, "book.chm").apply { writeBytes(out.toByteArray()) }
+    }
+
     @Test
     fun `epub opens and paginates`() = assertReadable("EPUB", epubFile())
 
@@ -209,6 +283,9 @@ class ReaderSessionFactoryTest {
 
     @Test
     fun `docx opens and paginates`() = assertReadable("DOCX", docxFile())
+
+    @Test
+    fun `chm opens and paginates`() = assertReadable("CHM", chmFile())
 
     @Test
     fun `mobi family is claimed by the factory and parsed by the mobi engine`() {

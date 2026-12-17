@@ -39,7 +39,23 @@ class CssCascadeTest {
     fun `text-align maps to enum`() {
         val rules = CssParser.parse("h1 { text-align: center; }")
         val element = CssElement(tag = "h1")
-        // Native v1 has no center column math; CSS center degrades to left.
-        assertEquals(TextAlign.LEFT, CssCascade.styleFor(element, rules).textAlign)
+        // The engine has centre column maths now, so a centred heading is
+        // centred rather than degraded to left.
+        assertEquals(TextAlign.CENTER, CssCascade.styleFor(element, rules).textAlign)
+    }
+
+    @Test
+    fun `every css alignment value maps to its own enum`() {
+        val cases = mapOf(
+            "left" to TextAlign.LEFT,
+            "right" to TextAlign.RIGHT,
+            "center" to TextAlign.CENTER,
+            "justify" to TextAlign.JUSTIFY,
+        )
+        for ((css, expected) in cases) {
+            val rules = CssParser.parse("p { text-align: $css; }")
+            val element = CssElement(tag = "p")
+            assertEquals(expected, CssCascade.styleFor(element, rules).textAlign, "css=$css")
+        }
     }
 }

@@ -69,11 +69,12 @@ object ReaderSessionFactory {
         Kind.WEB -> WebBookSession.open(file, viewportWidthPx, viewportHeightPx, measurer, options)
         Kind.FB2 -> Fb2BookSession.open(file, viewportWidthPx, viewportHeightPx, measurer, options)
         Kind.DOCX -> DocxBookSession.open(file, viewportWidthPx, viewportHeightPx, measurer, options)
+        Kind.CHM -> ChmBookSession.open(file, viewportWidthPx, viewportHeightPx, measurer, options)
         null -> null
     }
 
     /** 内部归类（每种格式恰好一个实现，见 [formats]）。 */
-    private enum class Kind { EPUB, TEXT, MOBI, WEB, FB2, DOCX }
+    private enum class Kind { EPUB, TEXT, MOBI, WEB, FB2, DOCX, CHM }
 
     private fun kindOf(format: String?): Kind? {
         val ext = format?.trim()?.lowercase() ?: return null
@@ -85,6 +86,7 @@ object ReaderSessionFactory {
             "html", "htm", "xhtml", "xml", "mhtml" -> Kind.WEB
             "fb2" -> Kind.FB2
             "docx" -> Kind.DOCX
+            "chm" -> Kind.CHM
             else -> null
         }
     }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -43,15 +44,46 @@ data class AnnotationCounts(val notes: Long, val bookmarks: Long, val words: Lon
 /** Progress/result of a SAF import (folder or multi-file; P1 acceptance case). */
 sealed interface ImportState {
     data object Idle : ImportState
-    data class Running(val done: Int, val total: Int) : ImportState
+
+    data class Running(
+        val done: Int,
+        val total: Int,
+        /** The file being processed right now, for the progress line. */
+        val currentName: String? = null,
+    ) : ImportState
+
     data class Finished(
         val imported: Int,
         val duplicates: Int,
         val failed: Int,
         /** Non-null when the import died before processing (setup/enumeration). */
         val error: String? = null,
+        /**
+         * The per-file failures, in the order they happened.
+         *
+         * The pipeline already produces these; before this they were reduced
+         * to `failures.size` and dropped, so a batch that failed 30 books only
+         * ever said "Import failed 30" with no way to learn WHICH 30 or why.
+         */
+        val failures: List<ImportFailure> = emptyList(),
     ) : ImportState
 }
+
+/** One book that did not make it into the library, and why. */
+data class ImportFailure(
+    /** The file's display name, so the user can find it again. */
+    val name: String,
+    /** Already-localised reason text. */
+    val reason: String,
+    /**
+     * The typed cause, so the UI can explain *what* went wrong instead of
+     * only quoting a message.
+     *
+     * Null for failures raised before the pipeline ran (enumeration, picker);
+     * those have no format-specific cause.
+     */
+    val error: com.koodoreader.core.importer.ImportError? = null,
+)
 
 /** Candidates produced by a SAF picker plus files dropped before processing. */
 private class PendingBatch(
@@ -62,8 +94,16 @@ private class PendingBatch(
 
 /** Shelf UI state — the native mirror of the desktop config JSONs. */
 data class ShelfUiState(
-    val sort: SortSpec = SortSpec.DEFAULT,
+    /**
+     * The sort as a priority chain (readest's `librarySortOrder`). A one-key
+     * chain is the old single-field sort; [SortOrder.single] recovers it.
+     */
+    val sort: SortOrder = SortOrder.of(SortSpec.DEFAULT),
     val viewGrid: Boolean = true,
+    /** Grid shows covers alone, no title/author lines (readest parity). */
+    val coverOnly: Boolean = false,
+    /** How the shelf is partitioned into sections (readest's group-by). */
+    val groupBy: GroupBy = GroupBy.NONE,
     val favorites: Set<String> = emptySet(),
     val trashed: Set<String> = emptySet(),
     val manualOrder: List<String> = emptyList(),
@@ -71,6 +111,42 @@ data class ShelfUiState(
     val searchQuery: String = "",
     val shelves: Map<String, List<String>> = emptyMap(),
     val activeShelf: String? = null,
+    /**
+     * Reading-status filter. Session state, not persisted: it is a quick
+     * "show me what I have not started" lens, not a shelf property.
+     */
+    val statusFilter: ReadingStatusFilter = ReadingStatusFilter.ALL,
+)
+
+/**
+ * Which books the shelf shows by reading progress.
+ *
+ * Desktop parity is deliberately loose here — the desktop filters by tag, which
+ * this schema has no column for, so the native shell offers the two things the
+ * progress data actually supports.
+ */
+enum class ReadingStatusFilter(val labelKey: String) {
+    ALL("All books"),
+    UNREAD("Unread"),
+    IN_PROGRESS("Reading"),
+    FINISHED("Finished"),
+    ;
+
+    fun matches(fraction: Float?): Boolean {
+        val f = fraction ?: 0f
+        return when (this) {
+            ALL -> true
+            UNREAD -> f <= 0.01f
+            IN_PROGRESS -> f > 0.01f && f < 0.99f
+            FINISHED -> f >= 0.99f
+        }
+    }
+}
+
+/** One labelled section of the shelf; [label] is null when not grouping. */
+data class ShelfGroup(
+    val label: String?,
+    val books: List<BookEntity>,
 )
 
 class LibraryViewModel(app: Application) : AndroidViewModel(app) {
@@ -90,6 +166,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val _recentMillis = MutableStateFlow(recentBooks.recentMillis())
     private val recentMillis: StateFlow<Map<String, Long>> = _recentMillis
+
+    /**
+     * P1-5：彻底删除事件流。LibraryScreen 收集后转发给共享 SyncAutoController
+     * （`onBooksDeleted`）——删除同步不看 autoSync 开关，立即上传快照。
+     */
+    private val _bookDeletions = MutableSharedFlow<List<String>>(extraBufferCapacity = 4)
+    val bookDeletions: MutableSharedFlow<List<String>> = _bookDeletions
     private val importReconciliation = viewModelScope.async(Dispatchers.IO) {
         val booksDir = File(app.filesDir, "books")
         val rows = db.bookDao().observeAll().first()
@@ -121,6 +204,85 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    // ── P1-7 私密书 ────────────────────────────────────────────────────────
+
+    /** 私密书显示开关（默认隐藏；书架菜单切换，开启需生物识别解锁）。 */
+    private val _showPrivate = MutableStateFlow(prefs.showPrivate)
+    val showPrivate: StateFlow<Boolean> = _showPrivate
+
+    /**
+     * 解锁成功回调（LibraryScreen 收集后弹 BiometricPrompt）。
+     * 非空 = 需要解锁才能显示私密书；解锁结果经 [onUnlockResult] 回来。
+     */
+    private val _unlockRequest = MutableStateFlow(false)
+    val unlockRequest: StateFlow<Boolean> = _unlockRequest
+
+    /** 解锁成功：开显示 + 记住会话级解锁。失败：保持隐藏。 */
+    fun onUnlockResult(success: Boolean) {
+        _unlockRequest.value = false
+        if (success) {
+            prefs.showPrivate = true
+            _showPrivate.value = true
+        } else {
+            // 失败不泄露任何信息：保持隐藏，不开提示。
+            prefs.showPrivate = false
+            _showPrivate.value = false
+        }
+    }
+
+    /**
+     * 切换私密书显示。开启时需要生物识别（LibraryScreen 收到
+     * [unlockRequest] 后弹 prompt 并调 [onUnlockResult]）；关闭直接生效。
+     */
+    fun toggleShowPrivate() {
+        if (_showPrivate.value) {
+            prefs.showPrivate = false
+            _showPrivate.value = false
+            PrivateBooksGate.shared(prefs).lock()
+        } else {
+            // 先开意图，锁由 UI 层的 prompt 把关；prompt 失败会关回去。
+            _unlockRequest.value = true
+        }
+    }
+
+    /** 导入时自动设为私密（可选开关）。 */
+    val autoPrivateImport: Boolean get() = prefs.autoPrivateImport
+
+    fun setAutoPrivateImport(enabled: Boolean) {
+        prefs.autoPrivateImport = enabled
+    }
+
+    /** 私密标记切换（书架长按菜单）。私密书同时加密书籍文件（P1-7）。 */
+    fun setPrivate(key: String, private: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val book = db.bookDao().getByKey(key)
+            db.bookDao().setPrivate(key, private)
+            val path = book?.path?.takeIf { it.isNotBlank() } ?: return@launch
+            val booksDir = File(getApplication<Application>().filesDir, "books")
+            val rel = path.removePrefix(booksDir.absolutePath).removePrefix("/")
+            val plain = File(booksDir, rel)
+            if (private && plain.isFile) {
+                // 明文 → 密文（失败不改标记：私密但未加密好过标记丢失）。
+                BookCipher.encryptFile(plain).onSuccess {
+                    db.bookDao().upsert(
+                        (book).copy(isPrivate = true, path = it.name),
+                    )
+                }
+            } else if (!private) {
+                // 密文 → 明文。
+                val enc = File(booksDir, BookCipher.encryptedName(rel))
+                if (enc.isFile) {
+                    BookCipher.decryptFile(enc).onSuccess { bytes ->
+                        val out = File(booksDir, rel)
+                        out.writeBytes(bytes)
+                        enc.delete()
+                        db.bookDao().upsert(book.copy(isPrivate = false, path = rel))
+                    }
+                }
+            }
+        }
+    }
+
     /** Clear the error and re-trigger the Room query (see [books]). */
     fun retryLoad() {
         _loadError.value = null
@@ -134,8 +296,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _shelf = MutableStateFlow(
         ShelfUiState(
-            sort = SortSpec(prefs.sortField, prefs.sortAscending),
+            // An install from before the chain existed has no chain pref: keep
+            // the single-field sort it had.
+            sort = prefs.sortChain?.let(::SortOrder)
+                ?: SortOrder.of(SortSpec(prefs.sortField, prefs.sortAscending)),
             viewGrid = prefs.viewGrid,
+            coverOnly = prefs.coverOnly,
+            groupBy = prefs.groupBy,
             favorites = prefs.favorites(),
             trashed = prefs.trashed(),
             manualOrder = prefs.manualOrder(),
@@ -153,38 +320,79 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _progressFractions = MutableStateFlow(progressPrefs.allFractions())
     private val progressFractions: StateFlow<Map<String, Double>> = _progressFractions
 
-    /** Books the shelf shows (trashed excluded, sorted, optional favorites filter). */
-    val libraryBooks: StateFlow<List<BookEntity>> =
-        combine(books, _shelf, recentMillis, progressFractions) { list, s, recent, progress ->
+    /**
+     * The shelf after every filter and the sort chain, as entities.
+     *
+     * Both the flat list and the grouped sections derive from this one flow so
+     * the two can never disagree about which books are on the shelf.
+     */
+    private val visibleEntities: StateFlow<List<BookEntity>> =
+        combine(books, _shelf, recentMillis, progressFractions, _showPrivate) { list, s, recent, progress, showPrivate ->
             val byKey = list.associateBy { it.key }
-            val sortable = list.map {
-                SortableBook(
-                    it.key, it.name, it.author, it.format, it.size,
-                    progressFraction = progress[it.key]?.toFloat(),
-                )
-            }
+            // P1-7：私密书默认从书架隐藏（显式开关打开才显示）。
+            val onShelf = if (showPrivate) list else list.filterNot { it.isPrivate }
+            val sortable = onShelf.map { it.toSortable(progress) }
             val visible = LibraryLogic.visibleKeys(sortable, s.trashed)
-            var keys = LibraryLogic.sortedKeys(
+            var keys = LibraryLogic.sortedKeysByOrder(
                 visible,
                 s.sort,
                 s.manualOrder,
                 recent,
             )
+            // Reading-status lens: keep only the books whose progress falls in
+            // the selected bucket.
+            if (s.statusFilter != ReadingStatusFilter.ALL) {
+                keys = keys.filter { key ->
+                    s.statusFilter.matches(progress[key]?.toFloat())
+                }
+            }
             if (s.favoritesOnly) keys = keys.filter { it in s.favorites }
             val shelfKeys = s.activeShelf?.let { s.shelves[it]?.toSet() }
             if (shelfKeys != null) keys = keys.filter { it in shelfKeys }
             val entities = keys.mapNotNull { byKey[it] }
             val matched = LibraryLogic.filterByQuery(
-                entities.map {
-                    SortableBook(
-                        it.key, it.name, it.author, it.format, it.size,
-                        progressFraction = progress[it.key]?.toFloat(),
-                    )
-                },
+                entities.map { it.toSortable(progress) },
                 s.searchQuery,
             ).map { it.key }.toSet()
             entities.filter { it.key in matched }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Books the shelf shows (trashed excluded, sorted, filtered). */
+    val libraryBooks: StateFlow<List<BookEntity>> = visibleEntities
+
+    /**
+     * The shelf partitioned into sections by [ShelfUiState.groupBy].
+     *
+     * Section order follows the first book of each section, so the sort chain
+     * decides both the within-section order and the section order; a
+     * [GroupBy.NONE] shelf is a single unlabelled section.
+     */
+    val libraryGroups: StateFlow<List<ShelfGroup>> =
+        combine(visibleEntities, _shelf, progressFractions) { list, s, progress ->
+            if (s.groupBy == GroupBy.NONE) {
+                listOf(ShelfGroup(label = null, books = list))
+            } else {
+                val byKey = list.associateBy { it.key }
+                LibraryLogic.groupBooks(list.map { it.toSortable(progress) }, s.groupBy)
+                    .map { group ->
+                        ShelfGroup(
+                            label = group.label,
+                            books = group.books.mapNotNull { byKey[it.key] },
+                        )
+                    }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private fun BookEntity.toSortable(progress: Map<String, Double>) = SortableBook(
+        key = key,
+        name = name,
+        author = author,
+        format = format,
+        size = size,
+        progressFraction = progress[key]?.toFloat(),
+        publisher = publisher,
+        description = description,
+    )
 
     /** 回收站视图：trashed 集合内的书（按加入时间倒序近似 = key 倒序）。 */
     val trashedBooks: StateFlow<List<BookEntity>> =
@@ -271,32 +479,74 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setSortField(field: SortField) {
-        val cur = _shelf.value.sort
-        if (cur.field == field) {
-            toggleSortDirection()
-            return
-        }
-        // Each field starts in the order a reader expects:
-        //  - ADDED / SIZE / LAST_READ: newest / largest / most recently read
-        //    first (the desktop's default order);
-        //  - NAME / AUTHOR / FORMAT: A→Z.
-        // "ascending" means the ascending order of the FIELD's natural key,
-        // so "recently read" ascending is oldest-read-first, which is the
-        // reverse of the default.
-        val descendingFirst = field == SortField.ADDED ||
-            field == SortField.SIZE ||
-            field == SortField.LAST_READ
-        updateShelf { it.copy(sort = SortSpec(field, ascending = !descendingFirst)) }
+    /**
+     * The direction a field starts in when it is added to the chain:
+     * ADDED / SIZE / LAST_READ / PROGRESS read best newest-or-largest first;
+     * text fields read A→Z. "ascending" is the ascending order of the field's
+     * natural key, so "recently read" ascending is oldest-read-first.
+     */
+    private fun defaultAscending(field: SortField): Boolean = when (field) {
+        SortField.ADDED, SortField.SIZE, SortField.LAST_READ, SortField.PROGRESS -> false
+        else -> true
     }
 
-    fun toggleSortDirection() = updateShelf {
-        it.copy(sort = it.sort.copy(ascending = !it.sort.ascending))
+    /**
+     * Replace the whole chain with one field — the flat sheet's old tap
+     * behaviour. Tapping the field that is already the only key flips its
+     * direction instead.
+     */
+    fun setSortField(field: SortField) {
+        val cur = _shelf.value.sort
+        if (cur.keys.size == 1 && cur.keys[0].field == field) {
+            toggleSortKeyDirection(field)
+            return
+        }
+        updateShelf { it.copy(sort = SortOrder(listOf(SortKey(field, defaultAscending(field))))) }
     }
+
+    /** Flip one key's direction, leaving its priority alone. */
+    fun toggleSortKeyDirection(field: SortField) = updateShelf { s ->
+        s.copy(
+            sort = SortOrder(
+                s.sort.keys.map {
+                    if (it.field == field) it.copy(ascending = !it.ascending) else it
+                },
+            ),
+        )
+    }
+
+    /** Append a field to the chain at the lowest priority. */
+    fun addSortKey(field: SortField) = updateShelf { s ->
+        if (s.sort.keys.any { it.field == field }) return@updateShelf s
+        s.copy(sort = SortOrder(s.sort.keys + SortKey(field, defaultAscending(field))))
+    }
+
+    /** Drop a key; the chain may not become empty. */
+    fun removeSortKey(field: SortField) = updateShelf { s ->
+        val next = s.sort.keys.filterNot { it.field == field }
+        if (next.isEmpty()) s else s.copy(sort = SortOrder(next))
+    }
+
+    /** Move a key one step up (true) or down (false) the priority order. */
+    fun moveSortKey(field: SortField, up: Boolean) = updateShelf { s ->
+        val keys = s.sort.keys.toMutableList()
+        val i = keys.indexOfFirst { it.field == field }
+        val j = if (up) i - 1 else i + 1
+        if (i < 0 || j < 0 || j >= keys.size) return@updateShelf s
+        keys.add(j, keys.removeAt(i))
+        s.copy(sort = SortOrder(keys))
+    }
+
+    fun setGroupBy(groupBy: GroupBy) = updateShelf { it.copy(groupBy = groupBy) }
 
     fun setViewGrid(grid: Boolean) = updateShelf { it.copy(viewGrid = grid) }
 
+    fun setCoverOnly(coverOnly: Boolean) = updateShelf { it.copy(coverOnly = coverOnly) }
+
     fun setFavoritesOnly(only: Boolean) = updateShelf { it.copy(favoritesOnly = only) }
+
+    fun setStatusFilter(filter: ReadingStatusFilter) =
+        updateShelf { it.copy(statusFilter = filter) }
 
     fun setSearchQuery(query: String) = updateShelf { it.copy(searchQuery = query) }
 
@@ -318,6 +568,43 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun addToShelf(title: String, bookKey: String) {
         val created = ShelfLogic.create(_shelf.value.shelves, title)
         val c = ShelfLogic.addBooks(created.shelves, title, listOf(bookKey))
+        prefs.setShelves(c.shelves)
+        updateShelf { it.copy(shelves = c.shelves) }
+    }
+
+    /**
+     * Rename a shelf, keeping its book order.
+     *
+     * [ShelfLogic.rename] already existed but had no caller, so a shelf name
+     * was permanent once created. A collision leaves everything untouched.
+     */
+    fun renameShelf(from: String, to: String) {
+        val clean = to.trim()
+        if (clean.isEmpty() || clean == from) return
+        val c = ShelfLogic.rename(_shelf.value.shelves, from, clean)
+        if (c.changed == 0) {
+            _statusMessage.value = "A shelf with that name already exists"
+            return
+        }
+        prefs.setShelves(c.shelves)
+        updateShelf {
+            it.copy(
+                shelves = c.shelves,
+                activeShelf = if (it.activeShelf == from) clean else it.activeShelf,
+            )
+        }
+    }
+
+    /**
+     * Remove books from the active shelf (they stay in the library).
+     *
+     * [ShelfLogic.removeBooks] existed with no caller either, so once a book
+     * was on a shelf it could only leave by deleting the whole shelf.
+     */
+    fun removeFromShelf(title: String, bookKeys: List<String>) {
+        if (title.isBlank() || bookKeys.isEmpty()) return
+        val c = ShelfLogic.removeBooks(_shelf.value.shelves, title, bookKeys)
+        if (c.changed == 0) return
         prefs.setShelves(c.shelves)
         updateShelf { it.copy(shelves = c.shelves) }
     }
@@ -366,6 +653,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     recentBooks.remove(k)
                 }
             }
+            // P1-5：删除完成 → 通知同步层立即上传（无论 autoSync 是否开启）。
+            _bookDeletions.emit(targets)
             _recentMillis.value = recentBooks.recentMillis()
             updateShelf {
                 val t = LibraryLogic.restore(targets, it.trashed)
@@ -385,16 +674,25 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             val missing = visibleKeys.filter { it !in base }
             val order = LibraryLogic.moveInOrder(base + missing, fromKey, targetKey)
             prefs.setManualOrder(order)
-            s.copy(manualOrder = order, sort = SortSpec(SortField.MANUAL, ascending = true))
+            s.copy(
+                manualOrder = order,
+                sort = SortOrder(listOf(SortKey(SortField.MANUAL, ascending = true))),
+            )
         }
     }
 
     private fun updateShelf(block: (ShelfUiState) -> ShelfUiState) {
         val next = block(_shelf.value)
         _shelf.value = next
-        prefs.sortField = next.sort.field
-        prefs.sortAscending = next.sort.ascending
+        // The chain is the source of truth; the single-field keys stay in sync
+        // so an older build reading these prefs still sorts by the primary key.
+        val primary = next.sort.keys.firstOrNull()
+        prefs.sortField = primary?.field ?: SortField.ADDED
+        prefs.sortAscending = primary?.ascending ?: false
+        prefs.sortChain = next.sort.keys.takeIf { it.size > 1 }
+        prefs.groupBy = next.groupBy
         prefs.viewGrid = next.viewGrid
+        prefs.coverOnly = next.coverOnly
     }
 
 
@@ -429,6 +727,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Import every book file found under this SAF tree (depth-capped). */
     fun importFolder(treeUri: Uri) {
+        // Remember the tree so the folder can be rescanned without picking it
+        // again; the read permission is persisted by the import path itself.
+        prefs.lastImportTreeUri = treeUri.toString()
+        _lastImportFolder.value = treeUri.toString()
         startImport { resolver ->
             persistReadPermission(resolver, treeUri)
             var skipped = 0
@@ -492,12 +794,42 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The in-flight import, so the user can stop a large batch. */
+    private var importJob: kotlinx.coroutines.Job? = null
+
+    /** Last imported SAF tree (persisted), for the "scan again" menu item. */
+    private val _lastImportFolder = MutableStateFlow(prefs.lastImportTreeUri)
+    val lastImportFolder: StateFlow<String?> = _lastImportFolder
+
+    /** Rescan the folder the last folder-import used. No-op when there is none. */
+    fun rescanLastImportFolder() {
+        val raw = _lastImportFolder.value ?: return
+        if (_importState.value is ImportState.Running) return
+        runCatching { importFolder(Uri.parse(raw)) }.onFailure {
+            _statusMessage.value = "The previously imported folder is no longer available"
+        }
+    }
+
+    /**
+     * Stop the running import.
+     *
+     * The pipeline rolls back the in-flight book on cancellation; books that
+     * finished copying before the cancel are NOT written to the database
+     * (upserts happen only after the whole batch), so a cancelled batch imports
+     * nothing — their files may remain on disk as orphans, the same state a
+     * crash mid-import leaves, which the next import's reconciliation tolerates.
+     */
+    fun cancelImport() {
+        importJob?.cancel()
+    }
+
     private fun startImport(
         pendingFactory: (ContentResolver) -> PendingBatch,
     ) {
         if (_importState.value is ImportState.Running) return
         val app = getApplication<Application>()
-        viewModelScope.launch {
+        importJob = viewModelScope.launch {
+            try {
             _importState.value = ImportState.Running(0, 0)
             withContext(Dispatchers.IO) {
                 val batch = runCatching { pendingFactory(app.contentResolver) }.getOrElse {
@@ -536,8 +868,19 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 val dao = db.bookDao()
                 val booksDir = File(app.filesDir, "books")
                 val coverStore = CoverStore(app)
+                // Hoisted above the progress lambda so it can read the name the
+                // started-hook recorded for the file now being processed.
+                var currentName: String? = null
                 val progressHook: (Int, Int) -> Unit = { done, total ->
-                    _importState.value = ImportState.Running(done, total)
+                    _importState.value = ImportState.Running(done, total, currentName)
+                }
+                val startedHook: (String) -> Unit = { name ->
+                    currentName = name
+                    _importState.value = ImportState.Running(
+                        (_importState.value as? ImportState.Running)?.done ?: 0,
+                        pending.size,
+                        name,
+                    )
                 }
                 val result = ImportPipeline(
                     extraCoverExtractors = mapOf(
@@ -549,28 +892,62 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     pending = pending,
                     booksOut = booksDir,
                     onProgress = progressHook,
+                    onBookStarted = startedHook,
                     existingRecord = { md5 -> dao.getByMd5(md5).firstOrNull()?.toRecord() },
                 )
 
                 // Cover images -> desktop-parity cover/ directory.
-                var coverFailures = 0
+                val coverFailureNames = ArrayList<String>()
                 for ((key, cover) in result.covers) {
                     val ok = runCatching { coverStore.save(key, cover) }.isSuccess
-                    if (!ok) coverFailures++
+                    if (!ok) {
+                        coverFailureNames.add(
+                            result.records.firstOrNull { it.key == key }?.name ?: key
+                        )
+                    }
                 }
 
                 // Chunked upserts keep per-statement memory bounded.
                 var upserted = 0
                 result.records.chunked(BATCH_SIZE).forEach { chunk ->
-                    dao.upsertAll(chunk.map { it.toEntity() })
+                    dao.upsertAll(
+                        chunk.map { record ->
+                            // The measurements the pipeline took travel with the
+                            // record; the row's own columns (md5, publisher,
+                            // size, …) stay exactly as the desktop writes them.
+                            record.toEntity().copy(
+                                totalChars = result.stats[record.key]?.totalChars,
+                                totalChapters = result.stats[record.key]?.totalChapters,
+                                createdAt = result.createdAt[record.key],
+                            )
+                        },
+                    )
                     upserted += chunk.size
+                }
+
+                // Failures reach the UI instead of being reduced to a count:
+                // the pipeline already knows which file and why.
+                val failures = result.failures.map {
+                    ImportFailure(it.name, it.reason, it.error)
+                } + coverFailureNames.map {
+                    ImportFailure(it, "cover image could not be written")
                 }
 
                 _importState.value = ImportState.Finished(
                     imported = upserted,
                     duplicates = result.duplicates,
-                    failed = result.failures.size + result.unsupported + coverFailures + batch.skipped,
+                    failed = failures.size + result.unsupported + batch.skipped,
+                    failures = failures,
                 )
+            }
+            } finally {
+                // A cancel leaves the state Running (the coroutine died before
+                // the Finished write); reset so the shelf is usable again and
+                // the progress row disappears.
+                if (_importState.value is ImportState.Running) {
+                    _importState.value = ImportState.Idle
+                }
+                importJob = null
             }
         }
     }

@@ -87,5 +87,9 @@ class BookMetadataEditorTest {
         override suspend fun getByMd5(md5: String): List<BookEntity> = emptyList()
         override suspend fun deleteByKey(key: String) = Unit
         override suspend fun count(): Long = 1L
+
+        override suspend fun privateKeys(): List<String> = emptyList()
+
+        override suspend fun setPrivate(key: String, isPrivate: Boolean) = Unit
     }
 }

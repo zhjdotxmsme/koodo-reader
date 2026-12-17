@@ -10,4 +10,12 @@
     <cache-path
         name="pdf-shots"
         path="pdf-shots/" />
+    <!--
+      Notes/highlights/dictionary exports written by the Notes page and
+      Settings → Backup ("Export data"). They live in cacheDir/data-export and
+      are shared through the system share sheet, so they need a grant too.
+    -->
+    <cache-path
+        name="data-export"
+        path="data-export/" />
 </paths>

@@ -52,28 +52,28 @@ object SpaceTokens {
     /**
      * Default horizontal reader inset, in dp.
      *
-     * 20dp keeps body text off the screen edge. On a 360dp-wide phone this
-     * leaves a 320dp column — roughly 18 CJK glyphs per line at the default
-     * 17sp size, which is the classic Chinese book measure (15–20 characters).
+     * 12dp keeps body text off the screen edge while letting the page fill the
+     * viewport naturally (用户真机反馈"内容区四面空隙太大"). On a 360dp-wide
+     * phone this leaves a 336dp column — roughly 19 CJK glyphs per line at the
+     * default 17sp size, still inside the classic Chinese book measure (15–20).
      */
-    const val READER_HORIZONTAL_DEFAULT = 20
+    const val READER_HORIZONTAL_DEFAULT = 12
 
     /**
      * Extra space between the status bar and the first line of body text, in dp.
      *
-     * 8dp keeps the text clear of the clock/battery row without wasting a
-     * whole line of the page.
+     * 4dp keeps the text clear of the clock/battery row without wasting a
+     * whole line of the page or leaving a visible band above the text.
      */
-    const val READER_TOP_EXTRA = sm
+    const val READER_TOP_EXTRA = xs
 
     /**
      * Extra space between the last line of body text and the navigation bar, in dp.
      *
-     * 16dp — larger than the top inset, because the bottom of a page is where
-     * the thumb rests and the gesture bar sits; a cramped last line is
-     * uncomfortable to read and easy to mis-tap.
+     * 8dp — enough clearance for the gesture bar without leaving a visible
+     * empty band below the last line (用户真机反馈"上下大黑边/留白").
      */
-    const val READER_BOTTOM_EXTRA = md
+    const val READER_BOTTOM_EXTRA = sm
 
     const val TOP_BAR_HEIGHT = 56
 

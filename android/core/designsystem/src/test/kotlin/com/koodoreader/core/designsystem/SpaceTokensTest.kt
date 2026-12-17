@@ -39,7 +39,7 @@ class SpaceTokensTest {
         assertEquals(12, SpaceTokens.GRID_GAP_HORIZONTAL)
         assertEquals(16, SpaceTokens.GRID_GAP_VERTICAL)
         assertEquals(12, SpaceTokens.LIST_ITEM_VERTICAL)
-        assertEquals(20, SpaceTokens.READER_HORIZONTAL_DEFAULT)
+        assertEquals(12, SpaceTokens.READER_HORIZONTAL_DEFAULT)
         assertEquals(listOf(12, 16, 20, 24), SpaceTokens.READER_HORIZONTAL_OPTIONS)
         assertEquals(56, SpaceTokens.TOP_BAR_HEIGHT)
     }

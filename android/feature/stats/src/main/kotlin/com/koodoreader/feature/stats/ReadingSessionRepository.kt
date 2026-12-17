@@ -152,6 +152,8 @@ class InMemoryReadingSessionStore : ReadingSessionStore {
  *     a process kill therefore loses at most one flush interval.
  *  4. Row keys are `bookKey|day|sessionStart`, so re-flushing is idempotent
  *     (`OnConflictStrategy.REPLACE`).
+ *  5. 防挂机封顶（[maxPageSeconds]，D-ST-01）：一次连续停留的累计秒数达到
+ *     上限后，tick 继续保活但不再记时；换书或重新 [begin] 重置计数。
  */
 class ReadingSessionRepository(
     private val store: ReadingSessionStore,
@@ -160,11 +162,21 @@ class ReadingSessionRepository(
     private val nowMillis: () -> Long = { System.currentTimeMillis() },
     private val idleTimeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS,
     private val flushIntervalMillis: Long = DEFAULT_FLUSH_INTERVAL_MILLIS,
+    /**
+     * 防挂机封顶（D-ST-01，桌面 `capEntrySeconds` 的原生等效）：同一次
+     * 连续停留（一次 begin 到 end/idle 断开）最多记 [maxPageSeconds] 秒，
+     * 超过后 tick 只保活不再累加；翻到新书或重新 begin 重置。0 = 不封顶。
+     * xlsx 规格「单页停留 10 分钟不无限累加」→ 默认 600。
+     */
+    private val maxPageSeconds: Long = DEFAULT_MAX_PAGE_SECONDS,
 ) {
     private var bookKey: String? = null
     private var cfi: String? = null
     private var lastTickMillis: Long = 0L
     private var sessionStartMillis: Long = 0L
+
+    /** 本次连续停留已累计的秒数（封顶计数器）。 */
+    private var pageAccumulatedSeconds: Long = 0L
 
     /**
      * Accumulated session rows of this process, keyed by `bookKey|day|sessionStart`.
@@ -193,6 +205,7 @@ class ReadingSessionRepository(
         this.cfi = cfi
         sessionStartMillis = now
         lastTickMillis = now
+        pageAccumulatedSeconds = 0L
     }
 
     /**
@@ -219,18 +232,29 @@ class ReadingSessionRepository(
             return
         }
         // Distribute the elapsed millis over the local days it spans, carrying
-        // the sub-second remainder forward into the newest part.
-        var remainder = pendingMillis
-        splitAcrossDays(lastTickMillis, now, zoneOffsetMinutes).forEach { (day, millis) ->
-            val total = millis + remainder
-            val seconds = total / 1000L
-            remainder = total - seconds * 1000L
-            credit(activeBook, day, seconds, wordsDelta = 0L, at = lastTickMillis)
+        // the sub-second remainder forward into the newest part. The anti-idle
+        // cap (D-ST-01) truncates the credited gap so a reader parked on one
+        // page stops accumulating after maxPageSeconds.
+        val cappedGapMillis = if (maxPageSeconds > 0L) {
+            val room = (maxPageSeconds - pageAccumulatedSeconds).coerceAtLeast(0L) * 1000L
+            minOf(gap, room)
+        } else {
+            gap
         }
+        pageAccumulatedSeconds += cappedGapMillis / 1000L
+        var remainder = pendingMillis
+        splitAcrossDays(lastTickMillis, lastTickMillis + cappedGapMillis, zoneOffsetMinutes)
+            .forEach { (day, millis) ->
+                val total = millis + remainder
+                val seconds = total / 1000L
+                remainder = total - seconds * 1000L
+                credit(activeBook, day, seconds, wordsDelta = 0L, at = lastTickMillis)
+            }
         pendingMillis = remainder
         if (wordsDelta != 0L) {
             creditWords(activeBook, IsoDay.ofMillis(now, zoneOffsetMinutes(now)), wordsDelta, at = now)
         }
+        // 封顶后仍推进 tick 锚点（保活语义），只是不再累加时间。
         lastTickMillis = now
         maybeFlush(force = false)
     }
@@ -327,6 +351,12 @@ class ReadingSessionRepository(
 
         /** Flush at most every 30 s of credited reading. */
         const val DEFAULT_FLUSH_INTERVAL_MILLIS: Long = 30_000L
+
+        /**
+         * 防挂机封顶默认值：单次连续停留 10 分钟（xlsx D-ST-01「单页停留
+         * 10 分钟不无限累加」）。0 = 关闭封顶。
+         */
+        const val DEFAULT_MAX_PAGE_SECONDS: Long = 600L
 
         /**
          * Splits `[startMillis, endMillis)` into per-local-day MILLISECOND

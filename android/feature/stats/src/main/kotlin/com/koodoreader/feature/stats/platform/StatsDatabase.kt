@@ -12,24 +12,42 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.koodoreader.feature.stats.IsoDay
+import com.koodoreader.feature.stats.ManualStatsDao
+import com.koodoreader.feature.stats.ManualStatsEntity
 import com.koodoreader.feature.stats.ReadingSessionDao
 import com.koodoreader.feature.stats.ReadingSessionEntity
 import com.koodoreader.feature.stats.ReadingSessionRepository
 import com.koodoreader.feature.stats.ReadingSessionStore
+import com.koodoreader.feature.stats.RoomManualStatsStore
 import com.koodoreader.feature.stats.RoomReadingSessionStore
 import java.util.TimeZone
 
 @Database(
-    entities = [ReadingSessionEntity::class],
-    version = 1,
+    entities = [ReadingSessionEntity::class, ManualStatsEntity::class],
+    version = 2,
     exportSchema = false,
 )
 abstract class StatsDatabase : RoomDatabase() {
     abstract fun readingSessionDao(): ReadingSessionDao
+    abstract fun manualStatsDao(): ManualStatsDao
 
     companion object {
         const val NAME = "koodo-stats.db"
+
+        /** 1 → 2: manual stats entry table (P1-8 手动补录). */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `manual_stats` (" +
+                        "`key` TEXT NOT NULL PRIMARY KEY, `day` TEXT NOT NULL, " +
+                        "`seconds` INTEGER NOT NULL, `words` INTEGER NOT NULL, " +
+                        "`bookKey` TEXT, `note` TEXT)",
+                )
+            }
+        }
 
         @Volatile
         private var instance: StatsDatabase? = null
@@ -40,7 +58,7 @@ abstract class StatsDatabase : RoomDatabase() {
                     context.applicationContext,
                     StatsDatabase::class.java,
                     NAME,
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
     }
 }
@@ -57,13 +75,30 @@ object ReadingSessionWiring {
     fun store(context: Context): ReadingSessionStore =
         RoomReadingSessionStore(StatsDatabase.get(context).readingSessionDao())
 
+    fun manualStatsStore(context: Context): com.koodoreader.feature.stats.ManualStatsStore =
+        RoomManualStatsStore(StatsDatabase.get(context).manualStatsDao())
+
     fun repository(
         context: Context,
+        nowMillis: () -> Long = { System.currentTimeMillis() },
+    ): ReadingSessionRepository = repositoryWithCap(
+        context,
+        ReadingSessionRepository.DEFAULT_MAX_PAGE_SECONDS,
+        nowMillis,
+    )
+
+    /**
+     * 同 [repository] 但显式指定防挂机封顶（D-ST-01：默认 600s，0 = 关）。
+     */
+    fun repositoryWithCap(
+        context: Context,
+        maxPageSeconds: Long,
         nowMillis: () -> Long = { System.currentTimeMillis() },
     ): ReadingSessionRepository = ReadingSessionRepository(
         store = store(context),
         zoneOffsetMinutes = { millis -> zoneOffsetMinutesAt(millis) },
         nowMillis = nowMillis,
+        maxPageSeconds = maxPageSeconds,
     )
 
     /** Offset of the device zone at [millis], in minutes (DST-correct). */

@@ -197,7 +197,10 @@ object CssCascade {
         when (raw.trim().lowercase()) {
             "left", "start" -> TextAlign.LEFT
             "right", "end" -> TextAlign.RIGHT
-            "center" -> TextAlign.LEFT
+            // Centred lines are centred, not left-aligned. The native engine
+            // used to degrade this to LEFT because it had no centre column
+            // maths; `LayoutEngine.inkX` implements it now.
+            "center", "centre" -> TextAlign.CENTER
             "justify" -> TextAlign.JUSTIFY
             else -> null
         }

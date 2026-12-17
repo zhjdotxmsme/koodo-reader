@@ -2,6 +2,7 @@ package com.koodoreader.core.importer
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
@@ -44,7 +45,9 @@ class FormatDetectorTest {
                 0x1A, 0x07, 0x01, 0x00,
             ).inputStream()
         }
-        assertEquals(FormatDetection.Unsupported("CBR"), detected)
+        // The refusal now carries the format, so the UI can say "CBR is not
+        // supported in this build" instead of a bare "unsupported".
+        assertEquals(FormatDetection.Unsupported("CBR", BookFormat.CBR), detected)
     }
 
     @Test
@@ -52,7 +55,20 @@ class FormatDetectorTest {
         val detected = BookFormat.detect("book.cbr", "application/x-cbr") {
             byteArrayOf(0, 1, 2).inputStream()
         }
-        assertEquals(FormatDetection.Unsupported("CBR"), detected)
+        assertEquals(FormatDetection.Unsupported("CBR", BookFormat.CBR), detected)
+    }
+
+    @Test
+    fun `chm is detected and readable since the native parser landed`() {
+        val detected = BookFormat.detect("book.chm", "application/vnd.ms-htmlhelp") {
+            byteArrayOf(0, 1, 2).inputStream()
+        }
+        assertEquals(FormatDetection.Supported(BookFormat.CHM), detected)
+        // ITSF magic wins over a wrong/absent extension.
+        val byMagic = BookFormat.detect("help.bin", "application/octet-stream") {
+            ("ITSF" + "\u0000".repeat(60)).toByteArray().inputStream()
+        }
+        assertEquals(FormatDetection.Supported(BookFormat.CHM), byMagic)
     }
 
     @Test
@@ -177,9 +193,24 @@ class FormatDetectorTest {
     }
 
     @Test
-    fun `book rules use the format registry and exclude cbr`() {
-        assertEquals(BookFormat.entries.map { it.extension }, BookRules.BOOK_EXTENSIONS)
-        assertEquals(BookFormat.entries.associate { it.extension to it.mime }, BookRules.MIME_BY_EXT)
+    fun `book rules use the format registry and exclude only the unreadable format`() {
+        // The registry knows CBR (unreadable), but the import whitelist
+        // carries every format this build can read — CHM included since the
+        // P0-2 补强 card.
+        assertEquals(
+            BookFormat.entries.filter { it.isNativelyReadable }.map { it.extension },
+            BookRules.BOOK_EXTENSIONS,
+        )
+        assertEquals(
+            BookRules.BOOK_EXTENSIONS.associateWith { ext ->
+                BookFormat.entries.first { it.extension == ext }.mime
+            },
+            BookRules.MIME_BY_EXT,
+        )
         assertFalse(BookRules.isBookName("book.cbr"))
+        assertTrue(BookRules.isBookName("book.chm"))
+        // The recognised map still knows CBR, so an OS intent can be accepted
+        // and then refused with a reason.
+        assertEquals("application/x-cbr", BookRules.RECOGNISED_MIME_BY_EXT["cbr"])
     }
 }

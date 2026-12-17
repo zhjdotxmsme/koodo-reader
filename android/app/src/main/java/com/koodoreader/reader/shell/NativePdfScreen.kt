@@ -74,6 +74,7 @@ import com.koodoreader.reader.reader.ReaderFormatKind
 import com.koodoreader.reader.reader.ReaderMoreIconWithOverflow
 import com.koodoreader.reader.reader.ReaderOverflowItems
 import com.koodoreader.reader.reader.ReaderTocPage
+import com.koodoreader.reader.reader.HeaderChromeViewModel
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -148,6 +149,10 @@ fun NativePdfScreen(
         factory = ReaderChromeViewModel.Factory(context),
     )
     val chromeState by chromeViewModel.state.collectAsStateWithLifecycle()
+    val headerViewModel: HeaderChromeViewModel = viewModel(
+        factory = HeaderChromeViewModel.Factory(context),
+    )
+    val headerConfig by headerViewModel.config.collectAsStateWithLifecycle()
     val contentInsets = rememberReaderContentInsets()
     val density = LocalDensity.current
     val book by viewModel.book(bookKey).collectAsState(initial = null)
@@ -483,6 +488,8 @@ fun NativePdfScreen(
         progressPrefs.cfiOf(bookKey)
             ?.let(ReaderProgressMath::pageFromPdfCfi)
             ?.let { controller.goTo(it) }
+        // P1-5：打开书 → 拉取云端进度。
+        SyncAutoHolder.get(context).onBookOpened()
     }
     LaunchedEffect(state.page, state.pageCount, progressRestored) {
         if (!progressRestored || state.pageCount <= 0) return@LaunchedEffect
@@ -491,6 +498,14 @@ fun NativePdfScreen(
             ReaderProgressMath.pdfCfi(state.page),
             ReaderProgressMath.fraction(state.page - 1, state.pageCount),
         )
+        // P1-5：进度变化 → 实时上传（防抖，仅自动同步开启时生效）。
+        SyncAutoHolder.get(context).onProgressChanged()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            // P1-5：关闭书 → 上传进度。
+            SyncAutoHolder.get(context).onBookClosed()
+        }
     }
     LaunchedEffect(features.doublePage) {
         controller.spread = features.doublePage
@@ -581,6 +596,11 @@ fun NativePdfScreen(
                             },
                             onReadingOptions = { showControlCenter = true },
                             onNotes = { showBookAnnotations = true },
+                            onSyncNow = {
+                                // P1-5：阅读器标题栏手动同步（拉取 + 上传）。
+                                SyncAutoHolder.get(context).pullNow()
+                                SyncAutoHolder.get(context).pushNow()
+                            },
                         ),
                     )
                 },
@@ -904,6 +924,8 @@ fun NativePdfScreen(
             },
             chromeState = chromeState,
             onChromeState = chromeViewModel::update,
+            headerConfig = headerConfig,
+            onHeaderConfig = headerViewModel::update,
             marginDp = chromeState.horizontalMarginDp,
             onMarginDp = chromeViewModel::setHorizontalMarginDp,
             onDismiss = { showControlCenter = false },

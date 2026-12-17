@@ -57,6 +57,10 @@ dependencies {
     implementation project(':core:data')
     // Desktop-parity i18n keys for the popup labels (Localization.t).
     implementation project(':core:common')
+    // P1-2: the full-text engine reuses the reader's paragraph segmentation
+    // (ParagraphMode.split) so 对照译文分段 = 段落模式分段 — same source of
+    // truth, no duplicated heuristic. (Same precedent as :feature:tts.)
+    implementation project(':engine:feature')
 
     def roomVersion = '2.6.1'
     implementation "androidx.room:room-runtime:$roomVersion"

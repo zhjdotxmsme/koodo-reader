@@ -29,5 +29,13 @@ class KoodoReaderApp : Application() {
         // is attached with user consent; see :feature:crash CrashMonitoring docs).
         CrashMonitoring.install()
         CrashMonitoring.breadcrumb("app", "onCreate")
+        // P1-5 自动同步策略层：进程级 attach，autoSync 开启时恢复间隔轮询。
+        // 不在 onCreate 里做 IO；轮询协程自己管理自己的调度。
+        com.koodoreader.reader.shell.SyncAutoHolder.attach(
+            this,
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.Dispatchers.Default + kotlinx.coroutines.SupervisorJob(),
+            ),
+        ).startPolling()
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,17 +26,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -75,7 +79,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -104,13 +111,22 @@ fun LibraryScreen(
     metadataViewModel: BookMetadataViewModel = viewModel(),
 ) {
     val books by viewModel.libraryBooks.collectAsStateWithLifecycle()
+    val groups by viewModel.libraryGroups.collectAsStateWithLifecycle()
+    val lastImportFolder by viewModel.lastImportFolder.collectAsStateWithLifecycle()
     val shelf by viewModel.shelf.collectAsStateWithLifecycle()
+    // P1-7：私密书显示开关（导入菜单里切换）。
+    val showPrivate by viewModel.showPrivate.collectAsStateWithLifecycle()
+    val unlockRequest by viewModel.unlockRequest.collectAsStateWithLifecycle()
     val selection by viewModel.selection.collectAsStateWithLifecycle()
     val libraryLoading by viewModel.libraryLoading.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val metadataState by metadataViewModel.state.collectAsStateWithLifecycle()
     val metadataSearchState by metadataViewModel.searchState.collectAsStateWithLifecycle()
+    val wifiViewModel: WifiTransferViewModel = viewModel()
+    val syncViewModel: BackupViewModel = viewModel()
+    val syncAuto = syncViewModel.syncAuto
+    val syncRunning by syncAuto.running.collectAsStateWithLifecycle()
     val i18n = LocalI18n.current
     val treeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
@@ -123,13 +139,38 @@ fun LibraryScreen(
     val coverVersion = (importState as? ImportState.Finished)?.hashCode() ?: 0
     var menuOpen by remember { mutableStateOf(false) }
     var importMenuOpen by remember { mutableStateOf(false) }
+    var showWifiTransfer by remember { mutableStateOf(false) }
+    var groupByOpen by remember { mutableStateOf(false) }
+    var searchHelpOpen by remember { mutableStateOf(false) }
     var newShelfOpen by remember { mutableStateOf(false) }
     var newShelfTitle by remember { mutableStateOf("") }
+    // Rename and delete need their own state: rename reuses the new-shelf text
+    // dialog but must keep the original title, and delete asks first — a shelf
+    // vanished on a single tap before.
+    var renameShelfOpen by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<String?>(null) }
+    var deleteShelfConfirm by remember { mutableStateOf<String?>(null) }
     var shelfPickKey by remember { mutableStateOf<String?>(null) }
     var metadataBookKey by remember { mutableStateOf<String?>(null) }
     var moveDialogOpen by remember { mutableStateOf(false) }
     var moveFolderName by remember { mutableStateOf("") }
     val context = androidx.compose.ui.platform.LocalContext.current
+    // P1-7：私密书解锁——解锁请求到达时弹 BiometricPrompt（会话级解锁）。
+    val activity = context as? androidx.fragment.app.FragmentActivity
+    androidx.compose.runtime.LaunchedEffect(unlockRequest) {
+        if (unlockRequest && activity != null) {
+            val gate = PrivateBooksGate.shared(
+                com.koodoreader.reader.shell.LibraryPrefs(activity.applicationContext),
+            )
+            if (gate.canAuthenticate(activity)) {
+                gate.showUnlockPrompt(activity) { viewModel.onUnlockResult(it) }
+            } else {
+                // 设备无生物识别/凭据：按规格退化为直接放行（无锁可验证，
+                // 与"设备没有锁屏则无从保护"一致），不无限弹错误。
+                viewModel.onUnlockResult(true)
+            }
+        }
+    }
 
     val gridState = rememberLazyGridState()
     var firstEntranceKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -163,6 +204,11 @@ fun LibraryScreen(
     var sortSheetOpen by remember { mutableStateOf(false) }
     val movedToTrashText = t("Moved to trash")
     val undoText = t("Undo")
+
+    // P1-5：删除操作无论自动同步是否开启，都立即同步到云端（PushSnapshot）。
+    LaunchedEffect(Unit) {
+        viewModel.bookDeletions.collect { syncAuto.onBooksDeleted() }
+    }
 
     BackHandler(enabled = selection.active) { viewModel.clearSelection() }
 
@@ -296,6 +342,44 @@ fun LibraryScreen(
                                 },
                                 modifier = Modifier.koodoPressScale(),
                             )
+                            // Wi-Fi transfer: the phone serves an upload page
+                            // and the book lands in the library through the
+                            // same pipeline as every other entry.
+                            DropdownMenuItem(
+                                text = { Text(t("Send books over Wi-Fi")) },
+                                onClick = {
+                                    showWifiTransfer = true
+                                    importMenuOpen = false
+                                },
+                                modifier = Modifier.koodoPressScale(),
+                            )
+                            // Only when a folder was imported before: rescanning
+                            // it is one tap instead of navigating the picker
+                            // from the root every time.
+                            if (lastImportFolder != null) {
+                                DropdownMenuItem(
+                                    text = { Text(t("Scan last import folder")) },
+                                    onClick = {
+                                        viewModel.rescanLastImportFolder()
+                                        importMenuOpen = false
+                                    },
+                                    modifier = Modifier.koodoPressScale(),
+                                )
+                            }
+                            // P1-7：私密书显示开关（默认隐藏；开启需生物识别）。
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (showPrivate) t("Hide private books")
+                                        else t("Show private books"),
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.toggleShowPrivate()
+                                    importMenuOpen = false
+                                },
+                                modifier = Modifier.koodoPressScale(),
+                            )
                         }
                     }
                     // The library's OWN view options (grid/list, sort, favourites)
@@ -307,6 +391,17 @@ fun LibraryScreen(
                             Icon(painterResource(R.drawable.ic_more), contentDescription = t("View"))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            // P1-5：手动同步入口（上传快照 + 拉取合并）。
+                            DropdownMenuItem(
+                                text = { Text(t("Sync now")) },
+                                onClick = {
+                                    menuOpen = false
+                                    syncAuto.pullNow()
+                                    syncAuto.pushNow()
+                                },
+                                enabled = !syncRunning,
+                                modifier = Modifier.koodoPressScale(),
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (shelf.viewGrid) t("Switch to list view") else t("Switch to grid view")) },
                                 onClick = { viewModel.setViewGrid(!shelf.viewGrid); menuOpen = false },
@@ -317,6 +412,33 @@ fun LibraryScreen(
                                 onClick = { menuOpen = false; sortSheetOpen = true },
                                 modifier = Modifier.koodoPressScale(),
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        t("Group by") + ": " +
+                                            t(shelf.groupBy.labelKey),
+                                    )
+                                },
+                                onClick = { menuOpen = false; groupByOpen = true },
+                                modifier = Modifier.koodoPressScale(),
+                            )
+                            // Only meaningful in grid mode; hiding it in list
+                            // mode stops a tap that would change nothing.
+                            if (shelf.viewGrid) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (shelf.coverOnly) t("Show book details")
+                                            else t("Covers only")
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.setCoverOnly(!shelf.coverOnly)
+                                        menuOpen = false
+                                    },
+                                    modifier = Modifier.koodoPressScale(),
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text(if (shelf.favoritesOnly) t("Show all books") else t("Show favorites")) },
                                 onClick = { viewModel.setFavoritesOnly(!shelf.favoritesOnly); menuOpen = false },
@@ -329,8 +451,21 @@ fun LibraryScreen(
                             )
                             if (shelf.activeShelf != null) {
                                 DropdownMenuItem(
+                                    text = { Text(t("Rename")) },
+                                    onClick = {
+                                        renameTarget = shelf.activeShelf
+                                        newShelfTitle = shelf.activeShelf.orEmpty()
+                                        menuOpen = false
+                                        renameShelfOpen = true
+                                    },
+                                    modifier = Modifier.koodoPressScale(),
+                                )
+                                DropdownMenuItem(
                                     text = { Text(t("Delete")) },
-                                    onClick = { viewModel.deleteActiveShelf(); menuOpen = false },
+                                    onClick = {
+                                        menuOpen = false
+                                        deleteShelfConfirm = shelf.activeShelf
+                                    },
                                     modifier = Modifier.koodoPressScale(),
                                 )
                             }
@@ -354,22 +489,34 @@ fun LibraryScreen(
                     ),
                 singleLine = true,
                 trailingIcon = {
-                    if (shelf.searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                viewModel.setSearchQuery("")
-                                keyboard?.hide()
-                            },
-                            modifier = Modifier.koodoPressScale(),
-                        ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // The fielded syntax (author:, title:=, ~regex,
+                        // and/or/not) is invisible unless the reader already
+                        // knows it — a help affordance is the difference
+                        // between "hidden feature" and "discoverable feature".
+                        IconButton(onClick = { searchHelpOpen = true }) {
                             Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = t("Clear"),
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = t("Search syntax"),
                             )
+                        }
+                        if (shelf.searchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.setSearchQuery("")
+                                    keyboard?.hide()
+                                },
+                                modifier = Modifier.koodoPressScale(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = t("Clear"),
+                                )
+                            }
                         }
                     }
                 },
-                placeholder = { Text(t("Search")) },
+                placeholder = { Text(t("Search or author:name")) },
                 leadingIcon = {
                     Icon(
                         painterResource(R.drawable.ic_search),
@@ -422,12 +569,71 @@ fun LibraryScreen(
                     )
                 }
             }
+            // Reading-status lens. A second, quieter row: it narrows whatever the
+            // shelf row above selected, so it reads as a filter on that choice
+            // rather than a peer choice.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                        vertical = SpaceTokens.xs.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp),
+            ) {
+                ReadingStatusFilter.entries.forEach { filter ->
+                    val selected = shelf.statusFilter == filter
+                    FilterChip(
+                        selected = selected,
+                        onClick = { viewModel.setStatusFilter(filter) },
+                        modifier = Modifier.koodoPressScale(),
+                        label = { Text(t(filter.labelKey)) },
+                        colors = ShellChrome.shelfChipColors(),
+                        border = ShellChrome.shelfChipBorder(selected),
+                        shape = CircleShape,
+                    )
+                }
+            }
             val running = importState as? ImportState.Running
-            if (running != null && running.total > 0) {
-                LinearProgressIndicator(
-                    progress = running.done.toFloat() / running.total,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            if (running != null) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (running.total > 0) {
+                        LinearProgressIndicator(
+                            progress = running.done.toFloat() / running.total,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // The counter alone does not say WHAT is slow; naming
+                        // the file turns a stuck number into an explanation.
+                        // Before enumeration finishes (total == 0) there is no
+                        // name yet, so show the counter instead.
+                        Text(
+                            text = running.currentName?.takeIf { it.isNotBlank() }
+                                ?: "${t("Import")} ${running.done}/${running.total}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 2.dp),
+                        )
+                        // A 1000-file folder otherwise cannot be stopped.
+                        TextButton(
+                            onClick = { viewModel.cancelImport() },
+                            modifier = Modifier.koodoPressScale(),
+                        ) {
+                            Text(t("Cancel"))
+                        }
+                    }
+                }
             }
             val finished = importState as? ImportState.Finished
             val importFailedText = t("Import failed")
@@ -509,7 +715,23 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(SpaceTokens.GRID_GAP_HORIZONTAL.dp),
                     verticalArrangement = Arrangement.spacedBy(SpaceTokens.GRID_GAP_VERTICAL.dp),
                 ) {
-                    itemsIndexed(books, key = { _, book -> book.key }) { index, book ->
+                    groups.forEach { group ->
+                        // When grouping is on, EVERY section gets a header —
+                        // including the bucket of books with no value for the
+                        // field, or they would read as part of the section
+                        // above them.
+                        if (shelf.groupBy != GroupBy.NONE) {
+                            item(
+                                key = "group:${group.label ?: "ungrouped"}",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                GroupHeader(
+                                    label = group.label ?: t("Ungrouped"),
+                                    count = group.books.size,
+                                )
+                            }
+                        }
+                        itemsIndexed(group.books, key = { _, book -> book.key }) { index, book ->
                         val itemInfo = gridState.layoutInfo.visibleItemsInfo
                             .firstOrNull { it.key == book.key }
                         BookCard(
@@ -519,6 +741,12 @@ fun LibraryScreen(
                             onToggleFavorite = { viewModel.toggleFavorite(book.key) },
                             onMoveToTrash = { viewModel.moveToTrash(book.key) },
                             onAddToShelf = { shelfPickKey = book.key },
+                            onRemoveFromShelf = shelf.activeShelf?.let { title ->
+                                { viewModel.removeFromShelf(title, listOf(book.key)) }
+                            },
+                            onTogglePrivate = {
+                                viewModel.setPrivate(book.key, !book.isPrivate)
+                            },
                             onShowDetails = {
                                 metadataViewModel.reset()
                                 metadataBookKey = book.key
@@ -527,6 +755,7 @@ fun LibraryScreen(
                             selected = book.key in selection.selected,
                             onToggleSelection = { viewModel.toggleSelection(book.key) },
                             progressFraction = progressFractions[book.key],
+                            coverOnly = shelf.coverOnly,
                             onClick = {
                                 viewModel.markRecentOpened(book.key)
                                 onOpenBook(book.key)
@@ -535,31 +764,41 @@ fun LibraryScreen(
                                 index = index,
                                 play = book.key in firstEntranceKeys,
                                 onConsumed = { firstEntranceKeys = firstEntranceKeys - book.key },
-                            ).pointerInput(book.key, selection.active) {
-                                if (selection.active) return@pointerInput
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { draggingKey = book.key },
-                                    onDragEnd = { draggingKey = null },
-                                    onDragCancel = { draggingKey = null },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        val drag = draggingKey ?: return@detectDragGesturesAfterLongPress
-                                        val info = itemInfo ?: return@detectDragGesturesAfterLongPress
-                                        val x = info.offset.x + change.position.x
-                                        val y = info.offset.y + change.position.y
-                                        val hover = gridState.layoutInfo.visibleItemsInfo
-                                            .firstOrNull { i ->
-                                                x >= i.offset.x && x <= i.offset.x + i.size.width &&
-                                                    y >= i.offset.y && y <= i.offset.y + i.size.height
-                                            }
-                                            ?.key as? String
-                                        if (hover != null && hover != drag) {
-                                            viewModel.moveManual(drag, hover)
-                                        }
-                                    },
-                                )
-                            },
+                            ).then(
+                                // Manual drag-reorder only means something on a
+                                // flat, manually-sorted shelf; inside groups a
+                                // drop across sections would be ambiguous.
+                                if (shelf.groupBy == GroupBy.NONE) {
+                                    Modifier.pointerInput(book.key, selection.active) {
+                                        if (selection.active) return@pointerInput
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { draggingKey = book.key },
+                                            onDragEnd = { draggingKey = null },
+                                            onDragCancel = { draggingKey = null },
+                                            onDrag = { change, _ ->
+                                                change.consume()
+                                                val drag = draggingKey ?: return@detectDragGesturesAfterLongPress
+                                                val info = itemInfo ?: return@detectDragGesturesAfterLongPress
+                                                val x = info.offset.x + change.position.x
+                                                val y = info.offset.y + change.position.y
+                                                val hover = gridState.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { i ->
+                                                        x >= i.offset.x && x <= i.offset.x + i.size.width &&
+                                                            y >= i.offset.y && y <= i.offset.y + i.size.height
+                                                    }
+                                                    ?.key as? String
+                                                if (hover != null && hover != drag) {
+                                                    viewModel.moveManual(drag, hover)
+                                                }
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         )
+                        }
                     }
                 }
             } else {
@@ -568,7 +807,16 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(SpaceTokens.SCREEN_HORIZONTAL.dp),
                     verticalArrangement = Arrangement.spacedBy(SpaceTokens.GROUP_GAP.dp),
                 ) {
-                    items(books, key = { it.key }) { book ->
+                    groups.forEach { group ->
+                        if (shelf.groupBy != GroupBy.NONE) {
+                            item(key = "group:${group.label ?: "ungrouped"}") {
+                                GroupHeader(
+                                    label = group.label ?: t("Ungrouped"),
+                                    count = group.books.size,
+                                )
+                            }
+                        }
+                        items(group.books, key = { it.key }) { book ->
                         ShellSettingsGroup {
                             BookListRow(
                                 book = book,
@@ -577,6 +825,12 @@ fun LibraryScreen(
                                 onToggleFavorite = { viewModel.toggleFavorite(book.key) },
                                 onMoveToTrash = { viewModel.moveToTrash(book.key) },
                                 onAddToShelf = { shelfPickKey = book.key },
+                                onRemoveFromShelf = shelf.activeShelf?.let { title ->
+                                    { viewModel.removeFromShelf(title, listOf(book.key)) }
+                                },
+                                onTogglePrivate = {
+                                    viewModel.setPrivate(book.key, !book.isPrivate)
+                                },
                                 onShowDetails = {
                                     metadataViewModel.reset()
                                     metadataBookKey = book.key
@@ -594,6 +848,7 @@ fun LibraryScreen(
                                     vertical = SpaceTokens.LIST_ITEM_VERTICAL.dp,
                                 ),
                             )
+                        }
                         }
                     }
                 }
@@ -617,6 +872,64 @@ fun LibraryScreen(
             onDismiss = {
                 metadataBookKey = null
                 metadataViewModel.reset()
+            },
+        )
+    }
+    if (renameShelfOpen) {
+        AlertDialog(
+            onDismissRequest = { renameShelfOpen = false; renameTarget = null },
+            title = { Text(t("Rename")) },
+            text = {
+                OutlinedTextField(
+                    value = newShelfTitle,
+                    onValueChange = { newShelfTitle = it },
+                    singleLine = true,
+                    label = { Text(t("Shelf")) },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = renameTarget
+                        val title = newShelfTitle.trim()
+                        if (target != null && title.isNotEmpty()) {
+                            viewModel.renameShelf(target, title)
+                        }
+                        newShelfTitle = ""
+                        renameTarget = null
+                        renameShelfOpen = false
+                    },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Confirm")) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { renameShelfOpen = false; renameTarget = null },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Cancel")) }
+            },
+        )
+    }
+    val shelfToDelete = deleteShelfConfirm
+    if (shelfToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { deleteShelfConfirm = null },
+            title = { Text(t("Delete")) },
+            text = { Text(t("Delete shelf? The books stay in the library.")) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteActiveShelf()
+                        deleteShelfConfirm = null
+                    },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Confirm")) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteShelfConfirm = null },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Cancel")) }
             },
         )
     }
@@ -715,44 +1028,254 @@ fun LibraryScreen(
         )
     }
     if (sortSheetOpen) {
-        SortSheet(
-            current = shelf.sort,
-            onSelectField = {
-                viewModel.setSortField(it)
-                sortSheetOpen = false
-            },
-            onToggleDirection = viewModel::toggleSortDirection,
+        SortChainSheet(
+            order = shelf.sort,
+            onSetPrimary = viewModel::setSortField,
+            onToggleDirection = viewModel::toggleSortKeyDirection,
+            onAddKey = viewModel::addSortKey,
+            onRemoveKey = viewModel::removeSortKey,
+            onMoveKey = viewModel::moveSortKey,
             onDismiss = { sortSheetOpen = false },
+        )
+    }
+    if (groupByOpen) {
+        AlertDialog(
+            onDismissRequest = { groupByOpen = false },
+            title = { Text(t("Group by")) },
+            text = {
+                Column {
+                    GroupBy.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .selectable(
+                                    selected = shelf.groupBy == option,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setGroupBy(option)
+                                        groupByOpen = false
+                                    },
+                                )
+                                .padding(vertical = SpaceTokens.sm.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = shelf.groupBy == option, onClick = null)
+                            Text(
+                                text = t(option.labelKey),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(start = SpaceTokens.md.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { groupByOpen = false },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Cancel")) }
+            },
+        )
+    }
+    if (searchHelpOpen) {
+        AlertDialog(
+            onDismissRequest = { searchHelpOpen = false },
+            title = { Text(t("Search syntax")) },
+            text = {
+                Column {
+                    // Each row is "what to type" + "what it does"; the examples
+                    // use the real field names the parser accepts.
+                    SearchSyntaxRow("author:herbert", t("books whose author contains herbert"))
+                    SearchSyntaxRow("title:=dune", t("books titled exactly dune"))
+                    SearchSyntaxRow("title:~^the", t("title matches the regular expression ^the"))
+                    SearchSyntaxRow(
+                        "format:epub and not author:simmons",
+                        t("epub books, except ones by simmons"),
+                    )
+                    SearchSyntaxRow(
+                        "(author:herbert or author:gibson) title:dune",
+                        t("parentheses group; a bare word matches any field"),
+                    )
+                    Text(
+                        text = t("Fields: title, author, format, publisher, description"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = SpaceTokens.sm.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { searchHelpOpen = false },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Confirm")) }
+            },
         )
     }
     if (showFailureDialog) {
         val state = importState as? ImportState.Finished
-        AlertDialog(
-            onDismissRequest = { showFailureDialog = false },
-            title = { Text(t("Import failed")) },
-            text = {
-                Text(
-                    state?.error ?: buildString {
-                        append(t("Import failed"))
-                        append(' ').append(state?.failed ?: 0)
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showFailureDialog = false }, modifier = Modifier.koodoPressScale()) { Text(t("Confirm")) }
+        ImportFailureSheet(
+            error = state?.error,
+            failedCount = state?.failed ?: 0,
+            failures = state?.failures.orEmpty(),
+            translate = { key -> i18n.localization.t(key) },
+            onDismiss = { showFailureDialog = false },
+        )
+    }
+    if (showWifiTransfer) {
+        val wifiState by wifiViewModel.state.collectAsStateWithLifecycle()
+        WifiTransferSheet(
+            state = wifiState,
+            onStart = { wifiViewModel.start() },
+            onStop = { wifiViewModel.stop() },
+            onDismiss = {
+                showWifiTransfer = false
+                wifiViewModel.stop()
             },
         )
     }
 }
 
-/** Sort field picker sheet: tap the active field to flip direction, tap
- *  another field to switch and close. */
+/**
+ * The import result detail: the error (if the batch died early), and the
+ * per-file failures with the file's name and the reason.
+ *
+ * Before this the detail was one sentence — "Import failed 30" — because the
+ * pipeline's [BookFailure] list was reduced to a count before it reached the
+ * UI. A user who imported 500 books and lost 30 had no way to learn which
+ * ones, or why.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SortSheet(
-    current: SortSpec,
-    onSelectField: (SortField) -> Unit,
-    onToggleDirection: () -> Unit,
+private fun ImportFailureSheet(
+    error: String?,
+    failedCount: Int,
+    failures: List<ImportFailure>,
+    /** Looks a locale key up in the current language. */
+    translate: (String) -> String,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SpaceTokens.lg.dp)
+                .padding(bottom = SpaceTokens.lg.dp),
+        ) {
+            Text(
+                text = t("Import failed"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(SpaceTokens.sm.dp))
+            if (error != null) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (failures.isEmpty()) {
+                // Covers the "some files were skipped before processing" case,
+                // where we know the count but not the names.
+                Text(
+                    text = "${t("Import failed")} $failedCount",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                // Cap the rendered rows: a 1000-file batch should not build a
+                // 1000-row column. The rest is summarised.
+                val shown = failures.take(MAX_FAILURE_ROWS)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(SpaceTokens.xs.dp),
+                ) {
+                    items(shown) { failure ->
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(
+                                text = failure.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            // The typed cause, when there is one: the reader
+                            // learns what went wrong, not just that it did.
+                            val typed = failure.error
+                            if (typed != null) {
+                                Text(
+                                    text = ImportErrorMessages.message(
+                                        typed,
+                                        translate,
+                                        failure.reason,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Text(
+                                    text = failure.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (failures.size > shown.size) {
+                        item {
+                            Text(
+                                text = "+${failures.size - shown.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = SpaceTokens.xs.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(SpaceTokens.md.dp))
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .koodoPressScale(),
+            ) {
+                Text(t("Confirm"))
+            }
+        }
+    }
+}
+
+/** How many failed rows the detail sheet renders before summarising. */
+private const val MAX_FAILURE_ROWS = 100
+
+/**
+ * Priority sort sheet (readest's `SortPriorityList`, adapted).
+ *
+ * The chain is edited in place: tap a row to flip its direction, the arrows
+ * move it up or down the priority order, ✕ drops it. Fields not in the chain
+ * sit under "Add sort key" and append at the lowest priority. Arrow buttons
+ * rather than drag handles: the sheet is short, drag would fight the sheet's
+ * own swipe-to-dismiss, and buttons are reachable for switch users.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SortChainSheet(
+    order: SortOrder,
+    onSetPrimary: (SortField) -> Unit,
+    onToggleDirection: (SortField) -> Unit,
+    onAddKey: (SortField) -> Unit,
+    onRemoveKey: (SortField) -> Unit,
+    onMoveKey: (SortField, Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -768,54 +1291,113 @@ private fun SortSheet(
                     vertical = SpaceTokens.sm.dp,
                 ),
             )
-            SortField.entries.forEach { field ->
-                val selected = current.field == field
+            order.keys.forEachIndexed { index, key ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .selectable(
-                            selected = selected,
-                            role = Role.RadioButton,
-                            onClick = {
-                                if (selected) onToggleDirection() else onSelectField(field)
-                            },
-                        )
-                        .padding(horizontal = SpaceTokens.lg.dp, vertical = SpaceTokens.sm.dp),
+                        .padding(horizontal = SpaceTokens.lg.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(selected = selected, onClick = null)
+                    // Priority badge: "1", "2"… — the whole point of the chain
+                    // is that position IS meaning, so show it.
                     Text(
-                        text = t(field.labelKey),
+                        text = "${index + 1}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = SpaceTokens.sm.dp),
+                    )
+                    Text(
+                        text = t(key.field.labelKey),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(start = SpaceTokens.md.dp),
+                            .clickable { onToggleDirection(key.field) }
+                            .padding(vertical = SpaceTokens.sm.dp),
                     )
-                    if (selected) {
-                        // The arrow shows WHICH order is active, so the row
-                        // itself states the direction instead of leaving the
-                        // user to infer it from the list.
+                    Icon(
+                        imageVector = if (key.ascending) {
+                            Icons.Default.KeyboardArrowUp
+                        } else {
+                            Icons.Default.KeyboardArrowDown
+                        },
+                        contentDescription = if (key.ascending) t("Ascending") else t("Descending"),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { onToggleDirection(key.field) },
+                    )
+                    IconButton(
+                        onClick = { onMoveKey(key.field, true) },
+                        enabled = index > 0,
+                    ) {
                         Icon(
-                            imageVector = if (current.ascending) {
-                                Icons.Default.KeyboardArrowUp
+                            Icons.Default.KeyboardArrowUp,
+                            contentDescription = t("Move up"),
+                            tint = if (index > 0) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
-                                Icons.Default.KeyboardArrowDown
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                             },
-                            contentDescription = if (current.ascending) {
-                                t("Ascending")
+                        )
+                    }
+                    IconButton(
+                        onClick = { onMoveKey(key.field, false) },
+                        enabled = index < order.keys.lastIndex,
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = t("Move down"),
+                            tint = if (index < order.keys.lastIndex) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
-                                t("Descending")
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
                             },
-                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onRemoveKey(key.field) },
+                        enabled = order.keys.size > 1,
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = t("Remove"),
+                            tint = if (order.keys.size > 1) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                            },
                         )
                     }
                 }
             }
-            // Tapping the active row flips the direction — say so, otherwise
-            // the arrow looks like a static decoration.
+            val remaining = SortField.entries.filter { field ->
+                order.keys.none { it.field == field }
+            }
+            if (remaining.isNotEmpty()) {
+                Text(
+                    text = t("Add sort key"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(
+                        horizontal = SpaceTokens.lg.dp,
+                        vertical = SpaceTokens.xs.dp,
+                    ),
+                )
+                remaining.forEach { field ->
+                    Text(
+                        text = t(field.labelKey),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onAddKey(field) }
+                            .padding(
+                                horizontal = SpaceTokens.lg.dp,
+                                vertical = SpaceTokens.sm.dp,
+                            ),
+                    )
+                }
+            }
             Text(
-                text = t("Tap the selected item to reverse the order"),
+                text = t("Tap a key to reverse its order; use the arrows to change priority"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(
@@ -827,9 +1409,55 @@ private fun SortSheet(
     }
 }
 
+/** One "syntax → meaning" line in the search help dialog. */
 @Composable
-private fun EmptyLibraryHint(
-    message: String,
+private fun SearchSyntaxRow(syntax: String, meaning: String) {
+    Column(modifier = Modifier.padding(vertical = SpaceTokens.xs.dp)) {
+        Text(
+            text = syntax,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = FontFamily.Monospace,
+        )
+        Text(
+            text = meaning,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Section heading for a grouped shelf: the group name and how many books it holds. */
+@Composable
+private fun GroupHeader(label: String, count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = SpaceTokens.xs.dp,
+                end = SpaceTokens.xs.dp,
+                top = SpaceTokens.sm.dp,
+                bottom = SpaceTokens.xs.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "$count",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun EmptyLibraryHint(    message: String,
     showImport: Boolean = false,
     onImportClick: () -> Unit = {},
 ) {

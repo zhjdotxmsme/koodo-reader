@@ -1,135 +1,155 @@
 package com.koodoreader.reader.epubhost
 
+import com.koodoreader.core.designsystem.PageTransition
+import com.koodoreader.core.designsystem.ReaderSettings
+import com.koodoreader.core.designsystem.TextAlignMode
 import com.koodoreader.core.designsystem.ThemeKind
-import com.koodoreader.reader.shell.ReaderFeatureState
-import com.koodoreader.reader.shell.ReaderPerformancePolicy
-import com.koodoreader.reader.shell.ReaderSpreadPolicy
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Test
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
 
+/**
+ * The WebView track's settings.
+ *
+ * The case that matters is the **negative margin**: the old code clamped the
+ * margin to zero, which is exactly what made an edge-to-edge page
+ * impossible — the reader could pull the margin negative and nothing
+ * happened.
+ */
 class ReadestViewSettingsTest {
 
     @Test
-    fun `night kind sets dark mode and overrideColor`() {
-        val s = ReadestViewSettings.from(ThemeKind.NIGHT, ReaderFeatureState())
-        assertTrue(s.isDarkMode)
-        assertTrue(s.overrideColor)
-        assertEquals("dark", s.colorScheme)
-        // #121212 + a dimmed off-white: a pure-black page next to a bright
-        // one smears the glyph edges (halation), which a night theme exists
-        // to avoid.
-        assertEquals("rgba(18, 18, 18,1)", s.bg)
-        assertEquals("rgba(216, 214, 209,1)", s.fg)
+    fun `a negative margin survives into the snapshot`() {
+        val settings = ReaderSettings(marginLeft = -20f, marginTop = -20f)
+        val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 1f)
+
+        assertEquals(-20, snapshot.marginLeftPx)
+        assertEquals(-20, snapshot.marginTopPx)
     }
 
     @Test
-    fun `fontScale 1 maps defaultFontSize to 17 divided by 1_25`() {
-        val s = ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderFeatureState(fontScale = 1.0f))
-        assertEquals(17.0 / 1.25, s.defaultFontSize, 0.001)
-        assertFalse(s.isDarkMode)
-        assertEquals("light", s.colorScheme)
-    }
-
-    @Test
-    fun `columns two and negative margin`() {
-        val s = ReadestViewSettings.from(
-            ThemeKind.PROTECT_EYE,
-            ReaderFeatureState(columnsPerPage = 2, marginHorizontalPx = -8f),
+    fun `the four margins stay independent`() {
+        val settings = ReaderSettings(
+            marginTop = 10f,
+            marginRight = 20f,
+            marginBottom = 30f,
+            marginLeft = 40f,
         )
-        assertEquals(2, s.maxColumnCount)
-        assertEquals(0, s.marginPx)
-        assertTrue(s.scrolled)
+        val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 1f)
+
+        assertEquals(10, snapshot.marginTopPx)
+        assertEquals(20, snapshot.marginRightPx)
+        assertEquals(30, snapshot.marginBottomPx)
+        assertEquals(40, snapshot.marginLeftPx)
     }
 
     @Test
-    fun `generic font keys pass through, others become serif`() {
-        assertEquals("sans-serif", ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderFeatureState(fontKey = "sans-serif")).defaultFont)
-        assertEquals("serif", ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderFeatureState(fontKey = "bundled:inter")).defaultFont)
+    fun `the density scales the margins`() {
+        val settings = ReaderSettings(marginLeft = 10f)
+        val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 2f)
+        assertEquals(20, snapshot.marginLeftPx)
     }
 
     @Test
-    fun `custom book css maps to userStylesheet when enabled`() {
-        val css = "p { margin: 0; }"
-        val on = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(customBookCss = css, customBookCssEnabled = true),
+    fun `the alignment reaches the snapshot`() {
+        for ((mode, css) in mapOf(
+            TextAlignMode.LEFT to "left",
+            TextAlignMode.RIGHT to "right",
+            TextAlignMode.CENTER to "center",
+            TextAlignMode.JUSTIFY to "justify",
+        )) {
+            val snapshot = ReadestViewSettings.from(
+                ThemeKind.DEFAULT,
+                ReaderSettings(alignment = mode),
+            )
+            assertEquals(css, snapshot.textAlign, "mode=$mode")
+        }
+    }
+
+    @Test
+    fun `the column gap reaches the snapshot`() {
+        val settings = ReaderSettings(twoColumn = true, columnGap = 24f)
+        val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 1f)
+        assertEquals(24.0, snapshot.columnGapPx, 0.001)
+        assertEquals(2, snapshot.maxColumnCount)
+    }
+
+    @Test
+    fun `the scroll flow follows the reader setting`() {
+        // Regression guard: the scroll/paged switch reached the WebView track
+        // as a hard-coded "true" once, so the reader could not turn pages at
+        // all — every book scrolled no matter what the setting said.
+        assertTrue(
+            ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderSettings(), scrolled = true).scrolled,
         )
-        assertTrue(on.userStylesheet, on.userStylesheet.contains("margin-bottom:10px !important;"))
-        assertTrue(on.userStylesheet, on.userStylesheet.contains(css))
-        val off = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(customBookCss = css, customBookCssEnabled = false),
+        assertFalse(
+            ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderSettings(), scrolled = false).scrolled,
         )
-        assertTrue(off.userStylesheet, off.userStylesheet.contains("margin-bottom:10px !important;"))
-        assertFalse(off.userStylesheet, off.userStylesheet.contains(css))
     }
 
     @Test
-    fun `lite perf tier caps columns and inline size`() {
-        val s = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(columnsPerPage = 2, perfTier = ReaderPerformancePolicy.TIER_LITE),
-        )
-        assertEquals(1, s.maxColumnCount)
-        assertEquals(560, s.maxInlineSizePx)
-    }
-
-    @Test
-    fun `text rules json passes through to snapshot`() {
-        val json = """[{"id":"1","pattern":"x","replacement":"y"}]"""
-        val s = ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderFeatureState(textRulesJson = json))
-        assertEquals(json, s.textRulesJson)
-    }
-
-    @Test
-    fun `double page spread overrides scroll and columns`() {
-        val s = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(doublePage = true, scrolled = true, columnsPerPage = 1),
-        )
-        assertFalse(s.scrolled)
-        assertEquals(2, s.maxColumnCount)
-        assertEquals(2, ReaderSpreadPolicy.foliateMaxColumnCount(ReaderFeatureState(doublePage = true)))
-    }
-
-    @Test
-    fun `ui margin override is physical pixels and indent is css`() {
+    fun `a double page spread is never scrolled`() {
+        // A double-page spread is a paginated layout with two columns, so the
+        // scroll switch cannot win over it.
         val snapshot = ReadestViewSettings.from(
             ThemeKind.DEFAULT,
-            ReaderFeatureState(),
-            horizontalMarginPx = 60,
-            firstLineIndent = true,
+            ReaderSettings(),
+            scrolled = true,
+            doublePage = true,
         )
-        assertEquals(60, snapshot.marginPx)
-        assertTrue(snapshot.userStylesheet, snapshot.userStylesheet.contains("text-indent:2em !important;"))
+        assertFalse(snapshot.scrolled)
+        assertEquals(2, snapshot.maxColumnCount)
     }
 
     @Test
-    fun `null ui margin keeps legacy margin mapping`() {
+    fun `the author css switch reaches the snapshot`() {
+        val settings = ReaderSettings(disableAuthorCss = true)
+        val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings)
+        assertTrue(snapshot.disableAuthorCss)
+    }
+
+    @Test
+    fun `the page transition reaches the WebView snapshot`() {
+        // The WebView track used to be stuck with foliate's own animation while
+        // the native track honoured the reader's setting. The mode must reach
+        // the snapshot so the bridge can set foliate's `turn-style`.
+        for (mode in PageTransition.entries) {
+            val snapshot = ReadestViewSettings.from(
+                ThemeKind.DEFAULT,
+                ReaderSettings(pageTransition = mode),
+            )
+            assertEquals(mode.desktopValue, snapshot.pageTransition, "mode=$mode")
+        }
+    }
+
+    @Test
+    fun `a fixed-layout book is not themed`() {
         val snapshot = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(marginHorizontalPx = -8f),
+            ThemeKind.NIGHT,
+            ReaderSettings(),
+            isFixedLayout = true,
         )
-        assertEquals(0, snapshot.marginPx)
+        // The night theme must not reach a fixed-layout book.
+        assertFalse(snapshot.isDarkMode)
+        assertEquals("light", snapshot.colorScheme)
+        assertFalse(snapshot.overrideColor)
     }
 
     @Test
-    fun `signed tracking round-trips into the snapshot`() {
-        // letterSpacingCssPx is the CJK base (0 sp) plus the reader's signed
-        // adjustment, so both directions of the slider must survive into the
-        // foliate bridge: negative tightens, positive loosens.
-        val negative = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(letterSpacingSp = -0.05f, fontScale = 1.0f),
-        )
-        assertEquals(-0.05, negative.letterSpacingPx, 1e-6)
-        val positive = ReadestViewSettings.from(
-            ThemeKind.DEFAULT,
-            ReaderFeatureState(letterSpacingSp = 0.1f, fontScale = 1.0f),
-        )
-        assertEquals(0.1, positive.letterSpacingPx, 1e-6)
-        assertEquals(0.0, ReadestViewSettings.from(ThemeKind.DEFAULT, ReaderFeatureState()).letterSpacingPx, 0.0)
+    fun `a text book is themed`() {
+        val snapshot = ReadestViewSettings.from(ThemeKind.NIGHT, ReaderSettings())
+        assertTrue(snapshot.isDarkMode)
+        assertEquals("dark", snapshot.colorScheme)
+    }
+
+    @Test
+    fun `the reader's typography reaches the stylesheet`() {
+        val settings = ReaderSettings(fontSize = 20f, lineHeight = 1.8f, textIndent = true)
+        val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 1f)
+
+        assertTrue(snapshot.userStylesheet.contains("font-size:20px"), snapshot.userStylesheet)
+        assertTrue(snapshot.userStylesheet.contains("line-height:1.8"), snapshot.userStylesheet)
+        assertTrue(snapshot.userStylesheet.contains("text-indent:2em"), snapshot.userStylesheet)
     }
 }
