@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -118,6 +119,8 @@ import com.koodoreader.reader.reader.SelectionController
 import com.koodoreader.reader.reader.TextLineRenderer
 import com.koodoreader.reader.reader.NativeTextReaderScreen
 import com.koodoreader.reader.shell.ReaderContentInsetPolicy
+import com.koodoreader.reader.shell.darkThemeOf
+import com.koodoreader.reader.shell.resolveReaderTheme
 import com.koodoreader.core.designsystem.ReaderSettings
 import com.koodoreader.reader.shell.ReaderSettingsAdapter
 import com.koodoreader.reader.shell.ReaderSettingsStore
@@ -296,7 +299,16 @@ fun NativeEpubScreen(
     // visible on a night page.
     val appearancePrefs = remember(context) { ShellAppearancePrefs(context) }
     DisposableEffect(appearancePrefs) { onDispose { appearancePrefs.close() } }
-    val readerThemeKind by appearancePrefs.readerThemeKindFlow.collectAsStateWithLifecycle()
+    // The stored choice (what the theme selector shows) vs the rendered one:
+    // while "follow app theme" is on, DEFAULT renders as NIGHT in dark mode.
+    val storedReaderThemeKind by appearancePrefs.readerThemeKindFlow.collectAsStateWithLifecycle()
+    val readerThemeFollowsApp by appearancePrefs.readerThemeFollowsAppFlow.collectAsStateWithLifecycle()
+    val appThemeMode by appearancePrefs.appThemeModeFlow.collectAsStateWithLifecycle()
+    val readerThemeKind = resolveReaderTheme(
+        storedReaderThemeKind,
+        readerThemeFollowsApp,
+        appThemeMode.darkThemeOf(isSystemInDarkTheme()),
+    )
     val book by viewModel.book(bookKey).collectAsStateWithLifecycle(initialValue = null)
     // 阅读进度（bookKey → 位置 CFI）：非 Room 键值存储，schema.lock 五表保持干净。
     val progressPrefs = remember(context) { ReaderProgressPrefs(context) }
@@ -1771,6 +1783,9 @@ fun NativeEpubScreen(
             density = density,
             scrolled = features.scrolled,
             doublePage = features.doublePage,
+            // Same page colour the Compose chrome uses: a custom background
+            // must not stop at the WebView's edge.
+            customBackgroundArgb = features.customBackgroundArgb,
         ).copy(
             // The text rules and the horizontal margin are the reader's own
             // state, not part of the typography.
@@ -1847,7 +1862,10 @@ fun NativeEpubScreen(
     }
 
     MaterialTheme(colorScheme = readerScheme) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    // The root paints the reader page colour: the system-bar areas are part of
+    // this full-screen window, and leaving them to the window background showed
+    // a dark strip above a bright page (the "dark frame").
+    Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
     ReaderSystemBars(
         fullScreen = chromeState.fullScreen,
         chromeVisible = showChrome || showToc,
@@ -3285,7 +3303,9 @@ fun NativeEpubScreen(
         ReaderControlCenterSheet(
             format = ReaderFormatKind.REFLOW,
             useFoliate = useFoliate,
-            readerThemeKind = readerThemeKind,
+            // The selector shows the stored choice, not the resolved render
+            // (follow-app renders DEFAULT as NIGHT without rewriting it).
+            readerThemeKind = storedReaderThemeKind,
             onTheme = { appearancePrefs.readerThemeKind = it },
             fontScale = fontScale,
             onFontScale = { setFontScale(it) },

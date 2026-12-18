@@ -8,6 +8,8 @@ import android.os.Looper
 import android.view.ActionMode
 import android.view.MotionEvent
 import android.webkit.WebViewClient
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -22,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -95,6 +98,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -162,7 +166,14 @@ fun NativePdfScreen(
     var features by remember { mutableStateOf(featurePrefs.load()) }
     val appearancePrefs = remember(context) { ShellAppearancePrefs(context) }
     DisposableEffect(appearancePrefs) { onDispose { appearancePrefs.close() } }
-    val readerThemeKind by appearancePrefs.readerThemeKindFlow.collectAsStateWithLifecycle()
+    val storedReaderThemeKind by appearancePrefs.readerThemeKindFlow.collectAsStateWithLifecycle()
+    val readerThemeFollowsApp by appearancePrefs.readerThemeFollowsAppFlow.collectAsStateWithLifecycle()
+    val appThemeMode by appearancePrefs.appThemeModeFlow.collectAsStateWithLifecycle()
+    val readerThemeKind = resolveReaderTheme(
+        storedReaderThemeKind,
+        readerThemeFollowsApp,
+        appThemeMode.darkThemeOf(isSystemInDarkTheme()),
+    )
     val readerScheme = rememberReaderColorScheme(readerThemeKind, features.customBackgroundArgb)
     // Whether the reader PAGE is dark — selects the highlight tint table so a
     // 30%-alpha band stays visible on a night page.
@@ -533,7 +544,8 @@ fun NativePdfScreen(
     }
 
     MaterialTheme(colorScheme = readerScheme) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Paints the system-bar areas with the reader colour (see the EPUB track).
+    Box(modifier = Modifier.fillMaxSize().background(readerScheme.background)) {
     ReaderSystemBars(
         fullScreen = chromeState.fullScreen,
         chromeVisible = showChrome || showOutline,
@@ -769,59 +781,51 @@ fun NativePdfScreen(
                                 runCatching { bridge.paintHighlights(ranges) }
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(
-                                    start = contentInsets.left,
-                                    end = contentInsets.right,
-                                    top = contentInsets.top,
-                                    bottom = contentInsets.bottom,
-                                )
-                                .verticalScroll(rememberScrollState())
-                                .horizontalScroll(rememberScrollState()),
-                        ) {
-                            if (spread) {
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    Image(
-                                        bitmap = image,
-                                        contentDescription = null,
-                                        modifier = Modifier.width(drawnWidth),
-                                    )
-                                    state.companionImage?.let { right ->
-                                        Image(
-                                            bitmap = right,
-                                            contentDescription = null,
-                                            modifier = Modifier.width(drawnWidth),
-                                        )
-                                    }
-                                }
-                            } else {
-                                Image(
-                                    bitmap = image,
-                                    contentDescription = null,
+                                // A PDF page is a rendered image: it cannot take the
+                                // reader theme, so in dark mode it is dimmed instead
+                                // of glaring white inside the dark frame.
+                                val dimPage = features.dimPagesInDark && readerPageIsDark
+                                Box(
                                     modifier = Modifier
-                                        .width(drawnWidth)
-                                        .align(Alignment.TopCenter),
-                                )
-                                if (pdfHighlights.isNotEmpty()) {
-                                    Canvas(
-                                        modifier = Modifier
-                                            .width(drawnWidth)
-                                            .height(with(density) { drawnHeightPx.toDp() })
-                                            .align(Alignment.TopCenter),
-                                    ) {
-                                        pdfHighlights.forEach { (rect, argb) ->
-                                            drawRect(
-                                                color = androidx.compose.ui.graphics.Color(argb.toInt()),
-                                                topLeft = androidx.compose.ui.geometry.Offset(rect.left, rect.top),
-                                                size = androidx.compose.ui.geometry.Size(rect.width, rect.height),
-                                            )
+                                        .fillMaxSize()
+                                        .padding(
+                                            start = contentInsets.left,
+                                            end = contentInsets.right,
+                                            top = contentInsets.top,
+                                            bottom = contentInsets.bottom,
+                                        )
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    if (spread) {
+                                        Row(modifier = Modifier.fillMaxWidth()) {
+                                            DimmedPageImage(image, drawnWidth, dimPage)
+                                            state.companionImage?.let { right ->
+                                                DimmedPageImage(right, drawnWidth, dimPage)
+                                            }
+                                        }
+                                    } else {
+                                        Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                                            DimmedPageImage(image, drawnWidth, dimPage)
+                                        }
+                                        if (pdfHighlights.isNotEmpty()) {
+                                            Canvas(
+                                                modifier = Modifier
+                                                    .width(drawnWidth)
+                                                    .height(with(density) { drawnHeightPx.toDp() })
+                                                    .align(Alignment.TopCenter),
+                                            ) {
+                                                pdfHighlights.forEach { (rect, argb) ->
+                                                    drawRect(
+                                                        color = androidx.compose.ui.graphics.Color(argb.toInt()),
+                                                        topLeft = androidx.compose.ui.geometry.Offset(rect.left, rect.top),
+                                                        size = androidx.compose.ui.geometry.Size(rect.width, rect.height),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        }
                     }
                     ReaderBottomProgress(
                         visible = showChrome,
@@ -909,7 +913,9 @@ fun NativePdfScreen(
             format = ReaderFormatKind.PDF,
             useFoliate = false,
             initialTab = null,
-            readerThemeKind = readerThemeKind,
+            // The selector shows the stored choice, not the resolved render
+            // (follow-app renders DEFAULT as NIGHT without rewriting it).
+            readerThemeKind = storedReaderThemeKind,
             onTheme = { appearancePrefs.readerThemeKind = it },
             fontScale = features.fontScale,
             onFontScale = {
@@ -1406,3 +1412,29 @@ private fun reflowSelectAtPointJs(x: Float, y: Float): String = """
   window.__koodoReflow.onSelection(s, b.left + sx, b.top + sy, b.width, b.height);
 })();
 """
+
+/**
+ * One image-based page (PDF raster, comic page), optionally dimmed by a black
+ * veil.
+ *
+ * These pages cannot adopt the reader theme, so in dark mode the veil keeps a
+ * white page from glaring inside the dark reader frame. The veil has no
+ * pointer input, so taps and gestures pass through to the page.
+ */
+@Composable
+private fun DimmedPageImage(bitmap: ImageBitmap, width: Dp, dim: Boolean) {
+    Box(modifier = Modifier.width(width)) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (dim) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 0.22f)),
+            )
+        }
+    }
+}

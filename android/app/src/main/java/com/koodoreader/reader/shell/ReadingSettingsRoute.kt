@@ -427,6 +427,12 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(16.dp))
+            FeatureSwitch(
+                title = t("Dim pages in dark mode"),
+                checked = state.dimPagesInDark,
+                onChecked = { commit(state.copy(dimPagesInDark = it)) },
+            )
+
             // ── D-EDIT-01: TXT 自定义分章正则 ─────────────────────────────
             // 需重新打开 TXT 书籍生效（章节索引在打开时建立）；留空 = 内置
             // 规则，非法表达式由引擎忽略并回退。

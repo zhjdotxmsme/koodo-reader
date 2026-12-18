@@ -1,6 +1,8 @@
 package com.koodoreader.reader.epubhost
 
+import androidx.compose.ui.graphics.luminance
 import com.koodoreader.core.designsystem.ThemeKind
+import com.koodoreader.core.designsystem.ThemeSpec
 import com.koodoreader.reader.shell.ReaderFeatureCodec
 import com.koodoreader.reader.shell.ReaderFeatureState
 import com.koodoreader.reader.shell.ReaderPerformancePolicy
@@ -61,9 +63,17 @@ object ReadestViewSettings {
         horizontalMarginPx: Int? = null,
         firstLineIndent: Boolean = false,
         density: Float = 1f,
+        /**
+         * A reader-chosen page colour (the control center's swatches). It must
+         * override the preset here too: the Compose chrome around the page
+         * already honours it, and a page that ignores it shows the bright
+         * preset inside a dark frame.
+         */
+        customBackgroundArgb: Int? = null,
     ): Snapshot {
         val preset = kind.builtInPreset()
-        val dark = kind == ThemeKind.NIGHT
+        val colors = pageColors(preset, customBackgroundArgb)
+        val dark = colors.dark
         val fontSizePx = ReaderFeatureCodec.fontSizePx(features).toDouble()
         val font = features.fontKey.lowercase()
         val defaultFont = when {
@@ -76,8 +86,8 @@ object ReadestViewSettings {
             extraUserStylesheet.trim(),
         ).filter { it.isNotEmpty() }.joinToString("\n")
         return Snapshot(
-            bg = preset.backgroundColor,
-            fg = preset.foregroundColor,
+            bg = colors.background,
+            fg = colors.foreground,
             defaultFontSize = fontSizePx / 1.25,
             lineHeight = ReaderFeatureCodec.clampedLineHeight(features).toDouble(),
             marginPx = horizontalMarginPx
@@ -140,9 +150,12 @@ object ReadestViewSettings {
          * with two columns — so it overrides [scrolled].
          */
         doublePage: Boolean = false,
+        /** See the features overload. */
+        customBackgroundArgb: Int? = null,
     ): Snapshot {
         val preset = kind.builtInPreset()
-        val dark = kind == ThemeKind.NIGHT && !isFixedLayout
+        val colors = pageColors(preset, customBackgroundArgb)
+        val dark = colors.dark && !isFixedLayout
         val font = settings.fontFamily?.lowercase().orEmpty()
         val defaultFont = when {
             font in setOf("sans-serif", "serif", "monospace") -> font
@@ -150,9 +163,19 @@ object ReadestViewSettings {
             else -> "serif"
         }
         // The reader's own CSS: the generated rules first, then whatever the
-        // reader typed, so their rules win.
+        // reader typed, so their rules win. The generated rules must see the
+        // SAME page colours the theme layer uses (custom background included):
+        // otherwise their `html { background: <preset> !important }` wins over
+        // the theme CSS and the page keeps the old preset inside the new frame.
+        val effectivePreset = preset.copy(
+            // The kind drives `color-scheme` in the generated CSS, so a dark
+            // custom page must present as NIGHT there too.
+            kind = if (colors.dark) ThemeKind.NIGHT else preset.kind,
+            backgroundColor = colors.background,
+            foregroundColor = colors.foreground,
+        )
         val userCss = listOf(
-            com.koodoreader.core.designsystem.StylePipeline().userCss(settings, preset),
+            com.koodoreader.core.designsystem.StylePipeline().userCss(settings, effectivePreset),
             extraUserStylesheet.trim(),
         ).filter { it.isNotEmpty() }.joinToString("\n")
 
@@ -165,8 +188,8 @@ object ReadestViewSettings {
         val marginLeft = (settings.marginLeft * density).toInt()
 
         return Snapshot(
-            bg = preset.backgroundColor,
-            fg = preset.foregroundColor,
+            bg = colors.background,
+            fg = colors.foreground,
             defaultFontSize = (settings.fontSize * density / 1.25),
             lineHeight = settings.lineHeight.toDouble(),
             // The one-margin field keeps the desktop's shape for the callers
@@ -203,4 +226,34 @@ object ReadestViewSettings {
             letterSpacingPx = (settings.letterSpacing * density).toDouble(),
         )
     }
+
+    /** A page colour pair plus whether the page is dark. */
+    private data class PageColors(val background: String, val foreground: String, val dark: Boolean)
+
+    /**
+     * The page colours actually rendered.
+     *
+     * A reader-chosen custom background (the control center's swatches) wins
+     * over the preset, and the ink is picked for contrast. Every track must
+     * agree: the Compose chrome already used the custom colour, so a page that
+     * ignored it showed the bright preset inside a dark frame.
+     */
+    private fun pageColors(preset: ThemeSpec, customBackgroundArgb: Int?): PageColors {
+        if (customBackgroundArgb == null) {
+            return PageColors(
+                background = preset.backgroundColor,
+                foreground = preset.foregroundColor,
+                dark = preset.kind == ThemeKind.NIGHT,
+            )
+        }
+        val background = androidx.compose.ui.graphics.Color(customBackgroundArgb)
+        val dark = background.luminance() < 0.5f
+        return PageColors(
+            background = cssHex(customBackgroundArgb),
+            foreground = cssHex(if (dark) 0xFFE3E2E6.toInt() else 0xFF1A1C1E.toInt()),
+            dark = dark,
+        )
+    }
+
+    private fun cssHex(argb: Int): String = "#%06X".format(argb and 0xFFFFFF)
 }

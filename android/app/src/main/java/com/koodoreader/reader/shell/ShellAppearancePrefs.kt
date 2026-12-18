@@ -67,12 +67,15 @@ class ShellAppearancePrefs(context: Context) {
 
     private val modeChanges = MutableStateFlow(parseAppThemeMode(sp.getString(KEY_APP_THEME_MODE, null)))
     private val readerThemeChanges = MutableStateFlow(parseReaderThemeKind(sp.getString(KEY_READER_THEME, null)))
+    private val followsAppChanges = MutableStateFlow(sp.getBoolean(KEY_READER_THEME_FOLLOWS_APP, true))
 
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         when (key) {
             KEY_APP_THEME_MODE -> modeChanges.value = parseAppThemeMode(prefs.getString(KEY_APP_THEME_MODE, null))
             KEY_READER_THEME -> readerThemeChanges.value =
                 parseReaderThemeKind(prefs.getString(KEY_READER_THEME, null))
+            KEY_READER_THEME_FOLLOWS_APP ->
+                followsAppChanges.value = prefs.getBoolean(KEY_READER_THEME_FOLLOWS_APP, true)
         }
     }
 
@@ -86,6 +89,9 @@ class ShellAppearancePrefs(context: Context) {
     /** Live value for the reader-page colour. */
     val readerThemeKindFlow: StateFlow<ThemeKind> = readerThemeChanges.asStateFlow()
 
+    /** Live value for "reader page follows the app's light/dark mode". */
+    val readerThemeFollowsAppFlow: StateFlow<Boolean> = followsAppChanges.asStateFlow()
+
     var appThemeMode: AppThemeMode
         get() = modeChanges.value
         set(value) = sp.edit().putString(KEY_APP_THEME_MODE, value.name).apply()
@@ -93,6 +99,15 @@ class ShellAppearancePrefs(context: Context) {
     var readerThemeKind: ThemeKind
         get() = readerThemeChanges.value
         set(value) = sp.edit().putString(KEY_READER_THEME, value.name).apply()
+
+    /**
+     * Whether the reader page follows the app's light/dark mode when the theme
+     * is [ThemeKind.DEFAULT] (see [ThemeKind.resolvedForAppDark]). On by
+     * default: a bright page inside a dark shell is the jarring case.
+     */
+    var readerThemeFollowsApp: Boolean
+        get() = followsAppChanges.value
+        set(value) = sp.edit().putBoolean(KEY_READER_THEME_FOLLOWS_APP, value).apply()
 
     /** Release the change listener (route-scoped instances). */
     fun close() {
@@ -103,6 +118,7 @@ class ShellAppearancePrefs(context: Context) {
         const val FILE_NAME = "shell_appearance"
         const val KEY_APP_THEME_MODE = "appThemeMode"
         const val KEY_READER_THEME = "readerThemeKind"
+        const val KEY_READER_THEME_FOLLOWS_APP = "readerThemeFollowsApp"
 
         /**
          * One-shot synchronous read for `attachBaseContext`, which runs before
@@ -114,6 +130,17 @@ class ShellAppearancePrefs(context: Context) {
                 context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
                     .getString(KEY_APP_THEME_MODE, null),
             )
+
+        /**
+         * One-shot read of the theme inputs for render paths that must not
+         * register a preference listener (they already observe the reader
+         * theme flow elsewhere).
+         */
+        fun readReaderThemeSync(context: Context): Pair<ThemeKind, Boolean> {
+            val prefs = context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+            return parseReaderThemeKind(prefs.getString(KEY_READER_THEME, null)) to
+                prefs.getBoolean(KEY_READER_THEME_FOLLOWS_APP, true)
+        }
     }
 }
 
@@ -125,3 +152,10 @@ val READER_THEME_OPTIONS: List<ThemeKind> = listOf(
     ThemeKind.SEPIA,
     ThemeKind.NIGHT,
 )
+
+/**
+ * The theme actually rendered: the stored choice, resolved against the app's
+ * dark mode only while [followsApp] is on.
+ */
+fun resolveReaderTheme(kind: ThemeKind, followsApp: Boolean, appDark: Boolean): ThemeKind =
+    if (followsApp) kind.resolvedForAppDark(appDark) else kind

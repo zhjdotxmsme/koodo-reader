@@ -1733,5 +1733,8 @@
   "Indexing": "正在索引",
   "TXT chapter regex": "TXT 分章正则",
   "Custom chapter-title rule for TXT books. Applies on reopen; blank uses the built-in rules.": "TXT 书籍的自定义章节标题规则。重新打开后生效；留空使用内置规则。",
-  "Chapter title regex": "章节标题正则"
+  "Chapter title regex": "章节标题正则",
+  "Follow app theme": "跟随应用主题",
+  "Follows the app theme unless you pick one": "未选择主题时跟随应用的深浅模式",
+  "Dim pages in dark mode": "深色模式下调暗页面"
 }

@@ -36,6 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import com.koodoreader.reader.shell.ReaderFeaturePrefs
+import com.koodoreader.reader.shell.ShellAppearancePrefs
+import com.koodoreader.reader.shell.darkThemeOf
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import com.koodoreader.reader.shell.ReaderGestureRuntime
@@ -196,6 +199,13 @@ private fun PagePane(
     val bitmap by produceState<ImageBitmap?>(initialValue = null, page?.index, targetWidth) {
         value = page?.let { decoder.decode(it, targetWidth) }
     }
+    // Same rule as the PDF track: dim image pages in dark mode (setting-backed).
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dimPage = remember(systemDark) {
+        ReaderFeaturePrefs(context).load().dimPagesInDark &&
+            ShellAppearancePrefs.readAppThemeModeSync(context).darkThemeOf(systemDark)
+    }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         val image = bitmap
@@ -229,6 +239,16 @@ private fun PagePane(
                         transformOrigin = TransformOrigin.Center
                     },
             )
+            if (dimPage) {
+                // A comic page cannot take the reader theme; a veil keeps a
+                // white page from glaring in a dark app. Covers the letterbox
+                // too, which is already black.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.22f)),
+                )
+            }
         }
     }
 }

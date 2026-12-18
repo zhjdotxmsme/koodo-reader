@@ -1709,5 +1709,8 @@
   "Indexing": "Indexing",
   "TXT chapter regex": "TXT chapter regex",
   "Custom chapter-title rule for TXT books. Applies on reopen; blank uses the built-in rules.": "Custom chapter-title rule for TXT books. Applies on reopen; blank uses the built-in rules.",
-  "Chapter title regex": "Chapter title regex"
+  "Chapter title regex": "Chapter title regex",
+  "Follow app theme": "Follow app theme",
+  "Follows the app theme unless you pick one": "Follows the app theme unless you pick one",
+  "Dim pages in dark mode": "Dim pages in dark mode"
 }

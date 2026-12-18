@@ -221,7 +221,7 @@ class FoliateHostBridge(
         )
         // Keep this overload for leftover callers; NativeEpubScreen uses setViewSettings.
         setViewSettings(
-            ReadestViewSettings.from(kind, features).copy(
+            ReadestViewSettings.from(kind, features, customBackgroundArgb = features.customBackgroundArgb).copy(
                 bg = opts.bg,
                 fg = opts.fg,
                 defaultFontSize = opts.fontSizePx / 1.25,

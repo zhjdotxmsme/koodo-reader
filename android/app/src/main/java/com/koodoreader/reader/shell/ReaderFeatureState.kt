@@ -43,6 +43,11 @@ data class ReaderFeatureState(
     val pdfCropMarginPx: Float = 0f,
     /** PDF text reflow (html from getTextContent) instead of bitmap pages. */
     val pdfReflow: Boolean = false,
+    /**
+     * Dim image-based pages (PDF rasters, comics) in dark mode so a white page
+     * does not glare inside the dark reader frame.
+     */
+    val dimPagesInDark: Boolean = true,
     /** Extra spacing between paragraphs in px (0 = default). */
     val paragraphSpacingPx: Float = 0f,
     /** Screen brightness 0..1; negative = follow the system setting. */
@@ -83,6 +88,7 @@ object ReaderFeatureCodec {
     const val KEY_PERF_TIER = "perfTier"
     const val KEY_PDF_CROP = "pdfCropMarginPx"
     const val KEY_PDF_REFLOW = "pdfReflow"
+    const val KEY_DIM_PAGES_IN_DARK = "dimPagesInDark"
     const val KEY_PARAGRAPH_SPACING = "paragraphSpacingPx"
     const val KEY_BRIGHTNESS = "brightness"
     const val KEY_KEEP_SCREEN_ON = "keepScreenOn"
@@ -137,6 +143,7 @@ object ReaderFeatureCodec {
             ?: ReaderPerformancePolicy.TIER_NORMAL,
         pdfCropMarginPx = floatOf(map[KEY_PDF_CROP], 0f),
         pdfReflow = boolOf(map[KEY_PDF_REFLOW]),
+        dimPagesInDark = map[KEY_DIM_PAGES_IN_DARK]?.let { boolOf(it) } ?: true,
         paragraphSpacingPx = floatOf(map[KEY_PARAGRAPH_SPACING], 0f),
         brightness = floatOf(map[KEY_BRIGHTNESS], -1f),
         keepScreenOn = boolOf(map[KEY_KEEP_SCREEN_ON]),
@@ -170,6 +177,7 @@ object ReaderFeatureCodec {
         KEY_PERF_TIER to state.perfTier,
         KEY_PDF_CROP to clampedPdfCrop(state).toString(),
         KEY_PDF_REFLOW to state.pdfReflow.toString(),
+        KEY_DIM_PAGES_IN_DARK to state.dimPagesInDark.toString(),
         KEY_PARAGRAPH_SPACING to clampedParagraphSpacing(state).toString(),
         KEY_BRIGHTNESS to state.brightness.toString(),
         KEY_KEEP_SCREEN_ON to state.keepScreenOn.toString(),

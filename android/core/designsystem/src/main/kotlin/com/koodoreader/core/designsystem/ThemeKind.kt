@@ -55,4 +55,16 @@ enum class ThemeKind {
      * stored as user preferences, not a preset).
      */
     CUSTOM,
+    ;
+
+    /**
+     * The theme actually rendered, given whether the **app** is in dark mode.
+     *
+     * In dark mode the page becomes [NIGHT] whatever preset was stored: a
+     * bright warm-white/sepia page inside a dark shell is exactly the jarring
+     * combination this rule removes. [CUSTOM] is kept because its background
+     * is an explicit user colour. In light mode the stored kind is used as-is.
+     */
+    fun resolvedForAppDark(appDark: Boolean): ThemeKind =
+        if (appDark && this != CUSTOM) NIGHT else this
 }

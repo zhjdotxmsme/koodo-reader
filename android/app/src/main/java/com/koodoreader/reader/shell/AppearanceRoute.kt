@@ -63,6 +63,7 @@ fun AppearanceRoute(onBack: () -> Unit) {
     DisposableEffect(prefs) { onDispose { prefs.close() } }
     val appMode by prefs.appThemeModeFlow.collectAsStateWithLifecycle()
     val readerTheme by prefs.readerThemeKindFlow.collectAsStateWithLifecycle()
+    val followsApp by prefs.readerThemeFollowsAppFlow.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -127,18 +128,31 @@ fun AppearanceRoute(onBack: () -> Unit) {
             )
             Spacer(Modifier.height(SpaceTokens.xs.dp))
             Text(
-                text = t("Independent of the app theme"),
+                text = t("Follows the app theme unless you pick one"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(SpaceTokens.xs.dp))
             ShellSettingsGroup {
+                // The first row is "follow": in dark mode the page renders the
+                // night preset, so the swatch previews exactly that.
+                val followPreview = ThemeKind.DEFAULT.resolvedForAppDark(
+                    appMode.darkThemeOf(androidx.compose.foundation.isSystemInDarkTheme()),
+                )
+                ReaderThemeRow(
+                    label = t("Follow app theme"),
+                    selected = followsApp,
+                    preset = followPreview.builtInPreset(),
+                    onClick = { prefs.readerThemeFollowsApp = true },
+                )
                 READER_THEME_OPTIONS.forEach { kind ->
                     ReaderThemeRow(
                         label = readerThemeLabel(kind),
-                        selected = readerTheme == kind,
+                        selected = !followsApp && readerTheme == kind,
                         preset = kind.builtInPreset(),
                         onClick = {
+                            // An explicit pick wins over following the app.
+                            prefs.readerThemeFollowsApp = false
                             prefs.readerThemeKind = kind
                             // D-LAY-07: with font-per-theme on, switch the
                             // font back to the one this theme remembers.
