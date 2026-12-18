@@ -3320,6 +3320,13 @@ fun NativeEpubScreen(
                 // still render as night in dark mode).
                 appearancePrefs.readerThemeFollowsApp = false
                 appearancePrefs.readerThemeKind = it
+                // A theme choice means "use this theme's page colour": drop a
+                // custom background that would otherwise keep overriding it.
+                if (features.customBackgroundArgb != null) {
+                    val next = features.copy(customBackgroundArgb = null)
+                    features = next
+                    featurePrefs.save(next)
+                }
             },
             fontScale = fontScale,
             onFontScale = { setFontScale(it) },

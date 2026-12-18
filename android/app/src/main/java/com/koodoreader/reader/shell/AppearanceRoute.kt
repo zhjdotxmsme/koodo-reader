@@ -154,6 +154,13 @@ fun AppearanceRoute(onBack: () -> Unit) {
                             // An explicit pick wins over following the app.
                             prefs.readerThemeFollowsApp = false
                             prefs.readerThemeKind = kind
+                            // A custom page colour would keep overriding the
+                            // picked theme on every track.
+                            val featurePrefs = ReaderFeaturePrefs(context)
+                            val features = featurePrefs.load()
+                            if (features.customBackgroundArgb != null) {
+                                featurePrefs.save(features.copy(customBackgroundArgb = null))
+                            }
                             // D-LAY-07: with font-per-theme on, switch the
                             // font back to the one this theme remembers.
                             FontThemeScope.restoreForTheme(context, kind)
