@@ -3314,7 +3314,13 @@ fun NativeEpubScreen(
             // The selector shows the stored choice, not the resolved render
             // (follow-app renders DEFAULT as NIGHT without rewriting it).
             readerThemeKind = storedReaderThemeKind,
-            onTheme = { appearancePrefs.readerThemeKind = it },
+            onTheme = {
+                // Picking a theme is an explicit choice: it wins over
+                // "follow the app theme" (otherwise a light theme would
+                // still render as night in dark mode).
+                appearancePrefs.readerThemeFollowsApp = false
+                appearancePrefs.readerThemeKind = it
+            },
             fontScale = fontScale,
             onFontScale = { setFontScale(it) },
             state = features,

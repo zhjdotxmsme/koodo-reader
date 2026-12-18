@@ -1716,5 +1716,6 @@
   "Developer tools": "Developer tools",
   "DoKit debug panel (layout, views, CPU, memory)": "DoKit debug panel (layout, views, CPU, memory)",
   "System": "System",
-  "Built-in": "Built-in"
+  "Built-in": "Built-in",
+  "A custom page colour is overriding the theme": "A custom page colour is overriding the theme"
 }

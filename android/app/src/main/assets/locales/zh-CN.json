@@ -1740,5 +1740,6 @@
   "Developer tools": "开发者工具",
   "DoKit debug panel (layout, views, CPU, memory)": "DoKit 调试面板（布局、视图、CPU、内存）",
   "System": "系统",
-  "Built-in": "内置"
+  "Built-in": "内置",
+  "A custom page colour is overriding the theme": "自定义页面颜色正在覆盖主题"
 }

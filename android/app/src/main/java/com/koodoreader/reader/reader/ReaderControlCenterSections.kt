@@ -96,6 +96,10 @@ fun AppearanceSection(
     onMargins: (top: Float, right: Float, bottom: Float, left: Float) -> Unit,
     paragraphSpacing: Float,
     onParagraphSpacing: (Float) -> Unit,
+    /** The reader's custom page colour, when one is set. */
+    customBackgroundArgb: Int? = null,
+    /** Clears the custom page colour (back to the theme's). */
+    onResetCustomBackground: () -> Unit = {},
     pdfReflow: Boolean,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -138,6 +142,19 @@ fun AppearanceSection(
                             },
                         )
                     }
+                }
+            }
+            if (customBackgroundArgb != null) {
+                // Without this hint, picking a theme looks broken: the custom
+                // page colour keeps overriding it on every track.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        t("A custom page colour is overriding the theme"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onResetCustomBackground) { Text(t("Default")) }
                 }
             }
             Spacer(Modifier.height(SpaceTokens.md.dp))

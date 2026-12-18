@@ -133,6 +133,10 @@ fun ReaderControlCenterSheet(
                         onMargins = onMargins,
                         paragraphSpacing = ReaderFeatureCodec.effectiveParagraphSpacingDp(state),
                         onParagraphSpacing = { onFeatureChange(state.copy(paragraphSpacingPx = it)) },
+                        customBackgroundArgb = state.customBackgroundArgb,
+                        onResetCustomBackground = {
+                            onFeatureChange(state.copy(customBackgroundArgb = null))
+                        },
                         pdfReflow = state.pdfReflow,
                     )
                     ReaderControlCenterTab.LAYOUT -> LayoutSection(
