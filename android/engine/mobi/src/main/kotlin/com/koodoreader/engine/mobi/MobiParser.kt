@@ -48,7 +48,8 @@ object MobiParser {
         if (db.recordCount < 1) {
             throw MalformedMobiException("MobiCapture: no records in PalmDB")
         }
-        val record0 = db.records[0]
+        // Small record; one explicit copy serves the header + EXTH readers.
+        val record0 = db.records[0].bytes()
         val header = MobiHeader.read(record0)
 
         val exth = Exth.read(record0, header.exthStart, header.exthEnd, header.charset)
@@ -147,9 +148,7 @@ object MobiParser {
         var i = from
         while (i < db.recordCount) {
             val rec = db.records[i]
-            if (rec.size in 8..64 &&
-                String(rec, 0, 8, Charsets.US_ASCII) == MobiHeader.BOUNDARY_MARKER
-            ) {
+            if (rec.size in 8..64 && rec.asciiAt(0, 8) == MobiHeader.BOUNDARY_MARKER) {
                 return true
             }
             i++
@@ -167,7 +166,7 @@ object MobiParser {
             if (first < 0 || count < 0 || end > db.recordCount) {
                 throw MalformedMobiException("MobiCapture: HUFF/CDIC records are outside the PalmDB")
             }
-            val decoder = HuffCdicDecoder(db.records.subList(first, end.toInt()))
+            val decoder = HuffCdicDecoder(db.records.subList(first, end.toInt()).map { it.bytes() })
             ({ data -> decoder.decompress(data) })
         } else null
         val (first, lastExclusive) = textRecordRange(db.recordCount, header)
@@ -251,7 +250,7 @@ object MobiParser {
      * decode which keeps the valid prefix up to `remaining` bytes.
      */
     private fun decodeRecord(
-        record: ByteArray,
+        record: com.koodoreader.engine.mobi.Record,
         compression: Int,
         remaining: Int,
         huffCdicDecompressor: ((ByteArray) -> ByteArray)?,
@@ -259,22 +258,26 @@ object MobiParser {
         if (remaining <= 0) return ByteArray(0)
         return when (compression) {
             MobiCompression.NONE -> {
-                // Uncompressed records are padded to the record size with NULs.
-                var payload = PalmDoc.stripExtras(record)
-                while (payload.isNotEmpty() && payload[payload.size - 1] == 0.toByte()) {
-                    payload = payload.copyOf(payload.size - 1)
-                }
-                if (payload.size <= remaining) payload else payload.copyOf(remaining)
+                // Uncompressed records are padded to the record size with NULs;
+                // the payload is sliced straight off the view, no copy first.
+                val payload = PalmDoc.payloadSize(record)
+                val size = minOf(payload, remaining)
+                java.util.Arrays.copyOfRange(record.data, record.start, record.start + size)
             }
 
             MobiCompression.PALMDOC -> {
-                val payload = PalmDoc.stripExtras(record)
-                runCatching { PalmDoc.decompress(payload) }
-                    .getOrElse { PalmDoc.decompressAtMost(payload, remaining) }
+                // Fast path decompresses straight from the container view;
+                // the lenient fallback (corrupt trailers) copies first — it
+                // is the exception, not the rule.
+                val payload = PalmDoc.payloadSize(record)
+                val strict = runCatching {
+                    PalmDoc.decompress(record.data, record.start, payload)
+                }
+                (strict.getOrElse { PalmDoc.decompressAtMost(record.bytes(), remaining) })
                     .let { if (it.size <= remaining) it else it.copyOf(remaining) }
             }
 
-            MobiCompression.HUFF_CDIC -> huffCdicDecompressor!!(record)
+            MobiCompression.HUFF_CDIC -> huffCdicDecompressor!!(record.bytes())
                 .let { if (it.size <= remaining) it else it.copyOf(remaining) }
 
             else -> throw UnsupportedCompressionException(compression)
@@ -309,7 +312,9 @@ object MobiParser {
             val record = db.records[i]
             val mediaType = ImageSniffer.mediaType(record)
             if (mediaType != null) {
-                out.add(MobiResource(i, mediaType, record))
+                // Only real image records are materialised; FLIS/FCIS/FDST
+                // neighbours stay views and cost nothing.
+                out.add(MobiResource(i, mediaType, record.bytes()))
             }
             i++
         }

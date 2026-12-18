@@ -168,4 +168,14 @@ object PalmDoc {
         if (end == 0) return ByteArray(0)
         return record.copyOfRange(0, end)
     }
+
+    /**
+     * The payload length after stripping trailing NUL padding — the same rule
+     * [stripExtras] applies, computed over a record **view** without copying.
+     */
+    fun payloadSize(record: com.koodoreader.engine.mobi.Record): Int {
+        var end = record.size
+        while (end > 0 && record.byteAt(end - 1) == 0.toByte()) end--
+        return end
+    }
 }

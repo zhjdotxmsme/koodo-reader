@@ -81,7 +81,7 @@ object ImportDiagnostics {
             if (db.recordCount < 1) {
                 null
             } else {
-                val header = MobiHeader.read(db.records[0])
+                val header = MobiHeader.read(db.records[0].bytes())
                 if (header.isEncrypted) ImportFailure.DrmProtected(header.encryptionType) else null
             }
         } catch (_: DrmProtectedException) {

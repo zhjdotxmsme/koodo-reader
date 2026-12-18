@@ -39,9 +39,9 @@ class PalmDatabaseTest {
         // Each slice runs to the next record's offset, so it carries the
         // 2-byte inter-record gap as well.
         assertEquals(B.FLIS.size + 2, db.records[2].size)
-        assertTrue(db.records[2].copyOf(B.FLIS.size).contentEquals(B.FLIS))
+        assertTrue(db.records[2].bytes().copyOf(B.FLIS.size).contentEquals(B.FLIS))
         assertEquals(text.size + 2, db.records[1].size)
-        assertTrue(db.records[1].copyOf(text.size).contentEquals(text))
+        assertTrue(db.records[1].bytes().copyOf(text.size).contentEquals(text))
     }
 
     @Test
@@ -54,7 +54,7 @@ class PalmDatabaseTest {
         // payload plus whatever inter-record padding the file carries.
         val rest = mobi.size - PalmDatabase.HEADER_SIZE - 2 * PalmDatabase.RECORD_ENTRY_SIZE - 2
         assertTrue(db.records[1].size >= rest - db.records[0].size)
-        assertTrue(db.records[1][0] == 0x41.toByte(), "record payload was mislocated")
+        assertTrue(db.records[1].byteAt(0) == 0x41.toByte(), "record payload was mislocated")
     }
 
     @Test
@@ -131,6 +131,6 @@ class PalmDatabaseTest {
     fun `of builds an in memory container for callers that already hold records`() {
         val db = PalmDatabase.of("X", "BOOK", "MOBI", listOf(B.bytes(1), B.bytes(2, 3)))
         assertEquals(2, db.recordCount)
-        assertArrayEquals(B.bytes(2, 3), db.records[1])
+        assertArrayEquals(B.bytes(2, 3), db.records[1].bytes())
     }
 }

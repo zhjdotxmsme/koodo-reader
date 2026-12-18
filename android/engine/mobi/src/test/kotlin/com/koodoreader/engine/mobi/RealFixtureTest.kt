@@ -61,7 +61,7 @@ class RealFixtureTest {
         assertEquals("Koodo Mobi Fixture", book.metadata.title)
         assertTrue(book.kf8, "AZW3 should be detected as KF8")
         // The KF8 file version is the structural signal behind that verdict.
-        val header = MobiHeader.read(PalmDatabase.read(file.readBytes()).records[0])
+        val header = MobiHeader.read(PalmDatabase.read(file.readBytes()).records[0].bytes())
         assertEquals(8, header.fileVersion)
         assertTrue(book.text.contains("KOODO_PARA_MARKER"), "text lost: ${book.text.take(120)}")
         assertTrue(book.text.contains("KOODO_SECOND_MARKER"))

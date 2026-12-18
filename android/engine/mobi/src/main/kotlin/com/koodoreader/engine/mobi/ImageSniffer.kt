@@ -11,6 +11,40 @@ object ImageSniffer {
     const val GIF = "image/gif"
     const val BINARY = "application/octet-stream"
 
+    /** View-based sniff: reads only the first magic bytes, never copies. */
+    fun mediaType(record: com.koodoreader.engine.mobi.Record): String? = when {
+        record.size >= 3 && record.byteAt(0) == 0xFF.toByte() &&
+            record.byteAt(1) == 0xD8.toByte() && record.byteAt(2) == 0xFF.toByte() -> JPEG
+
+        record.size >= 8 && record.byteAt(0) == 0x89.toByte() &&
+            record.byteAt(1) == 'P'.code.toByte() && record.byteAt(2) == 'N'.code.toByte() &&
+            record.byteAt(3) == 'G'.code.toByte() && record.byteAt(4) == 0x0D.toByte() &&
+            record.byteAt(5) == 0x0A.toByte() && record.byteAt(6) == 0x1A.toByte() &&
+            record.byteAt(7) == 0x0A.toByte() -> PNG
+
+        record.size >= 6 && record.byteAt(0) == 'G'.code.toByte() &&
+            record.byteAt(1) == 'I'.code.toByte() && record.byteAt(2) == 'F'.code.toByte() &&
+            record.byteAt(3) == '8'.code.toByte() &&
+            (record.byteAt(4) == '7'.code.toByte() || record.byteAt(4) == '9'.code.toByte()) &&
+            record.byteAt(5) == 'a'.code.toByte() -> GIF
+
+        else -> null
+    }
+
+    fun isAuxiliaryRecord(record: com.koodoreader.engine.mobi.Record): Boolean =
+        AUXILIARY_MAGICS.any { magic -> record.size >= magic.length && magicAscii(record, magic) }
+
+    private fun magicAscii(record: com.koodoreader.engine.mobi.Record, magic: String): Boolean {
+        for (i in magic.indices) {
+            if (record.byteAt(i) != magic[i].code.toByte()) return false
+        }
+        return true
+    }
+
+    private val AUXILIARY_MAGICS = listOf(
+        "FLIS", "FCIS", "FDST", "DATP", "SRCS", "CMET", "FONT", "RESC", "BOUNDARY",
+    )
+
     /** `null` when the bytes are not a recognised image. */
     fun mediaType(bytes: ByteArray): String? = when {
         isJpeg(bytes) -> JPEG

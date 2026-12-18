@@ -14,7 +14,7 @@ class MobiHeaderTest {
 
     private val B = TestMobiBuilder
 
-    private fun record0Of(mobi: ByteArray): ByteArray = PalmDatabase.read(mobi).records[0]
+    private fun record0Of(mobi: ByteArray): ByteArray = PalmDatabase.read(mobi).records[0].bytes()
 
     @Test
     fun `reads text encoding, compression, file version and record boundaries`() {

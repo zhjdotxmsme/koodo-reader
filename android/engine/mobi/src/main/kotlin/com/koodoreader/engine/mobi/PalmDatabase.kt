@@ -20,11 +20,39 @@ package com.koodoreader.engine.mobi
  * Each record runs from its own offset to the next entry's offset; the last one
  * ends at EOF (the "EOF sentinel").
  */
+/**
+ * One PDB record as a **view** into the container bytes (offset + length, no
+ * copy). Callers that need a standalone array (decompressors taking
+ * `ByteArray`, stored image bytes) call [bytes] explicitly — records that are
+ * never consumed, or only sniffed for magic bytes, then never cost a copy.
+ */
+class Record(val data: ByteArray, val start: Int, val size: Int) {
+
+    init {
+        require(start >= 0 && size >= 0 && start + size <= data.size) {
+            "record view out of bounds (start=$start, size=$size, data=${data.size})"
+        }
+    }
+
+    fun bytes(): ByteArray =
+        if (start == 0 && size == data.size) data else data.copyOfRange(start, start + size)
+
+    fun byteAt(offset: Int): Byte = data[start + offset]
+
+    fun asciiAt(offset: Int, count: Int): String {
+        val to = minOf(offset + count, size)
+        if (offset >= to) return ""
+        return String(data, start + offset, to - offset, Charsets.US_ASCII)
+    }
+
+    override fun toString(): String = "Record(start=$start, size=$size)"
+}
+
 class PalmDatabase private constructor(
     val name: String,
     val type: String,
     val creator: String,
-    val records: List<ByteArray>,
+    val records: List<Record>,
 ) {
     val recordCount: Int get() = records.size
 
@@ -118,10 +146,12 @@ class PalmDatabase private constructor(
                 i++
             }
 
-            val records = ArrayList<ByteArray>(recordCount)
+            // Views, not copies: a 30 MB book used to cost a second 30 MB just
+            // for the record slices before any of them were even looked at.
+            val records = ArrayList<Record>(recordCount)
             i = 0
             while (i < recordCount) {
-                records.add(bytes.copyOfRange(offsets[i], offsets[i + 1]))
+                records.add(Record(bytes, offsets[i], offsets[i + 1] - offsets[i]))
                 i++
             }
             return PalmDatabase(name, type, creator, records)
@@ -137,7 +167,7 @@ class PalmDatabase private constructor(
         /** Builds an in-memory container (used by tests and by callers that
          *  already hold the records). */
         fun of(name: String, type: String, creator: String, records: List<ByteArray>): PalmDatabase =
-            PalmDatabase(name, type, creator, records)
+            PalmDatabase(name, type, creator, records.map { Record(it, 0, it.size) })
 
         private fun readName(bytes: ByteArray): String {
             var end = 0
