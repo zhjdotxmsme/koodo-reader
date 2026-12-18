@@ -91,7 +91,11 @@ fun NativeTextReaderScreen(
 
     fun withTtsHighlight(colors: Map<Int, Long>): Map<Int, Long> =
         ttsHighlightBlock?.let { colors + (it to ttsHighlightColor) } ?: colors
-    val measurer = remember(density) { AndroidTextMeasurer(density) }
+    val measurer = remember(density) {
+        // Prefix memo: shaping probes many prefixes of the same block text;
+        // without it every probe re-measures from character 0 (O(n²) for CJK).
+        com.koodoreader.engine.layout.MemoizingTextMeasurer(AndroidTextMeasurer(density))
+    }
     val viewModel = remember(loader, measurer) {
         TextReaderViewModel(loader, annotationStore, measurer)
     }

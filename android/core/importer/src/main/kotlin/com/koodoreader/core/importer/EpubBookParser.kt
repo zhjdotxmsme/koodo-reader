@@ -47,12 +47,17 @@ object EpubBookParser : BookParser {
                     )
                 }
 
+                // One read, one decode: the OPF feeds both the metadata and the
+                // resource map. Comments are stripped before the regex scan —
+                // a commented-out `<item>` must not become a resource.
+                val opfXml = stripXmlComments(spine.readTextResource(spine.opfHref).orEmpty())
+
                 ParseResult.Success(
                     ParsedBook(
-                        metadata = metadataOf(spine),
+                        metadata = metadataOf(opfXml),
                         spine = spineItems.map { it.href },
                         toc = toc,
-                        resources = resourcesOf(spine),
+                        resources = resourcesOf(opfXml),
                         format = BookFormat.EPUB,
                         chapterCount = if (toc.isNotEmpty()) toc.size else spineItems.size,
                     ).also { book ->
@@ -70,13 +75,12 @@ object EpubBookParser : BookParser {
     }
 
     /** The OPF's metadata, as the book's own fields. */
-    private fun metadataOf(spine: EpubSpine): BookMetadata {
-        val opf = spine.readResource(spine.opfHref)?.toString(Charsets.UTF_8).orEmpty()
+    private fun metadataOf(opfXml: String): BookMetadata {
         return BookMetadata(
-            name = opfValue(opf, "title"),
-            author = opfValue(opf, "creator"),
-            description = opfValue(opf, "description"),
-            publisher = opfValue(opf, "publisher"),
+            name = opfValue(opfXml, "title"),
+            author = opfValue(opfXml, "creator"),
+            description = opfValue(opfXml, "description"),
+            publisher = opfValue(opfXml, "publisher"),
         )
     }
 
@@ -86,8 +90,8 @@ object EpubBookParser : BookParser {
      * The media type decides: an image is laid out as an image, a stylesheet
      * is applied, a font is registered.
      */
-    private fun resourcesOf(spine: EpubSpine): Map<String, ResourceKind> {
-        val opf = spine.readResource(spine.opfHref)?.toString(Charsets.UTF_8).orEmpty()
+    private fun resourcesOf(opfXml: String): Map<String, ResourceKind> {
+        val opf = opfXml
         val out = LinkedHashMap<String, ResourceKind>()
         for (item in Regex("""<item\b[^>]*>""").findAll(opf)) {
             val attrs = Regex("""(\w[\w-]*)\s*=\s*["']([^"']*)["']""")
@@ -110,6 +114,11 @@ object EpubBookParser : BookParser {
         }
         return out
     }
+
+    /** XML comments are stripped before regex scanning: a commented-out
+     *  `<item>`/`<dc:title>` must not be parsed as live markup. */
+    private fun stripXmlComments(opfXml: String): String =
+        opfXml.replace(Regex("(?s)<!--.*?-->"), "")
 
     /** `dc:<tag>` element text, or the EPUB2 `<meta name="dc:tag">` form. */
     private fun opfValue(opfXml: String, tag: String): String? {

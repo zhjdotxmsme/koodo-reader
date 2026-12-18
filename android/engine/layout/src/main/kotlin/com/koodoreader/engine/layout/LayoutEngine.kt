@@ -404,7 +404,7 @@ class LayoutEngine(
         }
 
     /** Where to end a line, and whether the break had to be forced. */
-    private data class BreakDecision(val end: Int, val forced: Boolean)
+    private data class BreakDecision(val end: Int, val forced: Boolean, val nextScanFrom: Int)
 
     /**
      * Decide where a line ends, mirroring the browser's break order:
@@ -414,6 +414,11 @@ class LayoutEngine(
      *  2. if no legal break fits, [OverflowWrap.BREAK_WORD] force-breaks the run
      *     (binary search over the monotonic prefix width) and
      *     [OverflowWrap.NORMAL] keeps the run on the line and lets it overflow.
+     *
+     * [scanFrom] resumes the breakpoint scan at the previous line's stop index:
+     * the break set is sorted, and every entry before the last line's end is
+     * re-skipped cheaply, so shaping one block touches each breakpoint at most
+     * a line's worth of times instead of restarting the array every line.
      */
     private fun decideBreak(
         text: String,
@@ -422,9 +427,12 @@ class LayoutEngine(
         sliceWidth: (Int) -> Float,
         breakSet: IntArray,
         overflowWrap: OverflowWrap,
+        scanFrom: Int,
     ): BreakDecision {
         // 0) nothing left to break.
-        if (sliceWidth(text.length) <= available) return BreakDecision(text.length, forced = false)
+        if (sliceWidth(text.length) <= available) {
+            return BreakDecision(text.length, forced = false, nextScanFrom = breakSet.size)
+        }
 
         // 1) the latest legal break end that fits.
         //
@@ -435,14 +443,20 @@ class LayoutEngine(
         // width of "aa bb cc " = 90 px > 80) even though the rendered text
         // "aa bb cc" is exactly 80 px and fits perfectly.
         var legal = 0
-        for (e in breakSet) {
-            if (e <= start) continue
+        var scan = scanFrom.coerceIn(0, breakSet.size)
+        for (k in scan until breakSet.size) {
+            val e = breakSet[k]
+            if (e <= start) {
+                scan = k + 1
+                continue
+            }
             val renderedEnd = trimTrailingWhitespace(text, start, e)
             val w = if (renderedEnd == e) sliceWidth(e) else sliceWidth(renderedEnd)
             if (w > available) break
             legal = e
+            scan = k + 1
         }
-        if (legal > 0) return BreakDecision(legal, forced = false)
+        if (legal > 0) return BreakDecision(legal, forced = false, nextScanFrom = scan)
 
         // 2) no legal break fits.
         return if (overflowWrap == OverflowWrap.BREAK_WORD) {
@@ -458,11 +472,11 @@ class LayoutEngine(
                     hi = mid - 1
                 }
             }
-            BreakDecision(fit, forced = true)
+            BreakDecision(fit, forced = true, nextScanFrom = scan)
         } else {
             // 3) overflow-wrap: normal — keep the run on this line and let it
             //    overflow the column.
-            BreakDecision(text.length, forced = true)
+            BreakDecision(text.length, forced = true, nextScanFrom = breakSet.size)
         }
     }
 
@@ -540,6 +554,9 @@ class LayoutEngine(
         val out = ArrayList<ShapedLine>()
         var start = 0
         var lineNo = 0
+        // Sorted-breakpoint scan cursor: resumes at the previous line's stop
+        // index instead of walking the whole array again for every line.
+        var breakScan = 0
         while (start < text.length) {
             val indent = if (lineNo == 0) firstLineIndent else 0f
             val available = (columnWidthPx - indent).coerceAtLeast(1f)
@@ -570,7 +587,8 @@ class LayoutEngine(
                 if (start == 0) raw else raw - ls
             }
 
-            val decision = decideBreak(text, start, available, sliceWidth, breakSet, tokens.overflowWrap)
+            val decision = decideBreak(text, start, available, sliceWidth, breakSet, tokens.overflowWrap, breakScan)
+            breakScan = decision.nextScanFrom
             val end = decision.end
             val forced = decision.forced
 

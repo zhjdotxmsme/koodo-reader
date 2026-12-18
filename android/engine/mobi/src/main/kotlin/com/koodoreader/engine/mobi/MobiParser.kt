@@ -61,7 +61,7 @@ object MobiParser {
 
         val metadata = readMetadata(db, record0, header, exth)
 
-        val decoded = readText(db, header)
+        val decoded = readText(db, header, bytes.size)
         val text = decoded.text
 
         val resources = extractResources(db, header)
@@ -159,7 +159,7 @@ object MobiParser {
 
     // ---- text --------------------------------------------------------------
 
-    private fun readText(db: PalmDatabase, header: MobiHeader): TextWithOffsets {
+    private fun readText(db: PalmDatabase, header: MobiHeader, sizeBound: Int): TextWithOffsets {
         val huffCdicDecompressor: ((ByteArray) -> ByteArray)? = if (header.isHuffCdic) {
             val first = header.huffcdicIndex
             val count = header.numHuffcdicRecords
@@ -184,15 +184,24 @@ object MobiParser {
         // [decodeRecord]) — that is what lets real calibre/kindlegen files, whose
         // trailers are not valid opcode streams, still be read while genuinely
         // damaged records are still rejected.
+        //
+        // The output buffer is preallocated from the declared length and the
+        // chunks are copied into it as they decode, so the peak holds ONE text
+        // buffer instead of a chunk list plus a concatenation copy of it.
         val declared = header.textLength ?: Int.MAX_VALUE
-        val chunks = ArrayList<ByteArray>(lastExclusive - first)
+        var raw = ByteArray(initialCapacity(declared, sizeBound))
         var total = 0
         var i = first
         while (i < lastExclusive && total < declared) {
             val decoded = decodeRecord(
                 db.records[i], header.compression, declared - total, huffCdicDecompressor
             )
-            chunks.add(decoded)
+            if (total + decoded.size > raw.size) {
+                var capacity = raw.size
+                while (capacity < total + decoded.size) capacity *= 2
+                raw = raw.copyOf(capacity)
+            }
+            decoded.copyInto(raw, total)
             total += decoded.size
             i++
         }
@@ -202,24 +211,36 @@ object MobiParser {
             )
         }
 
-        val raw = ByteArray(total)
-        var at = 0
-        for (chunk in chunks) {
-            chunk.copyInto(raw, at)
-            at += chunk.size
-        }
+        val trimmedRaw = if (total == raw.size) raw else raw.copyOf(total)
         // Decoding happens once for the whole book: a UTF-8 sequence may straddle
         // a record boundary and would corrupt if each record were decoded alone.
-        val text = String(raw, header.charset)
+        val text = String(trimmedRaw, header.charset)
         // Leading NUL padding is never meaningful content.
         val trimmed = text.trimStart('\u0000')
         return TextWithOffsets(
             text = trimmed,
             // The NULs that were trimmed sat in front of every character, so
             // the character offsets shift by exactly that many.
-            offsets = ByteToCharOffsets(raw, header.charset, trimmedStart = text.length - trimmed.length),
+            offsets = ByteToCharOffsets(trimmedRaw, header.charset, trimmedStart = text.length - trimmed.length),
         )
     }
+
+    /**
+     * The initial text-buffer capacity: the declared text length when the
+     * header provides one (the usual case — the buffer then never grows),
+     * bounded by [sizeBound] × 16 so a corrupt oversized declaration cannot
+     * preallocate half a gigabyte for a 2 MB book; a 64 KiB starting point
+     * when there is no usable declaration.
+     */
+    private fun initialCapacity(declared: Int, sizeBound: Int): Int {
+        if (declared == Int.MAX_VALUE || declared <= 0) return 64 * 1024
+        val fromFile = sizeBound.toLong() * 16
+        val bounded = minOf(declared.toLong(), fromFile).toInt()
+        return bounded.coerceIn(64 * 1024, MAX_ALLOCATED_BYTES)
+    }
+
+    /** A sane ceiling: a declared length beyond it is garbage, not a book. */
+    private const val MAX_ALLOCATED_BYTES = 512 * 1024 * 1024
 
     /**
      * Decodes one text record.

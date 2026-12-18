@@ -41,7 +41,7 @@ class EpubSpine private constructor(
     /** Chapters, in reading order (linear="no" items are skipped, per spec). */
     val chapters: List<SpineItem> = items.filter { it.isLinear }
 
-    /** Decode an entry's bytes as UTF-8 XHTML text (chapters are XML). */
+    /** Decode an entry's bytes as container XML (BOM / prolog charset aware). */
     fun readChapter(index: Int): String? =
         chapters.getOrNull(index)?.let { readEntryText(it.href) }
 
@@ -59,6 +59,9 @@ class EpubSpine private constructor(
         return null
     }
 
+    /** A resource decoded as XML (chapters, the OPF) — see [decodeXml]. */
+    fun readTextResource(href: String): String? = readResource(href)?.let(EpubSpine::decodeXml)
+
     /** Resolve [href] (as written in the OPF/chapter) against the OPF directory. */
     fun resolve(href: String): String = normalizePath(
         EpubBook.resolvePath(opfHref, decodeHref(href)),
@@ -69,7 +72,7 @@ class EpubSpine private constructor(
     }
 
     private fun readEntryText(href: String): String? =
-        archive.entry(href)?.let { archive.readBytes(it.name)?.toString(Charsets.UTF_8) }
+        archive.entry(href)?.let { archive.readBytes(it.name)?.let(EpubSpine::decodeXml) }
 
     companion object {
 
@@ -177,6 +180,39 @@ class EpubSpine private constructor(
             val m = Regex("""<$tag(?=[\s/>])""").find(xml) ?: return null
             return tagAttrs(xml.substring(m.range.first, xml.indexOf('>', m.range.first) + 1)
                 .ifEmpty { xml.substring(m.range.first) })[attrName]
+        }
+
+        /**
+         * Decode a container XML document, honouring the encodings the XML
+         * spec lets it declare:
+         *
+         *  - a BOM decides first (UTF-8 / UTF-16BE / UTF-16LE);
+         *  - otherwise the `<?xml … encoding="…"?>` prolog — the case real
+         *    legacy books hit (`gb2312`, `big5`, `iso-8859-1`), which a
+         *    blanket UTF-8 decode turns into mojibake;
+         *  - no BOM and no prolog, or an unknown charset name: UTF-8, the
+         *    EPUB default (an undeclared XML document must be UTF-8).
+         */
+        internal fun decodeXml(bytes: ByteArray): String {
+            if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+                return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            }
+            if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            }
+            if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            }
+            prologCharset(bytes)?.let { return String(bytes, it) }
+            return String(bytes, Charsets.UTF_8)
+        }
+
+        /** The `encoding` pseudo-attribute of the XML prolog, as a [java.nio.charset.Charset]. */
+        private fun prologCharset(bytes: ByteArray): java.nio.charset.Charset? {
+            val head = String(bytes, 0, minOf(bytes.size, 128), Charsets.US_ASCII)
+            val match = Regex("""encoding\s*=\s*["']([\w.-]+)["']""", RegexOption.IGNORE_CASE).find(head)
+                ?: return null
+            return runCatching { java.nio.charset.Charset.forName(match.groupValues[1]) }.getOrNull()
         }
 
         /**

@@ -96,7 +96,10 @@ class DefaultHtmlFlattener : HtmlFlattener {
 
         // Sibling counter stack — every element consumes a slot in its
         // parent's child list (1-based), which is what CFI addressing uses.
-        val siblingCounters = IntArray(64)
+        // Grown on demand: a decorative EPUB can nest deeper than any fixed
+        // cap, and a capped counter silently reuses a slot, which would make
+        // the CFI element index ambiguous past that depth.
+        var siblingCounters = IntArray(16)
         var depth = 0
 
         // Elements whose ENTIRE subtree is hidden. `script`/`style` never
@@ -136,7 +139,10 @@ class DefaultHtmlFlattener : HtmlFlattener {
                         continue
                     }
 
-                    if (depth < siblingCounters.size - 1) depth++
+                    if (depth + 1 >= siblingCounters.size) {
+                        siblingCounters = siblingCounters.copyOf(siblingCounters.size * 2)
+                    }
+                    depth++
                     val siblingIndex = ++siblingCounters[depth]
 
                     if (name in VOID_ELEMENTS) {

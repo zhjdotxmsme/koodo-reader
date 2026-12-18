@@ -1,5 +1,6 @@
 package com.koodoreader.engine.layout.reader
 
+import com.koodoreader.engine.layout.LayoutLine
 import com.koodoreader.engine.layout.LayoutPosition
 import com.koodoreader.engine.layout.LayoutResult
 
@@ -70,37 +71,65 @@ object PageRenderer {
 
     fun render(frame: ReaderFrame, mode: PageRenderMode): ReaderView = when (mode) {
         PageRenderMode.PAGED -> {
-            val page = frame.layout.lines
-                .firstOrNull { line ->
-                    val block = frame.layout.blocks.getOrNull(line.blockIndex) ?: return@firstOrNull false
-                    frame.location.start in (block.globalStart + line.start)..(block.globalStart + line.end)
-                }
-                ?.page
-                ?: 0
             ReaderView(
                 layout = frame.layout,
                 location = frame.location,
                 mode = PageRenderMode.PAGED,
-                page = page,
+                page = pageOf(frame, frame.location.start),
             )
         }
         PageRenderMode.SCROLL -> {
             val scrollHeight = frame.layout.lines.fold(0f) { acc, line -> acc + line.height }
-            val anchorY = frame.layout.lines
-                .firstOrNull { line ->
-                    val block = frame.layout.blocks.getOrNull(line.blockIndex) ?: return@firstOrNull false
-                    frame.location.start in (block.globalStart + line.start)..(block.globalStart + line.end)
-                }
-                ?.y
-                ?: 0f
             ReaderView(
                 layout = frame.layout,
                 location = frame.location,
                 mode = PageRenderMode.SCROLL,
-                scrollTopPx = anchorY,
+                scrollTopPx = anchorY(frame, frame.location.start),
                 scrollHeightPx = scrollHeight,
             )
         }
+    }
+
+    /**
+     * The line whose character range covers [target], found by binary search.
+     *
+     * Lines are in document order with disjoint ranges, so the candidate is
+     * the last line whose global start ≤ target — the same line a linear
+     * containment scan finds, without the O(lines) walk per jump.
+     */
+    private fun candidateLine(frame: ReaderFrame, target: Int): LayoutLine? {
+        val lines = frame.layout.lines
+        var lo = 0
+        var hi = lines.size - 1
+        var answer = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            val line = lines[mid]
+            val key = frame.layout.blocks[line.blockIndex].globalStart + line.start
+            if (key <= target) {
+                answer = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return if (answer >= 0) lines[answer] else null
+    }
+
+    /** The page showing [target]: its containing line's page, else page 0. */
+    private fun pageOf(frame: ReaderFrame, target: Int): Int {
+        val line = candidateLine(frame, target) ?: return 0
+        val block = frame.layout.blocks[line.blockIndex]
+        val contained = target in (block.globalStart + line.start)..(block.globalStart + line.end)
+        return if (contained) line.page else 0
+    }
+
+    /** The y of the line covering [target]: its y, else 0. */
+    private fun anchorY(frame: ReaderFrame, target: Int): Float {
+        val line = candidateLine(frame, target) ?: return 0f
+        val block = frame.layout.blocks[line.blockIndex]
+        val contained = target in (block.globalStart + line.start)..(block.globalStart + line.end)
+        return if (contained) line.y else 0f
     }
 
     /**

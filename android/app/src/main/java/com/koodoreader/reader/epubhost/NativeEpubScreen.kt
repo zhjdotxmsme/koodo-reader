@@ -619,9 +619,11 @@ fun NativeEpubScreen(
                     file = f,
                     viewportWidthPx = vp.width.toFloat(),
                     viewportHeightPx = vp.height.toFloat(),
-                    measurer = AndroidTextMeasurer(
-                        density,
-                        FontManager.typefaceFor(context, features.fontKey.ifBlank { null }),
+                    measurer = com.koodoreader.engine.layout.MemoizingTextMeasurer(
+                        AndroidTextMeasurer(
+                            density,
+                            FontManager.typefaceFor(context, features.fontKey.ifBlank { null }),
+                        ),
                     ),
                     // The typography comes from one object, so the four
                     // margins, the column gap and the alignment reach the
