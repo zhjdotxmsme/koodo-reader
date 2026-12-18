@@ -250,17 +250,21 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
             )
 
             Text(t("Font"), style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = { commit(state.copy(fontKey = "")) }) {
-                Text(t("Built-in font") + if (state.fontKey.isBlank()) " ✓" else "")
-            }
-            FontCatalog.bundled.forEach { font ->
+            // The same grouped list as the in-reader picker: default, system,
+            // bundled and imported fonts.
+            val fontChoices = rememberFontChoices(context)
+            var lastFontGroup: String? = null
+            fontChoices.forEach { font ->
+                if (font.group != lastFontGroup) {
+                    lastFontGroup = font.group
+                    Text(
+                        font.group,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 TextButton(onClick = { commit(state.copy(fontKey = font.key)) }) {
                     Text(font.label + if (state.fontKey == font.key) " ✓" else "")
-                }
-            }
-            FontManager.installedCustom(context).forEach { item ->
-                TextButton(onClick = { commit(state.copy(fontKey = item.id)) }) {
-                    Text(item.label + if (state.fontKey == item.id) " ✓" else "")
                 }
             }
             TextButton(onClick = { fontPicker.launch(arrayOf("font/ttf", "font/otf", "*/*")) }) {

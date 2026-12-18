@@ -110,20 +110,62 @@ object FontManager {
             size > 32
     }
 
-    /** Load a bundled/custom font by reader-settings key; null → caller uses default. */
+    /** Load a bundled/custom/system font by reader-settings key; null → caller uses default. */
     fun typefaceFor(context: Context, fontKey: String?): Typeface? {
-        if (fontKey.isNullOrBlank()) return null
-        if (fontKey.startsWith("bundled:")) {
-            val res = FontCatalog.byKey(fontKey)?.resId ?: return null
-            return synchronized(lru) {
-                lru["res:$fontKey"]
-                    ?: runCatching { ResourcesCompat.getFont(context, res) }.getOrNull()
-                        ?.also { lru["res:$fontKey"] = it }
-            }
+        val key = fontKey?.trim().orEmpty()
+        if (key.isEmpty()) return null
+        if (key in GENERIC_CSS) return Typeface.create(key, Typeface.NORMAL)
+        val file = fontFileFor(context, key) ?: return null
+        return typefaceForFile(file)
+    }
+
+    /**
+     * A real font file for [fontKey], whatever its origin:
+     *
+     *  - a bundled `res/font` resource is copied once into the font directory;
+     *  - an imported font is already a file there;
+     *  - a named system font (`/system/fonts/...`) is copied once too.
+     *
+     * Both consumers need a path rather than a resource id: `Typeface` can
+     * load either, but the WebView's `@font-face` only accepts a URL, which is
+     * why system and bundled fonts were silently ignored on the WebView track.
+     */
+    fun fontFileFor(context: Context, fontKey: String?): File? {
+        val key = fontKey?.trim().orEmpty()
+        if (key.isEmpty() || key in GENERIC_CSS) return null
+        FontCatalog.byKey(key)?.let { bundled ->
+            return copyResourceOnce(
+                context,
+                bundled.resId,
+                "bundled-${key.removePrefix("bundled:")}.ttf",
+            )
         }
-        val dir = File(context.filesDir, NativeFontKeys.FONT_DIR)
-        val file = dir.listFiles()?.firstOrNull { it.nameWithoutExtension == fontKey }
-        return file?.let { typefaceForFile(it) }
+        val dir = File(context.filesDir, NativeFontKeys.FONT_DIR).apply { mkdirs() }
+        dir.listFiles()?.firstOrNull { it.nameWithoutExtension == key }?.let { return it }
+        val system = File("/system/fonts").listFiles()
+            ?.firstOrNull { NativeFontKeys.normalizeFontName(it.name) == key }
+            ?: return null
+        val target = File(dir, "system-$key.${system.extension.ifEmpty { "ttf" }}")
+        return runCatching {
+            if (!target.isFile || target.length() == 0L) system.copyTo(target, overwrite = true)
+            target
+        }.getOrNull()
+    }
+
+    /** Copy a res/font resource to [name] once; null when it cannot be read. */
+    private fun copyResourceOnce(context: Context, resId: Int, name: String): File? {
+        val dir = File(context.filesDir, NativeFontKeys.FONT_DIR).apply { mkdirs() }
+        val target = File(dir, name)
+        if (target.isFile && target.length() > 0L) return target
+        return runCatching {
+            context.resources.openRawResource(resId).use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+            target
+        }.getOrElse {
+            target.delete()
+            null
+        }
     }
 
     private fun typefaceForFile(file: File): Typeface? = synchronized(lru) {
@@ -141,23 +183,14 @@ object FontManager {
     fun foliateFontDeclaration(context: Context, fontKey: String?): FoliateFont? {
         val key = fontKey?.trim().orEmpty()
         if (key.isEmpty() || key.lowercase() in GENERIC_CSS) return null
+        // Bundled and system fonts now resolve to files too, so the WebView
+        // track honours every entry of the picker (it used to fall back to
+        // serif for anything that was not an imported file).
+        val file = fontFileFor(context, key) ?: return null
         val family = "koodo-${key.hashCode().and(0x7FFFFFFF)}"
-        val file = when {
-            key.startsWith("bundled:") -> null
-            else -> File(context.filesDir, NativeFontKeys.FONT_DIR)
-                .listFiles()
-                ?.firstOrNull { it.nameWithoutExtension == key }
-        }
-        val css = if (file != null && file.isFile) {
-            val quoted = "file://${file.absolutePath.replace("'", "\\'")}"
-            "@font-face{font-family:'$family';src:url('$quoted');}" +
-                "body, p { font-family: '$family', serif !important; }"
-        } else if (key.startsWith("bundled:")) {
-            // Bundled fonts are native-only; Foliate keeps serif fallback.
-            return null
-        } else {
-            return null
-        }
+        val quoted = "file://${file.absolutePath.replace("'", "\\'")}"
+        val css = "@font-face{font-family:'$family';src:url('$quoted');}" +
+            "body, p { font-family: '$family', serif !important; }"
         return FoliateFont(family, css)
     }
 

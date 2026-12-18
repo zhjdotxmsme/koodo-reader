@@ -1,6 +1,5 @@
 package com.koodoreader.reader.debug
 
-import android.app.Activity
 import android.app.Application
 import android.util.Log
 import androidx.annotation.VisibleForTesting
@@ -20,9 +19,6 @@ import com.koodoreader.reader.BuildConfig
 object DoKitInitializer {
 
     private const val TAG = "DoKitInitializer"
-
-    private const val MAIN_ICON_CLASS =
-        "com.didichuxing.doraemonkit.kit.main.MainIconDoKitView"
 
     /**
      * Whether the initializer is allowed to run. Replaceable in unit tests so
@@ -46,57 +42,25 @@ object DoKitInitializer {
         DoKit.Builder(application)
             .productId("") // platform features are not used; keep empty.
             .disableUpload() // do not send any app info to DoKit servers.
-            // Show the draggable floating icon. That icon IS the entry point:
-            // tapping it opens DoKit's tool panel (layout boundaries, view
-            // hierarchy, CPU/memory).
-            //
-            // This was previously false, with a comment claiming DoKit opens
-            // on a shake instead. It does not: the `dokitx` artifact contains
-            // no accelerometer/shake detector at all (verified by scanning the
-            // AAR — the only "shake" symbols are TLS handshakes), so hiding
-            // the icon left the toolkit with NO way to be opened. The tool
-            // panel is attached by tapping the main icon.
-            .alwaysShowMainIcon(true)
+            // The tool panel is opened from Settings → Developer tools
+            // (DoKitInitializer.showToolPanel), so no floating icon is needed.
+            .alwaysShowMainIcon(false)
             .build()
     }
 
     /**
-     * Attaches DoKit's floating icon so the tool panel can be opened.
+     * Opens DoKit's tool panel on the current Activity.
      *
-     * `DoKit.Builder(...).build()` only INITIALISES DoKit — it puts nothing on
-     * screen. The icon is attached afterwards, and it must be attached to a
-     * live Activity.
-     *
-     * [DoKit.show] would find that Activity reflectively through
-     * ActivityThread, which is blocked on modern Android (hidden-API
-     * restrictions), so we attach the icon ourselves through DoKit's
-     * `launchFloating` with the Activity we already have. Both the icon view
-     * class and the method are resolved reflectively: the release no-op
-     * artifact does not contain the icon view, so a compile-time reference to
-     * it would break release compilation. If the class or method cannot be
-     * resolved, the call returns without logging an error.
-     *
-     * Safe to call repeatedly: DoKit re-attaches the same view instead of
-     * adding a second one.
+     * This is the only entry point now that the floating icon is gone; the
+     * Settings screen shows a "Developer tools" row in debug builds. The
+     * release no-op artifact declares the same method, so it compiles (and
+     * does nothing) there.
      */
     @JvmStatic
-    fun showFloatingIcon(activity: Activity) {
-        if (!enabledProvider()) {
-            return
-        }
-        try {
-            val iconClass = runCatching { Class.forName(MAIN_ICON_CLASS) }.getOrNull()
-                ?: return
-            DoKit::class.java.methods
-                .firstOrNull {
-                    it.name == "launchFloating" && it.parameterTypes.size == 1
-                }
-                ?.invoke(null, iconClass)
-            Log.i(TAG, "DoKit floating icon attached to ${activity.javaClass.simpleName}.")
-        } catch (error: Exception) {
-            // A debug tool must never take the app down.
-            Log.e(TAG, "Failed to show the DoKit floating icon.", error)
-        }
+    fun showToolPanel() {
+        if (!enabledProvider()) return
+        runCatching { DoKit.showToolPanel() }
+            .onFailure { Log.e(TAG, "Failed to open the DoKit tool panel.", it) }
     }
 
     /**

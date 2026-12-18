@@ -292,7 +292,6 @@ fun NativeEpubScreen(
     // Display density: converts the reader's sp/dp typography defaults into
     // the pixel values the layout engine and the CSS injection need.
     val density = LocalDensity.current.density
-    val horizontalMarginPx = with(LocalDensity.current) { chromeState.horizontalMarginDp.dp.roundToPx() }
     // The reader-page theme lives here (early in the composable) because the
     // highlight painters below need to know whether the page is dark: the
     // 30%-alpha highlight tints are chosen per mode so a yellow band stays
@@ -348,7 +347,9 @@ fun NativeEpubScreen(
     // independent margins, the alignment, the column gap, the author-CSS
     // switch); everything else comes from the feature state, which stays
     // authoritative for the desktop-compatible values.
-    val storedSettings by remember { ReaderSettingsStore(context).settings }
+    val settingsStore = remember(context) { ReaderSettingsStore(context) }
+    val settingsScope = rememberCoroutineScope()
+    val storedSettings by remember { settingsStore.settings }
         .collectAsStateWithLifecycle(initialValue = ReaderSettings())
     val readerSettings = remember(features, chromeState.firstLineIndent, storedSettings) {
         ReaderSettingsAdapter.toSettings(
@@ -1787,10 +1788,12 @@ fun NativeEpubScreen(
             // must not stop at the WebView's edge.
             customBackgroundArgb = features.customBackgroundArgb,
         ).copy(
-            // The text rules and the horizontal margin are the reader's own
-            // state, not part of the typography.
+            // The text rules are the reader's own state, not typography.
+            // The margins come from ReaderSettings only: the old chrome margin
+            // was applied on top of them (three times, through the renderer,
+            // the html/body padding and the paginator), which is what made the
+            // page gap feel too large.
             textRulesJson = features.textRulesJson,
-            marginPx = horizontalMarginPx.coerceAtLeast(0),
         )
     }
     // Every push re-paginates the whole book, and a slider emits dozens of
@@ -2087,6 +2090,7 @@ fun NativeEpubScreen(
                         notesForHighlights = bookNotes,
                         control = textReaderControl,
                         ttsHighlightBlock = ttsHighlightBlock,
+                        fontKey = features.fontKey,
                         onLocationChanged = { loc, frame ->
                             val loader = chapterLoader ?: return@NativeTextReaderScreen
                             nativeCurrentLocation = loc
@@ -2229,6 +2233,7 @@ fun NativeEpubScreen(
                         transition = readerSettings.pageTransition,
                         direction = if (currentPage >= previousPage) 1 else -1,
                         hasPrevious = previousPage in 0 until pageCount,
+                        turnKey = currentPage,
                         previous = {
                             // The page being left is drawn with ITS OWN
                             // highlights: a note on the old page must not
@@ -2412,10 +2417,13 @@ fun NativeEpubScreen(
                                                 enabled = ReaderGestureRuntime.config.swipePageTurn,
                                             )
                                         ) {
+                                            // Same path as a tap: the controller
+                                            // owns prev/next state and queues
+                                            // while an animation runs.
                                             ReaderPageGesture.PREV_PAGE ->
-                                                if (currentPage > 0) currentPage--
+                                                turnController.request(forward = false)
                                             ReaderPageGesture.NEXT_PAGE ->
-                                                if (currentPage < pageCount - 1) currentPage++
+                                                turnController.request(forward = true)
                                             else -> Unit
                                         }
                                     },
@@ -3315,8 +3323,22 @@ fun NativeEpubScreen(
             onChromeState = chromeViewModel::update,
             headerConfig = headerConfig,
             onHeaderConfig = headerViewModel::update,
-            marginDp = chromeState.horizontalMarginDp,
-            onMarginDp = chromeViewModel::setHorizontalMarginDp,
+            marginTop = storedSettings.marginTop,
+            marginRight = storedSettings.marginRight,
+            marginBottom = storedSettings.marginBottom,
+            marginLeft = storedSettings.marginLeft,
+            onMargins = { top, right, bottom, left ->
+                settingsScope.launch {
+                    settingsStore.save(
+                        storedSettings.copy(
+                            marginTop = top,
+                            marginRight = right,
+                            marginBottom = bottom,
+                            marginLeft = left,
+                        ),
+                    )
+                }
+            },
             onDismiss = { showControlCenter = false },
         )
     }

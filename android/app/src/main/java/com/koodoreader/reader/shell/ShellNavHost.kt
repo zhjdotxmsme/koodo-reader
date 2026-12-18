@@ -98,6 +98,9 @@ fun ShellNavHost(
                 onOpenTts = { navController.navigate(ShellNav.TTS) },
                 onOpenAbout = { navController.navigate(ShellNav.ABOUT) },
                 onOpenLogs = { navController.navigate(ShellNav.LOGS) },
+                onOpenDebugTools = {
+                    com.koodoreader.reader.debug.DoKitInitializer.showToolPanel()
+                },
             )
         }
 

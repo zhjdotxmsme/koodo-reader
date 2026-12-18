@@ -82,12 +82,22 @@ fun PageTurnHost(
      * during the animation can start.
      */
     controller: PageTurnController? = null,
+    /**
+     * Identity of this turn.
+     *
+     * The animation restarts when this value changes. It must NOT be derived
+     * from [direction] alone: two consecutive turns in the same direction keep
+     * the direction equal, the effect would not restart, and every later turn
+     * would stay queued behind an animation that already finished. Callers
+     * pass the page/location they turned to.
+     */
+    turnKey: Any = direction,
 ) {
     // The progress of the turn: 0 = the old page fills the view, 1 = the new
     // page does.
     val progress = remember(transition) { Animatable(1f) }
 
-    LaunchedEffect(direction, transition) {
+    LaunchedEffect(turnKey, transition) {
         if (transition == PageTransition.NONE) return@LaunchedEffect
         progress.snapTo(0f)
         progress.animateTo(

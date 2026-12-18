@@ -1736,5 +1736,9 @@
   "Chapter title regex": "章节标题正则",
   "Follow app theme": "跟随应用主题",
   "Follows the app theme unless you pick one": "未选择主题时跟随应用的深浅模式",
-  "Dim pages in dark mode": "深色模式下调暗页面"
+  "Dim pages in dark mode": "深色模式下调暗页面",
+  "Developer tools": "开发者工具",
+  "DoKit debug panel (layout, views, CPU, memory)": "DoKit 调试面板（布局、视图、CPU、内存）",
+  "System": "系统",
+  "Built-in": "内置"
 }

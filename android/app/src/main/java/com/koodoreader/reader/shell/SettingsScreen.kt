@@ -97,6 +97,7 @@ fun SettingsScreen(
     onOpenTts: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
+    onOpenDebugTools: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val i18n = LocalI18n.current
@@ -209,6 +210,13 @@ fun SettingsScreen(
                 summary = t("App log (includes WebView console)"),
                 onClick = onOpenLogs,
             )
+            if (com.koodoreader.reader.BuildConfig.DEBUG) {
+                SettingRow(
+                    title = t("Developer tools"),
+                    summary = t("DoKit debug panel (layout, views, CPU, memory)"),
+                    onClick = onOpenDebugTools,
+                )
+            }
         }
 
         // ── 关于 ───────────────────────────────────────────────────────────

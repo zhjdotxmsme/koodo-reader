@@ -82,9 +82,12 @@ fun NativeTextReaderScreen(
     contentInsets: ReaderContentInsets = ReaderContentInsets(0.dp, 0.dp),
     /** Block index of the sentence the TTS engine is speaking, or null. */
     ttsHighlightBlock: Int? = null,
+    /** Reader font key; blank = platform default. */
+    fontKey: String = "",
 ) {
     val density = LocalDensity.current.density
     val haptics = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     // TTS follows the same band rendering as note highlights; a translucent
     // primary tint tells it apart from a user's highlight colour.
     val ttsHighlightColor = (MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
@@ -92,10 +95,19 @@ fun NativeTextReaderScreen(
 
     fun withTtsHighlight(colors: Map<Int, Long>): Map<Int, Long> =
         ttsHighlightBlock?.let { colors + (it to ttsHighlightColor) } ?: colors
-    val measurer = remember(density) {
+    val measurer = remember(density, fontKey) {
         // Prefix memo: shaping probes many prefixes of the same block text;
         // without it every probe re-measures from character 0 (O(n²) for CJK).
-        com.koodoreader.engine.layout.MemoizingTextMeasurer(AndroidTextMeasurer(density))
+        // The typeface is the reader's chosen font (this track used to ignore it).
+        com.koodoreader.engine.layout.MemoizingTextMeasurer(
+            AndroidTextMeasurer(
+                density,
+                com.koodoreader.reader.shell.FontManager.typefaceFor(
+                    context,
+                    fontKey.ifBlank { null },
+                ),
+            ),
+        )
     }
     val viewModel = remember(loader, measurer) {
         TextReaderViewModel(loader, annotationStore, measurer)
@@ -254,6 +266,9 @@ fun NativeTextReaderScreen(
                     direction = if (turnForward) 1 else -1,
                     hasPrevious = previousView != null,
                     controller = turnController,
+                    // Restarts the animation for every turn, including two in
+                    // the same direction.
+                    turnKey = viewModel.currentLocation,
                     previous = {
                         previousView?.let { old ->
                             TextPageView(

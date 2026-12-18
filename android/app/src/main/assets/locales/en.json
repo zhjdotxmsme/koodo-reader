@@ -1712,5 +1712,9 @@
   "Chapter title regex": "Chapter title regex",
   "Follow app theme": "Follow app theme",
   "Follows the app theme unless you pick one": "Follows the app theme unless you pick one",
-  "Dim pages in dark mode": "Dim pages in dark mode"
+  "Dim pages in dark mode": "Dim pages in dark mode",
+  "Developer tools": "Developer tools",
+  "DoKit debug panel (layout, views, CPU, memory)": "DoKit debug panel (layout, views, CPU, memory)",
+  "System": "System",
+  "Built-in": "Built-in"
 }

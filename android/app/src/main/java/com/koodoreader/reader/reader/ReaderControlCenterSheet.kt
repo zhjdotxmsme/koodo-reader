@@ -61,8 +61,11 @@ fun ReaderControlCenterSheet(
     onChromeState: (ReaderChromeUiState) -> Unit,
     headerConfig: HeaderChromeConfig,
     onHeaderConfig: (HeaderChromeConfig) -> Unit,
-    marginDp: Int,
-    onMarginDp: (Int) -> Unit,
+    marginTop: Float = 0f,
+    marginRight: Float = 0f,
+    marginBottom: Float = 0f,
+    marginLeft: Float = 0f,
+    onMargins: (top: Float, right: Float, bottom: Float, left: Float) -> Unit = { _, _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -123,8 +126,13 @@ fun ReaderControlCenterSheet(
                         onLetterSpacing = {
                             onFeatureChange(state.copy(letterSpacingSp = it))
                         },
-                        marginDp = marginDp,
-                        onMarginDp = onMarginDp,
+                        marginTop = marginTop,
+                        marginRight = marginRight,
+                        marginBottom = marginBottom,
+                        marginLeft = marginLeft,
+                        onMargins = onMargins,
+                        paragraphSpacing = ReaderFeatureCodec.effectiveParagraphSpacingDp(state),
+                        onParagraphSpacing = { onFeatureChange(state.copy(paragraphSpacingPx = it)) },
                         pdfReflow = state.pdfReflow,
                     )
                     ReaderControlCenterTab.LAYOUT -> LayoutSection(

@@ -69,6 +69,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import com.koodoreader.reader.reader.BookAnnotationsScreen
+import com.koodoreader.reader.reader.PageTurnHost
+import com.koodoreader.reader.reader.rememberPageTurnController
 import com.koodoreader.reader.reader.BookAnnotationsViewModel
 import com.koodoreader.reader.reader.ReaderWindowController
 import com.koodoreader.reader.reader.ReaderControlCenterSheet
@@ -113,6 +115,7 @@ import com.koodoreader.reader.pdfhost.PdfRendererSnapshot
 import java.io.File
 import androidx.activity.compose.BackHandler
 import com.koodoreader.core.designsystem.MotionTokens
+import com.koodoreader.core.designsystem.PageTransition
 import com.koodoreader.core.designsystem.SpaceTokens
 import androidx.compose.runtime.mutableIntStateOf
 import com.koodoreader.core.ui.component.ErrorState
@@ -165,6 +168,11 @@ fun NativePdfScreen(
     val featurePrefs = remember(context) { ReaderFeaturePrefs(context) }
     var features by remember { mutableStateOf(featurePrefs.load()) }
     val appearancePrefs = remember(context) { ShellAppearancePrefs(context) }
+    // Typography settings shared with the other tracks (margins included).
+    val settingsStore = remember(context) { ReaderSettingsStore(context) }
+    val storedSettings by remember { settingsStore.settings }
+        .collectAsStateWithLifecycle(initialValue = com.koodoreader.core.designsystem.ReaderSettings())
+    val settingsScope = rememberCoroutineScope()
     DisposableEffect(appearancePrefs) { onDispose { appearancePrefs.close() } }
     val storedReaderThemeKind by appearancePrefs.readerThemeKindFlow.collectAsStateWithLifecycle()
     val readerThemeFollowsApp by appearancePrefs.readerThemeFollowsAppFlow.collectAsStateWithLifecycle()
@@ -273,6 +281,38 @@ fun NativePdfScreen(
         )
     }
     val state = controller.state
+    // ── 翻页动画（与 EPUB 轨一致）──────────────────────────────────────────
+    // The page used to swap instantly. Rendering is asynchronous, so the turn
+    // is animated only once the target page's bitmap arrives: sliding on the
+    // request would animate old → old and then jump.
+    val pageTransition = storedSettings.pageTransition
+    var outgoingPageImage by remember { mutableStateOf<ImageBitmap?>(null) }
+    var pendingTurnPage by remember { mutableIntStateOf(-1) }
+    var turnDirection by remember { mutableIntStateOf(1) }
+    var turnKey by remember { mutableIntStateOf(0) }
+    val turnController = rememberPageTurnController(pageTransition) { forward ->
+        val target = state.page + if (forward) 1 else -1
+        if (target in 1..state.pageCount) {
+            outgoingPageImage = state.pageImage
+            turnDirection = if (forward) 1 else -1
+            pendingTurnPage = target
+            if (forward) controller.nextPage() else controller.previousPage()
+        }
+    }
+    LaunchedEffect(state.page, state.pageImage, pendingTurnPage) {
+        if (pendingTurnPage >= 0 && state.page == pendingTurnPage && state.pageImage != null) {
+            turnKey++
+            pendingTurnPage = -1
+        }
+    }
+    // Drop the outgoing bitmap once the animation had time to finish.
+    LaunchedEffect(turnKey) {
+        if (turnKey == 0) return@LaunchedEffect
+        if (pageTransition != PageTransition.NONE) {
+            kotlinx.coroutines.delay(pageTransition.durationMs.toLong())
+        }
+        outgoingPageImage = null
+    }
     LaunchedEffect(features.perfTier) {
         controller.pdfRenderScale = ReaderPerformancePolicy.pdfRenderScale(features)
         controller.requestRender(force = true)
@@ -350,7 +390,7 @@ fun NativePdfScreen(
     // handling restores center-tap chrome and edge page-turns in reflow mode.
     // Long-press selects the word/paragraph at the touch point via JS instead
     // of the system ActionMode (suppressed by ReflowWebView).
-    DisposableEffect(reflowWeb) {
+    DisposableEffect(reflowWeb, turnController) {
         var downX = 0f
         var downY = 0f
         var longPress: Runnable? = null
@@ -404,8 +444,26 @@ fun NativePdfScreen(
                     )
                     when (tap) {
                         ReaderPageGesture.TOGGLE_CHROME -> v.post { showChrome = !showChrome }
-                        ReaderPageGesture.PREV_PAGE -> v.post { controller.previousPage() }
-                        ReaderPageGesture.NEXT_PAGE -> v.post { controller.nextPage() }
+                        ReaderPageGesture.PREV_PAGE -> v.post { turnController.request(false) }
+                        ReaderPageGesture.NEXT_PAGE -> v.post { turnController.request(true) }
+                        null -> {
+                            // Not a tap: a horizontal swipe turns the page,
+                            // like the EPUB track.
+                            when (
+                                ReaderPageGestures.onHorizontalSwipe(
+                                    dx = event.x - downX,
+                                    dy = event.y - downY,
+                                    minDx = ReaderGestureMetrics.swipeMinPx(
+                                        v.resources.displayMetrics.density,
+                                    ),
+                                    enabled = cfg.swipePageTurn,
+                                )
+                            ) {
+                                ReaderPageGesture.PREV_PAGE -> v.post { turnController.request(false) }
+                                ReaderPageGesture.NEXT_PAGE -> v.post { turnController.request(true) }
+                                else -> Unit
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -455,15 +513,16 @@ fun NativePdfScreen(
             reflowWeb?.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
         }
     }
-    DisposableEffect(controller) {
+    DisposableEffect(controller, turnController) {
         ReaderPageTurn.bind { gesture ->
             when (gesture) {
+                // Volume keys go through the same animated turn as taps.
                 ReaderPageGesture.PREV_PAGE -> {
-                    controller.previousPage()
+                    turnController.request(false)
                     true
                 }
                 ReaderPageGesture.NEXT_PAGE -> {
-                    controller.nextPage()
+                    turnController.request(true)
                     true
                 }
                 else -> false
@@ -652,8 +711,8 @@ fun NativePdfScreen(
                                 mirrored = readerLayoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl,
                             )
                         ) {
-                            ReaderPageGesture.PREV_PAGE -> controller.previousPage()
-                            ReaderPageGesture.NEXT_PAGE -> controller.nextPage()
+                            ReaderPageGesture.PREV_PAGE -> turnController.request(false)
+                            ReaderPageGesture.NEXT_PAGE -> turnController.request(true)
                             ReaderPageGesture.TOGGLE_CHROME -> showChrome = !showChrome
                             ReaderPageGesture.SELECT -> Unit
                         }
@@ -673,8 +732,8 @@ fun NativePdfScreen(
                                     enabled = ReaderGestureRuntime.config.swipePageTurn,
                                 )
                             ) {
-                                ReaderPageGesture.PREV_PAGE -> controller.previousPage()
-                                ReaderPageGesture.NEXT_PAGE -> controller.nextPage()
+                                ReaderPageGesture.PREV_PAGE -> turnController.request(false)
+                                ReaderPageGesture.NEXT_PAGE -> turnController.request(true)
                                 else -> Unit
                             }
                         },
@@ -737,8 +796,10 @@ fun NativePdfScreen(
                                     bottom = contentInsets.bottom,
                                 )
                                 .padding(
-                                    start = chromeState.horizontalMarginDp.dp,
-                                    end = chromeState.horizontalMarginDp.dp,
+                                    start = storedSettings.marginLeft.dp,
+                                    end = storedSettings.marginRight.dp,
+                                    top = storedSettings.marginTop.dp,
+                                    bottom = storedSettings.marginBottom.dp,
                                 )
                                 .verticalScroll(rememberScrollState()),
                         )
@@ -785,6 +846,23 @@ fun NativePdfScreen(
                                 // reader theme, so in dark mode it is dimmed instead
                                 // of glaring white inside the dark frame.
                                 val dimPage = features.dimPagesInDark && readerPageIsDark
+                                PageTurnHost(
+                                    transition = pageTransition,
+                                    direction = turnDirection,
+                                    hasPrevious = outgoingPageImage != null,
+                                    turnKey = turnKey,
+                                    controller = turnController,
+                                    previous = {
+                                        outgoingPageImage?.let { old ->
+                                            Image(
+                                                bitmap = old,
+                                                contentDescription = null,
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                            )
+                                        }
+                                    },
+                                    next = {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -795,7 +873,16 @@ fun NativePdfScreen(
                                             bottom = contentInsets.bottom,
                                         )
                                         .verticalScroll(rememberScrollState())
-                                        .horizontalScroll(rememberScrollState()),
+                                        // Horizontal scrolling only matters while
+                                        // zoomed in; at fit-zoom it swallowed the
+                                        // swipe that should turn the page.
+                                        .then(
+                                            if (state.zoom > 1f) {
+                                                Modifier.horizontalScroll(rememberScrollState())
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
                                 ) {
                                     if (spread) {
                                         Row(modifier = Modifier.fillMaxWidth()) {
@@ -826,6 +913,8 @@ fun NativePdfScreen(
                                         }
                                     }
                                 }
+                                    },
+                                )
                     }
                     ReaderBottomProgress(
                         visible = showChrome,
@@ -932,8 +1021,22 @@ fun NativePdfScreen(
             onChromeState = chromeViewModel::update,
             headerConfig = headerConfig,
             onHeaderConfig = headerViewModel::update,
-            marginDp = chromeState.horizontalMarginDp,
-            onMarginDp = chromeViewModel::setHorizontalMarginDp,
+            marginTop = storedSettings.marginTop,
+            marginRight = storedSettings.marginRight,
+            marginBottom = storedSettings.marginBottom,
+            marginLeft = storedSettings.marginLeft,
+            onMargins = { top, right, bottom, left ->
+                settingsScope.launch {
+                    settingsStore.save(
+                        storedSettings.copy(
+                            marginTop = top,
+                            marginRight = right,
+                            marginBottom = bottom,
+                            marginLeft = left,
+                        ),
+                    )
+                }
+            },
             onDismiss = { showControlCenter = false },
         )
     }

@@ -36,6 +36,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.unit.IntOffset
+import com.koodoreader.core.designsystem.PageTransition
+import com.koodoreader.reader.shell.ReaderGestureMetrics
+import com.koodoreader.reader.shell.ReaderSettingsStore
 import com.koodoreader.reader.shell.ReaderFeaturePrefs
 import com.koodoreader.reader.shell.ShellAppearancePrefs
 import com.koodoreader.reader.shell.darkThemeOf
@@ -110,17 +121,48 @@ fun ComicViewerHost(
         ioScope.launch { model.prefetch() }
     }
 
+    fun turn(forward: Boolean) {
+        if (forward) {
+            model.next()?.let { snapshot = it } ?: onExitRequested()
+        } else {
+            model.previous()?.let { snapshot = it }
+        }
+    }
+
+    // The reader's page-turn setting (same value the text tracks use).
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val settingsStore = remember(context) { ReaderSettingsStore(context) }
+    var pageTransition by remember { mutableStateOf(PageTransition.SLIDE) }
+    LaunchedEffect(settingsStore) { pageTransition = settingsStore.load().pageTransition }
+    val swipeMinPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+        ReaderGestureMetrics.swipeMinPx(density)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { viewport = Viewport(it.width.toFloat(), it.height.toFloat()) }
             .pointerInput(snapshot.spread.start, viewport) {
+                var swipeDx = 0f
                 detectTransformGestures { _, pan, gestureZoom, _ ->
-                    zoom = if (gestureZoom != 1f) {
-                        ZoomPan.pinch(zoom, gestureZoom, viewport.centerX, viewport.centerY, viewport, contentSize)
-                    } else {
-                        ZoomPan.pan(zoom, pan.x, pan.y, viewport, contentSize)
+                    when {
+                        gestureZoom != 1f -> {
+                            zoom = ZoomPan.pinch(zoom, gestureZoom, viewport.centerX, viewport.centerY, viewport, contentSize)
+                            swipeDx = 0f
+                        }
+                        zoom.isZoomed -> zoom = ZoomPan.pan(zoom, pan.x, pan.y, viewport, contentSize)
+                        // At fit zoom a horizontal drag turns the page (the
+                        // same swipe the text tracks use); the transform
+                        // detector already owns the gesture, so the turn is
+                        // decided from the accumulated pan.
+                        else -> {
+                            swipeDx += pan.x
+                            if (kotlin.math.abs(swipeDx) >= swipeMinPx) {
+                                turn(forward = swipeDx < 0)
+                                swipeDx = 0f
+                            }
+                        }
                     }
                 }
             }
@@ -155,29 +197,47 @@ fun ComicViewerHost(
                 )
             },
     ) {
-        if (snapshot.spread.isDouble) {
-            // 双页：visualOrder 已按阅读方向排好（RTL 时左右互换）
-            Row(modifier = Modifier.fillMaxSize()) {
-                for (index in snapshot.spread.visualOrder) {
-                    PagePane(
-                        page = snapshot.pages.getOrNull(snapshot.spread.pages.indexOf(index)),
-                        decoder = decoder,
-                        zoom = zoom,
-                        viewport = Viewport(viewport.width / 2f, viewport.height),
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
+        // 翻页动画与文本轨道一致：滑动进出（NONE 时无动画）。
+        // AnimatedContent 让退场页保持自己的 PagePane（其位图按页缓存），
+        // 因此动画期间看到的是真正的上一页，而不是新页重复绘制。
+        AnimatedContent(
+            targetState = snapshot,
+            transitionSpec = {
+                if (pageTransition == PageTransition.NONE) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    val forward = targetState.spread.start >= initialState.spread.start
+                    val spec = tween<IntOffset>(PageTransition.SLIDE.durationMs)
+                    slideInHorizontally(spec) { width -> if (forward) width else -width } togetherWith
+                        slideOutHorizontally(spec) { width -> if (forward) -width else width }
                 }
+            },
+            label = "comicPage",
+        ) { shown ->
+            if (shown.spread.isDouble) {
+                // 双页：visualOrder 已按阅读方向排好（RTL 时左右互换）
+                Row(modifier = Modifier.fillMaxSize()) {
+                    for (index in shown.spread.visualOrder) {
+                        PagePane(
+                            page = shown.pages.getOrNull(shown.spread.pages.indexOf(index)),
+                            decoder = decoder,
+                            zoom = zoom,
+                            viewport = Viewport(viewport.width / 2f, viewport.height),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                        )
+                    }
+                }
+            } else {
+                PagePane(
+                    page = shown.pages.firstOrNull(),
+                    decoder = decoder,
+                    zoom = zoom,
+                    viewport = viewport,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
-        } else {
-            PagePane(
-                page = snapshot.pages.firstOrNull(),
-                decoder = decoder,
-                zoom = zoom,
-                viewport = viewport,
-                modifier = Modifier.fillMaxSize(),
-            )
         }
     }
 

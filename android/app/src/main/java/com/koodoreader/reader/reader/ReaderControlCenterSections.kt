@@ -55,6 +55,7 @@ import com.koodoreader.reader.shell.ReaderChromeUiState
 import com.koodoreader.reader.shell.ReaderFeatureCodec
 import com.koodoreader.reader.shell.ReaderFeatureState
 import com.koodoreader.reader.shell.builtInPreset
+import com.koodoreader.reader.shell.rememberFontChoices
 import com.koodoreader.reader.shell.t
 import kotlin.math.roundToInt
 
@@ -88,8 +89,13 @@ fun AppearanceSection(
     onLineHeight: (Float) -> Unit,
     letterSpacingSp: Float,
     onLetterSpacing: (Float) -> Unit,
-    marginDp: Int,
-    onMarginDp: (Int) -> Unit,
+    marginTop: Float,
+    marginRight: Float,
+    marginBottom: Float,
+    marginLeft: Float,
+    onMargins: (top: Float, right: Float, bottom: Float, left: Float) -> Unit,
+    paragraphSpacing: Float,
+    onParagraphSpacing: (Float) -> Unit,
     pdfReflow: Boolean,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -200,17 +206,30 @@ fun AppearanceSection(
                     valueRange = ReaderFeatureCodec.LETTER_SPACING_MIN..ReaderFeatureCodec.LETTER_SPACING_MAX,
                     steps = LETTER_SPACING_STEPS,
                 )
+                // Four independent margins (a single one cannot express an
+                // edge-to-edge page). Values in dp, committed once per drag.
                 Text(t("Margin"), style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp)) {
-                    SpaceTokens.READER_HORIZONTAL_OPTIONS.forEach { margin ->
-                        FilterChip(
-                            selected = marginDp == margin,
-                            onClick = { onMarginDp(margin) },
-                            modifier = Modifier.koodoPressScale(),
-                            label = { Text("$margin dp") },
-                        )
-                    }
-                }
+                MarginSlider(t("Margin") + " · " + t("Top"), marginTop) { onMargins(it, marginRight, marginBottom, marginLeft) }
+                MarginSlider(t("Margin") + " · " + t("Right"), marginRight) { onMargins(marginTop, it, marginBottom, marginLeft) }
+                MarginSlider(t("Margin") + " · " + t("Bottom"), marginBottom) { onMargins(marginTop, marginRight, it, marginLeft) }
+                MarginSlider(t("Margin") + " · " + t("Left"), marginLeft) { onMargins(marginTop, marginRight, marginBottom, it) }
+                // Paragraph gap sits next to the line height: both are vertical
+                // rhythm, and it used to be buried in the Advanced tab.
+                Text(t("Paragraph spacing"), style = MaterialTheme.typography.labelLarge)
+                DebouncedSlider(
+                    value = paragraphSpacing.coerceIn(
+                        ReaderFeatureCodec.PARAGRAPH_SPACING_MIN,
+                        ReaderFeatureCodec.PARAGRAPH_SPACING_MAX,
+                    ),
+                    onPreview = { it },
+                    onCommit = onParagraphSpacing,
+                    valueRange = ReaderFeatureCodec.PARAGRAPH_SPACING_MIN..
+                        ReaderFeatureCodec.PARAGRAPH_SPACING_MAX,
+                    // 4dp increments: a continuous slider cannot be dragged back
+                    // to the value the reader just liked, and the gap only
+                    // matters in steps.
+                    steps = 11,
+                )
             }
         } else if (format == ReaderFormatKind.PDF) {
             Text(
@@ -362,19 +381,8 @@ fun AdvancedSection(
             checked = chromeState.firstLineIndent,
             onChange = { onChromeState(chromeState.copy(firstLineIndent = it)) },
         )
-        Text(t("Page margin"), style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp)) {
-            SpaceTokens.READER_HORIZONTAL_OPTIONS.forEach { margin ->
-                FilterChip(
-                    selected = chromeState.horizontalMarginDp == margin,
-                    onClick = { onChromeState(chromeState.copy(horizontalMarginDp = margin)) },
-                    modifier = Modifier.koodoPressScale(),
-                    label = { Text("$margin dp") },
-                )
-            }
-        }
         val context = LocalContext.current
-        val fonts = remember(context) { FontManager.systemFonts(context) }
+        val fonts = rememberFontChoices(context)
         var fontMenuOpen by remember { mutableStateOf(false) }
         Text(
             t("Font size") + "  ${ReaderFeatureCodec.fontSizePx(state).toInt()} px",
@@ -399,15 +407,24 @@ fun AdvancedSection(
                     Text(fonts.firstOrNull { it.key == state.fontKey }?.label ?: t("Default"))
                 }
                 DropdownMenu(expanded = fontMenuOpen, onDismissRequest = { fontMenuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(t("Default")) },
-                        onClick = {
-                            onChange(state.copy(fontKey = ""))
-                            fontMenuOpen = false
-                        },
-                        modifier = Modifier.koodoPressScale(),
-                    )
+                    // One grouped list shared with Settings: default, system,
+                    // bundled and imported fonts.
+                    var lastGroup: String? = null
                     fonts.forEach { font ->
+                        if (font.group != lastGroup) {
+                            lastGroup = font.group
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        font.group,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                onClick = {},
+                                enabled = false,
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(font.label) },
                             onClick = {
@@ -420,17 +437,6 @@ fun AdvancedSection(
                 }
             }
         }
-        Text(t("Paragraph spacing"), style = MaterialTheme.typography.labelLarge)
-        val paragraphGap = ReaderFeatureCodec.effectiveParagraphSpacingDp(state)
-        DebouncedSlider(
-            value = paragraphGap.coerceIn(ReaderFeatureCodec.PARAGRAPH_SPACING_MIN, ReaderFeatureCodec.PARAGRAPH_SPACING_MAX),
-            onPreview = { it },
-            onCommit = { onChange(state.copy(paragraphSpacingPx = it)) },
-            valueRange = ReaderFeatureCodec.PARAGRAPH_SPACING_MIN..ReaderFeatureCodec.PARAGRAPH_SPACING_MAX,
-            // 4dp increments: a continuous slider cannot be dragged back to the
-            // value the reader just liked, and the gap only matters in steps.
-            steps = 11,
-        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(t("Brightness"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             TextButton(
@@ -657,6 +663,26 @@ fun HeaderChromeSection(
             }
         }
     }
+}
+
+/**
+ * One of the four page margins: −40..80 dp in 5 dp steps, committed once per
+ * drag (each commit re-paginates).
+ */
+@Composable
+private fun MarginSlider(label: String, value: Float, onChange: (Float) -> Unit) {
+    Text(
+        "$label · ${value.toInt()} dp",
+        style = MaterialTheme.typography.labelLarge,
+    )
+    DebouncedSlider(
+        value = value,
+        onPreview = { it },
+        onCommit = onChange,
+        valueRange = ReaderFeatureCodec.MARGIN_MIN..ReaderFeatureCodec.MARGIN_MAX,
+        // 5 dp increments: (80 − (−40)) / 5 − 1 interior stops.
+        steps = 23,
+    )
 }
 
 /**
