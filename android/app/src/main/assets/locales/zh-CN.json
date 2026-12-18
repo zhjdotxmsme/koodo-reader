@@ -1730,5 +1730,8 @@
   "Sleep timer": "定时关闭",
   "Chapter end": "章末停止",
   "Off": "关闭",
-  "Indexing": "正在索引"
+  "Indexing": "正在索引",
+  "TXT chapter regex": "TXT 分章正则",
+  "Custom chapter-title rule for TXT books. Applies on reopen; blank uses the built-in rules.": "TXT 书籍的自定义章节标题规则。重新打开后生效；留空使用内置规则。",
+  "Chapter title regex": "章节标题正则"
 }

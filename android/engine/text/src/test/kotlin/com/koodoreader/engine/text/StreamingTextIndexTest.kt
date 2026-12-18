@@ -135,4 +135,25 @@ class StreamingTextIndexTest {
         assertEquals(1, index.spans.size)
         assertEquals(1, index.spans.single().charCount)
     }
+    @Test
+    fun `custom parser regex overrides the built-in title rules`() {
+        // The built-in rules would never match "SECTION 1/2"; the custom
+        // regex must, and a built-in title line must then be body text.
+        val text = "intro\nSECTION 1\nbody one\nSECTION 2\nbody two"
+        val source = RecordingSource(text.toByteArray(StandardCharsets.UTF_8))
+        val index = openIndex(
+            source,
+            options = StreamingTextIndex.Options(parserRegex = "^SECTION\\s+\\d+.*$"),
+        )
+        val titles = index.spans.filter { !it.preface }.map { it.title }
+        assertTrue(titles.any { it.contains("SECTION 1") }, "custom regex chapters, got: $titles")
+    }
+
+    @Test
+    fun `an invalid custom regex falls back to the built-in rules`() {
+        val text = "Preface\n\n第一章 开始\n正文A\n\n第二章 后续\n正文B"
+        val source = RecordingSource(text.toByteArray(StandardCharsets.UTF_8))
+        val index = openIndex(source, options = StreamingTextIndex.Options(parserRegex = "["))
+        assertEquals(3, index.spans.size, "invalid regex must fall back, not crash")
+    }
 }

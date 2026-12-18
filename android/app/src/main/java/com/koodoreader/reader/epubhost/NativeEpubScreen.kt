@@ -683,9 +683,12 @@ fun NativeEpubScreen(
             android.os.Trace.beginSection("openBook")
             try {
                 runCatching {
-                    FormatChapterLoaders.open(fmt, f) { progress ->
-                        indexingProgress = progress
-                    }
+                    FormatChapterLoaders.open(
+                        fmt,
+                        f,
+                        onIndexingProgress = { progress -> indexingProgress = progress },
+                        context = context,
+                    )
                 }
             } finally {
                 android.os.Trace.endSection()

@@ -80,6 +80,9 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
         )
     }
     val scope = rememberCoroutineScope()
+    val txtRules = remember { TxtChapterRules(context) }
+    var txtRegex by remember { mutableStateOf(txtRules.parserRegex) }
+    var txtRegexSaved by remember { mutableStateOf(false) }
     val selectionActionPrefs = remember(context) { SelectionMenuActionPrefs(context) }
     var selectionActions by remember(selectionActionPrefs) {
         mutableStateOf(selectionActionPrefs.load())
@@ -423,6 +426,44 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                     minLines = 4,
                 )
             }
+            Spacer(Modifier.height(16.dp))
+            // ── D-EDIT-01: TXT 自定义分章正则 ─────────────────────────────
+            // 需重新打开 TXT 书籍生效（章节索引在打开时建立）；留空 = 内置
+            // 规则，非法表达式由引擎忽略并回退。
+            Text(t("TXT chapter regex"), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = t(
+                    "Custom chapter-title rule for TXT books. Applies on reopen; " +
+                        "blank uses the built-in rules.",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = txtRegex,
+                onValueChange = { txtRegex = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text(t("Chapter title regex")) },
+            )
+            Row {
+                TextButton(onClick = {
+                    TxtChapterRules(context).parserRegex = txtRegex
+                    txtRegexSaved = true
+                }) {
+                    Text(if (txtRegexSaved) "✓ ${t("Save")}" else t("Save"))
+                }
+                TextButton(onClick = {
+                    TxtChapterRules(context).parserRegex = ""
+                    txtRegex = ""
+                    txtRegexSaved = true
+                }) {
+                    Text(t("Reset"))
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
             Text(t("Selection menu actions"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))

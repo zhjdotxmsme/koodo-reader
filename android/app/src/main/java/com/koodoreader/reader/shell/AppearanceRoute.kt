@@ -138,7 +138,12 @@ fun AppearanceRoute(onBack: () -> Unit) {
                         label = readerThemeLabel(kind),
                         selected = readerTheme == kind,
                         preset = kind.builtInPreset(),
-                        onClick = { prefs.readerThemeKind = kind },
+                        onClick = {
+                            prefs.readerThemeKind = kind
+                            // D-LAY-07: with font-per-theme on, switch the
+                            // font back to the one this theme remembers.
+                            FontThemeScope.restoreForTheme(context, kind)
+                        },
                     )
                 }
             }

@@ -128,7 +128,13 @@ class TextReaderViewModel(
      * layout; the result is published on [readerViews] on the main dispatcher.
      */
     fun openAsync(location: TextLocation) {
-        if (location.chapterId.isEmpty()) return
+        // An empty anchor (loader just resolved) lands on the first chapter,
+        // mirroring what a fresh open does; never leaves the reader blank.
+        val target = if (location.chapterId.isEmpty()) {
+            loader.descriptors().firstOrNull()?.let { TextLocation(it.id, 0) } ?: return
+        } else {
+            location
+        }
         layoutJob?.cancel()
         // Snapshot taken on the main thread; recycled into the cache inside
         // the layout lock so the cache stays single-(worker)-threaded.
@@ -136,7 +142,7 @@ class TextReaderViewModel(
         layoutJob = scope.launch {
             val built = layoutMutex.withLock {
                 previous?.let { recycleToCache(it) }
-                cachedSession(location) ?: buildSession(location)
+                cachedSession(target) ?: buildSession(target)
             }
             withContext(publishDispatcher) {
                 adoptSession(built)

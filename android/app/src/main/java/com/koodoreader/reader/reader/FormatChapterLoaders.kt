@@ -20,13 +20,22 @@ object FormatChapterLoaders {
         format: String,
         file: File,
         onIndexingProgress: ((Float) -> Unit)? = null,
+        context: android.content.Context? = null,
     ): ChapterLoader =
         when (format.lowercase()) {
             "epub" -> EpubChapterLoader.open(file)
             "txt", "md", "markdown" -> {
                 val source = FileTextSource(file)
                 val guess = CharsetDetector.detect(source)
-                val index = StreamingTextIndex(source, guess).buildIndex(onProgress = onIndexingProgress)
+                // D-EDIT-01: the user's custom title regex, if configured;
+                // blank falls back to the built-in rules inside the engine.
+                val options = StreamingTextIndex.Options(
+                    parserRegex = context?.let {
+                        com.koodoreader.reader.shell.TxtChapterRules(it).parserRegex
+                    }.orEmpty(),
+                )
+                val index = StreamingTextIndex(source, guess, options)
+                    .buildIndex(onProgress = onIndexingProgress)
                 TextChapterLoader.open(source, index)
             }
             "mobi", "azw", "azw3" -> {

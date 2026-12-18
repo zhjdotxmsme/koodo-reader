@@ -130,6 +130,13 @@ class StreamingTextIndex(
         val pendingLineBytes: Int = 320,
         /** Optional charset override in place of [CharsetDetector] guess. */
         val explicitCharset: String? = null,
+        /**
+         * The user's custom chapter-title regex (D-EDIT-01), overriding the
+         * built-in title rules — the same semantics [ChapterSplitter.Options]
+         * documents: blank = built-in rules, invalid = logged and ignored
+         * (fallback to built-in, never a crash).
+         */
+        val parserRegex: String = "",
     ) {
         companion object {
             val Default = Options()
@@ -286,7 +293,7 @@ class StreamingTextIndex(
 
     private fun splitterOptions(): ChapterSplitter.Options =
         ChapterSplitter.Options(
-            parserRegex = "",
+            parserRegex = options.parserRegex,
             maxTitleLength = options.maxTitleLength,
             numericTitles = options.numericTitles,
             includePreface = options.includePreface,

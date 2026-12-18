@@ -12,6 +12,8 @@ import android.content.SharedPreferences
  */
 class ReaderFeaturePrefs(context: Context) {
 
+    private val context: Context = context.applicationContext
+
     private val sp: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -30,6 +32,9 @@ class ReaderFeaturePrefs(context: Context) {
             editor.putString(key, value)
         }
         editor.apply()
+        // D-LAY-07: with font-per-theme on, remember which font belongs to
+        // the theme it was picked in.
+        FontThemeScope.recordFont(context, state.fontKey)
     }
 
     fun register(listener: SharedPreferences.OnSharedPreferenceChangeListener) {

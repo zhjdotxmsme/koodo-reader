@@ -55,6 +55,12 @@ class ReaderSettingsStore(private val context: Context) {
     /** Write the settings. */
     suspend fun save(settings: ReaderSettings) {
         val encoded = ReaderSettingsCodec.encode(settings)
+        // D-LAY-07: keep the synchronous mirror of the font-scope switch in
+        // sync — FontThemeScope reads it from the theme/font save paths.
+        FontThemeScope.mirrorScopeFlag(
+            context,
+            settings.fontScopedToTheme,
+        )
         context.readerSettingsDataStore.edit { prefs ->
             for ((key, value) in encoded) {
                 prefs[stringPreferencesKey(key)] = value

@@ -1706,5 +1706,8 @@
   "Sleep timer": "Sleep timer",
   "Chapter end": "Chapter end",
   "Off": "Off",
-  "Indexing": "Indexing"
+  "Indexing": "Indexing",
+  "TXT chapter regex": "TXT chapter regex",
+  "Custom chapter-title rule for TXT books. Applies on reopen; blank uses the built-in rules.": "Custom chapter-title rule for TXT books. Applies on reopen; blank uses the built-in rules.",
+  "Chapter title regex": "Chapter title regex"
 }
