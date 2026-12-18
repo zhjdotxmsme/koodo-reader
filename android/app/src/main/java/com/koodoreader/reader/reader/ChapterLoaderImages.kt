@@ -37,6 +37,33 @@ fun ChapterLoader.decodeInlineImage(line: LayoutLine): Bitmap? {
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }
 
-fun ChapterLoader.loadInlineImages(lines: List<LayoutLine>): Map<String, Bitmap?> =
-    lines.filter { it.imageSrc != null }
-        .associate { line -> imageLineKey(line) to decodeInlineImage(line) }
+/**
+ * Decoded-bitmap LRU (P1 perf): the same image used to be `decodeByteArray`d
+ * on every page change — and again when the reader turned back. The cache is
+ * process-global, so the key embeds the book identity (loader file path) on
+ * top of [imageLineKey]'s spine+src: two books both containing
+ * `1:images/cover.png` must never serve each other's bitmap.
+ */
+private const val IMAGE_CACHE_BYTES = 24 * 1024 * 1024
+
+private val inlineImageCache = object : android.util.LruCache<String, Bitmap>(IMAGE_CACHE_BYTES) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+}
+
+private fun ChapterLoader.imageCacheScope(): String =
+    (this as? EpubChapterLoader)?.epubSpine?.file?.absolutePath
+        ?: "loader-${System.identityHashCode(this)}"
+
+fun ChapterLoader.loadInlineImages(lines: List<LayoutLine>): Map<String, Bitmap?> {
+    val scope = imageCacheScope()
+    return lines.filter { it.imageSrc != null }
+        .associate { line ->
+            val key = "$scope:${imageLineKey(line)}"
+            key to (inlineImageCache.get(key) ?: synchronized(inlineImageCache) {
+                // Double-checked decode: two threads may miss the same key.
+                inlineImageCache.get(key) ?: decodeInlineImage(line)?.also { bitmap ->
+                    inlineImageCache.put(key, bitmap)
+                }
+            })
+        }
+}

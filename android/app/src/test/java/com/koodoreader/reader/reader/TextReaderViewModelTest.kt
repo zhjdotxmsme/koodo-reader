@@ -13,11 +13,16 @@ import org.junit.jupiter.api.Test
 class TextReaderViewModelTest {
 
     @Test
-    fun `font change repaginates only current chapter and restores anchor`() = runTest {
+    fun `font change stores the scale and the next open repaginates with the anchor`() = runTest {
         val loader = CountingLoader(300)
         val vm = TextReaderViewModel(loader, FakeAnnotationStore(), TextMeasurers.mono())
         vm.open(TextLocation("chapter-1", 10))
+        // setFontScale only stores the input — the duplicate relayout it used
+        // to trigger (and the triple layout on screen open) is gone.
         vm.setFontScale(1.4f)
+        assertEquals(listOf("chapter-1"), loader.loaded)
+        assertEquals(10, vm.currentLocation.start)
+        vm.open(TextLocation("chapter-1", 10))
         assertEquals(listOf("chapter-1", "chapter-1"), loader.loaded)
         assertEquals(10, vm.currentLocation.start)
         vm.close()

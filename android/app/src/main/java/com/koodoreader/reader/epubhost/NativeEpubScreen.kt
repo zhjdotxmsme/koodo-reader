@@ -548,6 +548,8 @@ fun NativeEpubScreen(
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     var epubLayoutRevision by remember { mutableIntStateOf(0) }
     var opening by remember { mutableStateOf(true) }
+    // 0f..1f while a TXT/MD streaming index builds (C9); -1 = not indexing.
+    var indexingProgress by remember { mutableStateOf(-1f) }
     var openError by remember { mutableStateOf<String?>(null) }
     // 打开失败重试：ErrorState 的 onRetry 递增，作为三个 open LaunchedEffect 的
     // key，使重试重跑打开流程（换书/清错不经过这里）。
@@ -613,27 +615,33 @@ fun NativeEpubScreen(
         val density = context.resources.displayMetrics.density
         val margin = ReaderFeatureCodec.clampedMargin(features)
         val opened = withContext(Dispatchers.IO) {
-            runCatching {
-                ReaderSessionFactory.open(
-                    format = fmt,
-                    file = f,
-                    viewportWidthPx = vp.width.toFloat(),
-                    viewportHeightPx = vp.height.toFloat(),
-                    measurer = com.koodoreader.engine.layout.MemoizingTextMeasurer(
-                        AndroidTextMeasurer(
-                            density,
-                            FontManager.typefaceFor(context, features.fontKey.ifBlank { null }),
+            // "openBook" trace section: what OpenEpubBenchmark measures.
+            android.os.Trace.beginSection("openBook")
+            try {
+                runCatching {
+                    ReaderSessionFactory.open(
+                        format = fmt,
+                        file = f,
+                        viewportWidthPx = vp.width.toFloat(),
+                        viewportHeightPx = vp.height.toFloat(),
+                        measurer = com.koodoreader.engine.layout.MemoizingTextMeasurer(
+                            AndroidTextMeasurer(
+                                density,
+                                FontManager.typefaceFor(context, features.fontKey.ifBlank { null }),
+                            ),
                         ),
-                    ),
-                    // The typography comes from one object, so the four
-                    // margins, the column gap and the alignment reach the
-                    // engine instead of being lost on the way.
-                    options = ReaderTypography.paginatorOptions(
-                        density = density,
-                        settings = readerSettings,
-                    ),
-                    progressiveEpub = fmt.equals("epub", ignoreCase = true),
-                )
+                        // The typography comes from one object, so the four
+                        // margins, the column gap and the alignment reach the
+                        // engine instead of being lost on the way.
+                        options = ReaderTypography.paginatorOptions(
+                            density = density,
+                            settings = readerSettings,
+                        ),
+                        progressiveEpub = fmt.equals("epub", ignoreCase = true),
+                    )
+                }
+            } finally {
+                android.os.Trace.endSection()
             }
         }
         opened.exceptionOrNull()?.let { err ->
@@ -666,12 +674,24 @@ fun NativeEpubScreen(
         }
         opening = true
         openError = null
+        indexingProgress = if (fmt.equals("txt", true) || fmt.equals("md", true) ||
+            fmt.equals("markdown", true)
+        ) 0f else -1f
         val prevLoader = chapterLoader
         val opened = withContext(Dispatchers.IO) {
-            runCatching {
-                FormatChapterLoaders.open(fmt, f)
+            // Same "openBook" section: the native-text track's open cost.
+            android.os.Trace.beginSection("openBook")
+            try {
+                runCatching {
+                    FormatChapterLoaders.open(fmt, f) { progress ->
+                        indexingProgress = progress
+                    }
+                }
+            } finally {
+                android.os.Trace.endSection()
             }
         }
+        indexingProgress = -1f
         opened.exceptionOrNull()?.let { err ->
             AppLog.e("NativeEpub", "chapter loader open failed: ${f.name}", err)
             openError = err.message ?: err.javaClass.simpleName
@@ -2102,14 +2122,32 @@ fun NativeEpubScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    // P9-anr (round-2): 分页期间显示进度条，UI 线程保持响应
+                    // P9-anr (round-2): 分页期间显示进度条，UI 线程保持响应。
+                    // TXT 建索引时（C9）用百分比取代无限转圈。
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator()
-                        Spacer(Modifier.height(16.dp))
-                        Text(
-                            t("Loading"),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        if (indexingProgress >= 0f) {
+                            Text(
+                                text = "${t("Indexing")} ${(indexingProgress * 100).toInt()}%",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            androidx.compose.ui.viewinterop.AndroidView(
+                                factory = { ctx ->
+                                    android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                                        max = 100
+                                    }
+                                },
+                                update = { bar -> bar.progress = (indexingProgress * 100).toInt() },
+                                modifier = Modifier.fillMaxWidth(0.6f),
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                t("Loading"),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
                     }
                 }
                 session == null -> Box(

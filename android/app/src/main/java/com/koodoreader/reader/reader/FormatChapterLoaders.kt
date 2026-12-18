@@ -11,13 +11,22 @@ import java.io.File
 
 object FormatChapterLoaders {
 
-    fun open(format: String, file: File): ChapterLoader =
+    /**
+     * Opens a [ChapterLoader]. [onIndexingProgress] (0f..1f) receives coarse
+     * progress of the TXT/MD streaming index build — the only open path long
+     * enough to warrant a progress display.
+     */
+    fun open(
+        format: String,
+        file: File,
+        onIndexingProgress: ((Float) -> Unit)? = null,
+    ): ChapterLoader =
         when (format.lowercase()) {
             "epub" -> EpubChapterLoader.open(file)
             "txt", "md", "markdown" -> {
                 val source = FileTextSource(file)
                 val guess = CharsetDetector.detect(source)
-                val index = StreamingTextIndex(source, guess).buildIndex()
+                val index = StreamingTextIndex(source, guess).buildIndex(onProgress = onIndexingProgress)
                 TextChapterLoader.open(source, index)
             }
             "mobi", "azw", "azw3" -> {

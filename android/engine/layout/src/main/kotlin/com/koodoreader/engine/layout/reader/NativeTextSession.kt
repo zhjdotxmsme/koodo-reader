@@ -57,6 +57,27 @@ class NativeTextSession(
         pageIndex = pageIndexAt(current, location.start)
     }
 
+    /**
+     * Moves the viewport anchor to [location] **without re-laying-out**: the
+     * chapter layout is already in memory (cache hit), so only the landing
+     * page is re-derived. The anchor is preserved verbatim like [openAt].
+     */
+    fun seek(location: TextLocation) {
+        require(location.chapterId == current.chapterId) {
+            "seek(${location.chapterId}) on chapter ${current.chapterId}"
+        }
+        current = current.copy(location = location)
+        pageIndex = pageIndexAt(current, location.start)
+    }
+
+    /** True when the viewport shows the chapter's last page. */
+    val atChapterEnd: Boolean
+        get() = pageIndex >= current.layout.pages.size - 1
+
+    /** True when the viewport shows the chapter's first page. */
+    val atChapterStart: Boolean
+        get() = pageIndex <= 0
+
     private fun pageIndexAt(frame: ReaderFrame, start: Int): Int {
         if (frame.layout.pages.isEmpty()) return 0
         for (index in frame.layout.pages.indices) {

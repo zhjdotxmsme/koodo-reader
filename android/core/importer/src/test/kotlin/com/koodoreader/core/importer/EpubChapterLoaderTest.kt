@@ -32,6 +32,18 @@ class EpubChapterLoaderTest {
     }
 
     @Test
+    fun `repeated loads of the same chapter hit the memo`() {
+        val epub = multiChapterEpub(chapters = 3)
+        EpubChapterLoader.open(epub).use { loader ->
+            val id = loader.descriptors().first().id
+            val first = loader.load(id)
+            assertEquals(first, loader.load(id))
+            assertEquals(first, loader.load(id))
+            assertEquals(1, loader.chapterReadCount(), 'revisits must be served from the memo')
+        }
+    }
+
+    @Test
     fun `resource path cannot escape package`() {
         assertNull(EpubResourceLoader.resolve("OEBPS/ch1.xhtml", "../../outside.png"))
         assertEquals(

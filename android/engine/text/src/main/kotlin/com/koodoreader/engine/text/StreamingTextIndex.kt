@@ -138,9 +138,21 @@ class StreamingTextIndex(
 
     // ------------------------------------------------------------------ API --
 
-    fun buildIndex(): TextChapterIndex {
+    /**
+     * Builds the index. [onProgress] (0f..1f) reports coarse progress during
+     * the two passes (span scan + per-span decode) so a 100 MB TXT can show
+     * "indexing x%" instead of a spinner with no sense of time; `null` keeps
+     * the old silent behaviour.
+     */
+    fun buildIndex(onProgress: ((Float) -> Unit)? = null): TextChapterIndex {
         val charset = resolveCharset(charsetGuess.charset, options)
-        val spans = scanSpans(charset)
+        onProgress?.invoke(0f)
+        val totalBytes = runCatching { source.length }.getOrNull() ?: -1L
+        val spans = scanSpans(charset) { scanned ->
+            if (onProgress != null && totalBytes > 0) {
+                onProgress((scanned.toFloat() / totalBytes).coerceIn(0f, 0.7f))
+            }
+        }
         var charPos = 0
         val out = ArrayList<TextChapterSpan>(spans.size)
         spans.forEachIndexed { i, s ->
@@ -162,13 +174,18 @@ class StreamingTextIndex(
                 preface = s.preface,
             )
             charPos += text.length
+            if (onProgress != null) {
+                onProgress(0.7f + 0.3f * ((i + 1).toFloat() / spans.size))
+            }
         }
+        onProgress?.invoke(1f)
         return TextChapterIndex(out, charset.name(), charsetGuess.bomLength)
     }
 
+
     // ------------------------------------------------------------- scanning --
 
-    private fun scanSpans(charset: java.nio.charset.Charset): List<Span> {
+    private fun scanSpans(charset: java.nio.charset.Charset, onScanned: (Long) -> Unit = {}): List<Span> {
         val out = ArrayList<Span>()
         var currentTitle: String? = null
         var currentByteStart = 0L
@@ -243,6 +260,7 @@ class StreamingTextIndex(
             }
             append(raw, segmentStart, raw.size)
             offset += raw.size
+            onScanned(offset)
         }
         if (line.isNotEmpty() || lineTooLong) onLineEnd(length)
 

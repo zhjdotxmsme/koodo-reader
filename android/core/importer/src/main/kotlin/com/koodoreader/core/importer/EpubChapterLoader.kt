@@ -24,6 +24,17 @@ class EpubChapterLoader private constructor(
 
     fun chapterReadCount(): Int = chapterReads
 
+    // Chapter memo (P1 perf): a laid-out chapter used to be re-read from the
+    // zip and re-flattened on every load — the session crosses a chapter
+    // boundary forward AND back, and the TTS highlight pass loads the current
+    // chapter too. A small LRU keeps the last few SpineItems; `chapterReads`
+    // still counts only real parses.
+    private val loadedChapters = object : LinkedHashMap<String, SpineItem>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SpineItem>): Boolean =
+            size > MEMO_SIZE
+    }
+    private val memoLock = Any()
+
     override fun descriptors(): List<ChapterDescriptor> =
         spine.chapters.mapIndexed { order, chapter ->
             val label = labels[chapter.href.lowercase()] ?: chapter.href.substringAfterLast('/')
@@ -35,22 +46,24 @@ class EpubChapterLoader private constructor(
             )
         }
 
-    override fun load(id: String): SpineItem {
-        val order = orderOf(id)
-        val chapter = spine.chapters[order]
-        chapterReads++
-        val html = spine.readChapter(order).orEmpty()
-        val blocks = HtmlFlattener.DEFAULT.flatten(
-            html = html,
-            spineIndex = order + 1,
-            href = chapter.href,
-        ).blocks
-        return SpineItem(
-            index = order,
-            href = chapter.href,
-            title = labels[chapter.href.lowercase()],
-            blocks = blocks,
-        )
+    override fun load(id: String): SpineItem = synchronized(memoLock) {
+        loadedChapters.getOrPut(id) {
+            val order = orderOf(id)
+            val chapter = spine.chapters[order]
+            chapterReads++
+            val html = spine.readChapter(order).orEmpty()
+            val blocks = HtmlFlattener.DEFAULT.flatten(
+                html = html,
+                spineIndex = order + 1,
+                href = chapter.href,
+            ).blocks
+            SpineItem(
+                index = order,
+                href = chapter.href,
+                title = labels[chapter.href.lowercase()],
+                blocks = blocks,
+            )
+        }
     }
 
     override fun close() = spine.close()
@@ -81,6 +94,9 @@ class EpubChapterLoader private constructor(
                 opf.contains("pre-paginated", ignoreCase = true)
             return if (fixed) EpubLayoutKind.FIXED_LAYOUT else EpubLayoutKind.REFLOWABLE
         }
+
+        /** Chapters kept flattened (current + neighbours). */
+        private const val MEMO_SIZE = 4
     }
 
     private fun chapterId(order: Int, idref: String): String =

@@ -27,6 +27,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -141,11 +142,11 @@ fun AppearanceSection(
                 "${t("Font size")} · ${ReaderFeatureCodec.fontSizePx(ReaderFeatureState(fontScale = fontScale)).toInt()} px",
                 style = MaterialTheme.typography.titleMedium,
             )
-            Slider(
+            DebouncedSlider(
                 value = fontScale.coerceIn(
                     ReaderFeatureCodec.FONT_SCALE_MIN, ReaderFeatureCodec.FONT_SCALE_MAX,
                 ),
-                onValueChange = { raw ->
+                onPreview = { raw ->
                     // One stop per whole pixel of the 17px default: a fractional
                     // body size makes the CJK cell grid and the glyph advances
                     // disagree, and the reader cannot dial the value back.
@@ -153,8 +154,9 @@ fun AppearanceSection(
                     if (snapped != fontScale) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
-                    onFontScale(snapped)
+                    snapped
                 },
+                onCommit = onFontScale,
                 valueRange = ReaderFeatureCodec.FONT_SCALE_MIN..ReaderFeatureCodec.FONT_SCALE_MAX,
                 steps = FONT_SIZE_STEPS,
             )
@@ -163,17 +165,18 @@ fun AppearanceSection(
                     "${t("Line height")} · ${"%.2f".format(lineHeight)}",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Slider(
+                DebouncedSlider(
                     value = lineHeight.coerceIn(
                         ReaderFeatureCodec.LINE_HEIGHT_MIN, ReaderFeatureCodec.LINE_HEIGHT_MAX,
                     ),
-                    onValueChange = { raw ->
+                    onPreview = { raw ->
                         val snapped = ReaderFeatureCodec.snappedLineHeight(raw)
                         if (snapped != lineHeight) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
-                        onLineHeight(snapped)
+                        snapped
                     },
+                    onCommit = onLineHeight,
                     valueRange = ReaderFeatureCodec.LINE_HEIGHT_MIN..ReaderFeatureCodec.LINE_HEIGHT_MAX,
                     steps = LINE_HEIGHT_STEPS,
                 )
@@ -181,18 +184,19 @@ fun AppearanceSection(
                     "${t("Letter spacing")} · ${"%.2f".format(letterSpacingSp)}",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Slider(
+                DebouncedSlider(
                     value = letterSpacingSp.coerceIn(
                         ReaderFeatureCodec.LETTER_SPACING_MIN,
                         ReaderFeatureCodec.LETTER_SPACING_MAX,
                     ),
-                    onValueChange = { raw ->
+                    onPreview = { raw ->
                         val snapped = ReaderFeatureCodec.snappedLetterSpacing(raw)
                         if (snapped != letterSpacingSp) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
-                        onLetterSpacing(snapped)
+                        snapped
                     },
+                    onCommit = onLetterSpacing,
                     valueRange = ReaderFeatureCodec.LETTER_SPACING_MIN..ReaderFeatureCodec.LETTER_SPACING_MAX,
                     steps = LETTER_SPACING_STEPS,
                 )
@@ -418,9 +422,10 @@ fun AdvancedSection(
         }
         Text(t("Paragraph spacing"), style = MaterialTheme.typography.labelLarge)
         val paragraphGap = ReaderFeatureCodec.effectiveParagraphSpacingDp(state)
-        Slider(
+        DebouncedSlider(
             value = paragraphGap.coerceIn(ReaderFeatureCodec.PARAGRAPH_SPACING_MIN, ReaderFeatureCodec.PARAGRAPH_SPACING_MAX),
-            onValueChange = { onChange(state.copy(paragraphSpacingPx = it)) },
+            onPreview = { it },
+            onCommit = { onChange(state.copy(paragraphSpacingPx = it)) },
             valueRange = ReaderFeatureCodec.PARAGRAPH_SPACING_MIN..ReaderFeatureCodec.PARAGRAPH_SPACING_MAX,
             // 4dp increments: a continuous slider cannot be dragged back to the
             // value the reader just liked, and the gap only matters in steps.
@@ -652,4 +657,52 @@ fun HeaderChromeSection(
             }
         }
     }
+}
+
+/**
+ * A slider whose drag previews instantly but **commits** at most once per
+ * [commitDelayMs] (and immediately on release).
+ *
+ * Why: the typography sliders re-trigger the reader's LaunchedEffect keys on
+ * every snapped tick, and each commit used to cost a full synchronous
+ * re-layout — a 14→22px drag meant up to 8 relayouts inside one gesture. The
+ * preview updates the thumb position in real time; the (now off-main-thread)
+ * relayout only runs after the value settles.
+ */
+@Composable
+private fun DebouncedSlider(
+    value: Float,
+    onPreview: (Float) -> Float,
+    onCommit: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    steps: Int = 0,
+    enabled: Boolean = true,
+    commitDelayMs: Long = 250,
+) {
+    // Null = showing the external value; non-null = dragging, uncommitted.
+    var pending by remember { mutableStateOf<Float?>(null) }
+    val shown = pending ?: value
+    // Debounced commit: a new preview during the window restarts the timer,
+    // so a continuous drag commits once, at the end.
+    LaunchedEffect(pending) {
+        val v = pending ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(commitDelayMs)
+        onCommit(v)
+        if (pending == v) pending = null
+    }
+    Slider(
+        value = shown.coerceIn(valueRange.start, valueRange.endInclusive),
+        onValueChange = { pending = onPreview(it) },
+        onValueChangeFinished = {
+            pending?.let { v ->
+                onCommit(v)
+                pending = null
+            }
+        },
+        valueRange = valueRange,
+        steps = steps,
+        enabled = enabled,
+        modifier = modifier,
+    )
 }

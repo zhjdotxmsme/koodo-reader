@@ -20,6 +20,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,7 +100,9 @@ fun NativeTextReaderScreen(
     val viewModel = remember(loader, measurer) {
         TextReaderViewModel(loader, annotationStore, measurer)
     }
-    var readerView by remember { mutableStateOf<ReaderView?>(null) }
+    // Published by the view model after each layout (background pagination):
+    // the single source the screen renders from — no manual re-reads.
+    val readerView by viewModel.readerViews.collectAsState()
 
     BoxWithConstraints(
         modifier
@@ -127,13 +130,21 @@ fun NativeTextReaderScreen(
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         LaunchedEffect(widthPx, heightPx, initialLocation, scrolled, fontScale, layoutOptions) {
             if (widthPx <= 0f || heightPx <= 0f) return@LaunchedEffect
+            // Inputs only — the single open below is the one layout (the old
+            // code opened up to three times here: setViewport internally, then
+            // open(), then setFontScale again).
             viewModel.setViewport(widthPx, heightPx)
             viewModel.setLayoutOptions(layoutOptions)
             viewModel.setRenderMode(if (scrolled) PageRenderMode.SCROLL else PageRenderMode.PAGED)
-            viewModel.open(initialLocation)
-            if (fontScale != 1f) viewModel.setFontScale(fontScale)
-            readerView = viewModel.readerView()
+            viewModel.setFontScale(fontScale)
+            viewModel.openAsync(initialLocation)
+        }
+        // One callback per published layout (open, turn, chapter cross).
+        LaunchedEffect(readerView) {
+            val view = readerView ?: return@LaunchedEffect
             onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
+            // Idle after a layout: warm the neighbouring chapters' cache.
+            if (view.mode == PageRenderMode.PAGED) viewModel.prefetchNeighbors()
         }
 
         androidx.compose.runtime.DisposableEffect(viewModel) {
@@ -141,15 +152,13 @@ fun NativeTextReaderScreen(
         }
 
         androidx.compose.runtime.DisposableEffect(viewModel, control, loader) {
-            fun syncAfterNav() {
-                readerView = viewModel.readerView()
-                onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
-            }
-            control?.goPrevious = { viewModel.goPrevious(); syncAfterNav() }
-            control?.goNext = { viewModel.goNext(); syncAfterNav() }
+            // In-chapter turns are synchronous in the view model; the flow
+            // publication drives the render, so nothing to re-read here. A
+            // chapter-crossing turn publishes after the new layout lands.
+            control?.goPrevious = { viewModel.goPrevious() }
+            control?.goNext = { viewModel.goNext() }
             control?.jumpTo = { loc ->
-                viewModel.open(loc)
-                syncAfterNav()
+                viewModel.openAsync(loc)
             }
             control?.chapterLabel = {
                 ChapterLoaderProgress.chapterBarLabel(loader, viewModel.currentLocation.chapterId)
@@ -195,9 +204,7 @@ fun NativeTextReaderScreen(
                     viewModel = tocViewModel,
                     currentChapterId = viewModel.currentLocation.chapterId,
                     onJump = { id ->
-                        viewModel.open(TextLocation(id, 0))
-                        readerView = viewModel.readerView()
-                        onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
+                        viewModel.openAsync(TextLocation(id, 0))
                     },
                     onClose = { sidebarOpen = false },
                 )
@@ -225,8 +232,6 @@ fun NativeTextReaderScreen(
                         // it runs, not when it is requested).
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (forward) viewModel.goNext() else viewModel.goPrevious()
-                        readerView = viewModel.readerView()
-                        onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
                     },
                 )
                 // The turn is drawn by hand, so the old page and the new page
@@ -309,8 +314,6 @@ fun NativeTextReaderScreen(
                             // now or is queued behind a running animation.
                             if (turnController.request(forward)) {
                                 if (forward) viewModel.goNext() else viewModel.goPrevious()
-                                readerView = viewModel.readerView()
-                                onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
                             }
                         },
                         onToggleChrome = onToggleChrome,
