@@ -61,12 +61,31 @@ class TextRuleEngine(
             }
 
             val replacement = if (rule.type == TextRule.TYPE_DELETE) "" else rule.replacement
-            current = try {
-                regex.replace(current, escapeReplacement(replacement, rule.isRegex))
-            } catch (e: Exception) {
-                warnings += "rule '${rule.id}': replacement failed " +
-                    "(${e.message ?: e::class.simpleName}) skipped"
-                current
+            current = if (rule.isRegex && replacement.contains("\${")) {
+                // D-EDIT-02 arithmetic: ${+N} / ${-N} offsets capture group 1.
+                // Kotlin's MatchResult gives typed groups, so the expansion is
+                // done per-match instead of on a flat replacement string.
+                try {
+                    regex.replace(current) { m ->
+                        expandArithmetic(
+                            escapeReplacement(replacement, isRegex = true)
+                                .replace("\\$", "$"),
+                            m.groupValues,
+                        )
+                    }
+                } catch (e: Exception) {
+                    warnings += "rule '${rule.id}': replacement failed " +
+                        "(${e.message ?: e::class.simpleName}) skipped"
+                    current
+                }
+            } else {
+                try {
+                    regex.replace(current, escapeReplacement(replacement, rule.isRegex))
+                } catch (e: Exception) {
+                    warnings += "rule '${rule.id}': replacement failed " +
+                        "(${e.message ?: e::class.simpleName}) skipped"
+                    current
+                }
             }
         }
         return Result(current, warnings)
@@ -105,4 +124,23 @@ class TextRuleEngine(
         }
         return sb.toString()
     }
+
+    /**
+     * D-EDIT-02 arithmetic in regex replacements: `${+N}` / `${-N}` takes the
+     * FIRST capture group's number, adds/subtracts N and emits the result —
+     * the common form of Reeden's "arithmetic in replacement" (e.g.
+     * `第(\d+)章` → `第${+1}章` renumbers every chapter by one). Surrounding
+     * text is kept as-is; a non-numeric group emits the token untouched.
+     */
+    private fun expandArithmetic(replacement: String, groups: List<String>): String {
+        if (!replacement.contains("\${")) return replacement
+        return ARITHMETIC_TOKEN.replace(replacement) { match ->
+            val op = match.groupValues[1]
+            val delta = match.groupValues[2].toInt()
+            val base = groups.getOrNull(0)?.toLongOrNull() ?: return@replace match.value
+            (if (op == "+") base + delta else base - delta).toString()
+        }
+    }
+
+    private val ARITHMETIC_TOKEN = Regex("""\$\{([+-])(\d+)\}""")
 }

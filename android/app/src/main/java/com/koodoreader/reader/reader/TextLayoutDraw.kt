@@ -12,6 +12,24 @@ import kotlin.math.min
 
 internal object TextLayoutDraw {
 
+    // Per-line Paint cache (keyed by textSize, colour set per line): a page
+    // turn redraws every line and used to allocate a fresh Paint per line per
+    // frame — GC churn exactly during the animation.
+    private val paints = HashMap<Float, android.graphics.Paint>(8)
+
+    // Highlight-band Paint, colour set per use (cheap next to allocation).
+    private val bandPaint = android.graphics.Paint().apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    private val tickPaint = android.graphics.Paint().apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+
+    private fun paintFor(textSize: Float): android.graphics.Paint =
+        paints.getOrPut(textSize) {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        }
+
     /**
      * @param highlightColor the 30%-alpha band behind the line, or null.
      * @param sidemarkColor the page-margin tick for that same highlight, or
@@ -50,16 +68,13 @@ internal object TextLayoutDraw {
             return
         }
         if (highlightColor != null) {
-            val bg = android.graphics.Paint().apply {
-                color = highlightColor.toInt()
-                style = android.graphics.Paint.Style.FILL
-            }
+            bandPaint.color = highlightColor.toInt()
             canvas.drawRect(
                 line.x - 2f,
                 line.y,
                 line.rightPx + 2f,
                 line.y + line.height,
-                bg,
+                bandPaint,
             )
             if (sidemarkColor != null) {
                 SidemarkGeometry.tickLeftPxOrNull(
@@ -69,21 +84,18 @@ internal object TextLayoutDraw {
                     rtl = rtl,
                     pageWidthPx = pageWidthPx,
                 )?.let { left ->
-                    val tick = android.graphics.Paint().apply {
-                        color = sidemarkColor.toInt()
-                        style = android.graphics.Paint.Style.FILL
-                    }
+                    tickPaint.color = sidemarkColor.toInt()
                     canvas.drawRect(
                         left,
                         line.y,
                         left + SidemarkGeometry.WIDTH_PX,
                         line.y + line.height,
-                        tick,
+                        tickPaint,
                     )
                 }
             }
         }
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        val paint = paintFor(line.fontSizePx).apply {
             color = textColor.toArgb()
             textSize = line.fontSizePx
         }

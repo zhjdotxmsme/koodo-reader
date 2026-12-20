@@ -1741,5 +1741,8 @@
   "DoKit debug panel (layout, views, CPU, memory)": "DoKit 调试面板（布局、视图、CPU、内存）",
   "System": "系统",
   "Built-in": "内置",
-  "A custom page colour is overriding the theme": "自定义页面颜色正在覆盖主题"
+  "A custom page colour is overriding the theme": "自定义页面颜色正在覆盖主题",
+  "Switch to minimal view": "切换到极简视图",
+  "Switch to spine view": "切换到书脊视图",
+  "Regex mode (keeps group references, supports inline case folding)": "正则模式（保留分组引用，支持内联忽略大小写）"
 }

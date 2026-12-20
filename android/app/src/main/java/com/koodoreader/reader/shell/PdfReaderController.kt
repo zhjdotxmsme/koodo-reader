@@ -158,6 +158,7 @@ class PdfReaderController(
 
     fun close() {
         renderJob?.cancel()
+        pageCache.clear()
         runCatching { bridge.close() }
     }
 
@@ -204,6 +205,18 @@ class PdfReaderController(
         val scale = pdfRenderScale.coerceIn(0.5f, 1f)
         val target = (viewportPx * state.zoom * scale).toInt().coerceIn(MIN_RENDER_PX, MAX_RENDER_PX)
         val crop = cropMarginPx.coerceAtLeast(0)
+
+        // Cache hit: the page was rendered at these exact settings before.
+        val key = cacheKey(page, target, crop)
+        val cached = pageCache[key]
+        if (cached != null && (!force || page != renderedPage)) {
+            renderedPage = page
+            renderedWidth = target
+            renderedCrop = crop
+            state = state.copy(rendering = false, pageImage = cached)
+            return
+        }
+
         if (!force && page == renderedPage && target == renderedWidth && crop == renderedCrop) return
         renderedPage = page
         renderedWidth = target
@@ -221,7 +234,14 @@ class PdfReaderController(
                 left to right
             }
             // A newer page/zoom superseded this render while it was in flight.
-            if (page != state.page || target != renderedWidth || crop != renderedCrop) return@launch
+            if (page != state.page || target != renderedWidth || crop != renderedCrop) {
+                // Still cache it: the reader is likely to come back to this page.
+                cachePut(page, target, crop, bitmap)
+                if (companion != null) cachePut(page + 1, target, crop, companion)
+                return@launch
+            }
+            cachePut(page, target, crop, bitmap)
+            if (companion != null) cachePut(page + 1, target, crop, companion)
             state = state.copy(
                 rendering = false,
                 pageImage = bitmap ?: state.pageImage,
@@ -260,6 +280,31 @@ class PdfReaderController(
     private var renderedPage = -1
     private var renderedWidth = -1
     private var renderedCrop = -1
+
+    // ── page bitmap cache ───────────────────────────────────────────────────
+    //
+    // Turning back to a page used to re-render it from scratch (a full pdf.js
+    // raster + decode). A small LRU keyed by (page, render width, crop) keeps
+    // the last few pages: width and crop are part of the key, so a zoom or
+    // margin change naturally misses and re-renders. The current page is NOT
+    // in the cache (it lives in [PdfReaderUiState.pageImage]); entries are
+    // filled as the reader walks pages forward and back.
+    private val pageCache = object : LinkedHashMap<String, ImageBitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>): Boolean =
+            size > PAGE_CACHE_SIZE
+    }
+
+    private fun cacheKey(page: Int, width: Int, crop: Int) = "p$page-w$width-c$crop"
+
+    /** Stores a finished page bitmap (both pages of a spread). */
+    private fun cachePut(page: Int, width: Int, crop: Int, bitmap: ImageBitmap?) {
+        if (bitmap != null) {
+            pageCache[cacheKey(page, width, crop)] = bitmap
+            while (pageCache.size > PAGE_CACHE_SIZE) {
+                pageCache.remove(pageCache.keys.first())
+            }
+        }
+    }
 
     // ── outline ──────────────────────────────────────────────────────────────
 
@@ -388,6 +433,9 @@ class PdfReaderController(
         /** Render bounds: below ~240 px text is unreadable, above ~3000 px the bridge payload hurts. */
         const val MIN_RENDER_PX = 240
         const val MAX_RENDER_PX = 3000
+
+        /** Pages kept as rendered bitmaps (current + neighbours). */
+        const val PAGE_CACHE_SIZE = 5
 
         /** Share exports are 2× the longest page side (print-quality without bloating the share). */
         const val EXPORT_WIDTH_PX = 2048

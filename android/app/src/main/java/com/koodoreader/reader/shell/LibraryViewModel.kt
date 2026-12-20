@@ -102,6 +102,8 @@ data class ShelfUiState(
     val viewGrid: Boolean = true,
     /** Grid shows covers alone, no title/author lines (readest parity). */
     val coverOnly: Boolean = false,
+    /** "grid" | "minimal" | "list" — the shelf view (D-SHELF-02). */
+    val viewMode: String = "grid",
     /** How the shelf is partitioned into sections (readest's group-by). */
     val groupBy: GroupBy = GroupBy.NONE,
     val favorites: Set<String> = emptySet(),
@@ -302,6 +304,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 ?: SortOrder.of(SortSpec(prefs.sortField, prefs.sortAscending)),
             viewGrid = prefs.viewGrid,
             coverOnly = prefs.coverOnly,
+            viewMode = prefs.viewMode,
             groupBy = prefs.groupBy,
             favorites = prefs.favorites(),
             trashed = prefs.trashed(),
@@ -541,6 +544,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setViewGrid(grid: Boolean) = updateShelf { it.copy(viewGrid = grid) }
 
+    fun setViewMode(mode: String) = updateShelf { it.copy(viewMode = mode) }
+
     fun setCoverOnly(coverOnly: Boolean) = updateShelf { it.copy(coverOnly = coverOnly) }
 
     fun setFavoritesOnly(only: Boolean) = updateShelf { it.copy(favoritesOnly = only) }
@@ -693,6 +698,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         prefs.groupBy = next.groupBy
         prefs.viewGrid = next.viewGrid
         prefs.coverOnly = next.coverOnly
+        prefs.viewMode = next.viewMode
     }
 
 

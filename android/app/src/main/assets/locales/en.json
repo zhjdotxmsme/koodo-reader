@@ -1717,5 +1717,8 @@
   "DoKit debug panel (layout, views, CPU, memory)": "DoKit debug panel (layout, views, CPU, memory)",
   "System": "System",
   "Built-in": "Built-in",
-  "A custom page colour is overriding the theme": "A custom page colour is overriding the theme"
+  "A custom page colour is overriding the theme": "A custom page colour is overriding the theme",
+  "Switch to minimal view": "Switch to minimal view",
+  "Switch to spine view": "Switch to spine view",
+  "Regex mode (keeps group references, supports inline case folding)": "Regex mode (keeps group 1 references, supports inline case folding)"
 }

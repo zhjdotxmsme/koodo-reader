@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -1177,6 +1178,9 @@ fun NativeEpubScreen(
     var aiQuestion by remember { mutableStateOf("") }
     var aiAnswer by remember { mutableStateOf("") }
     var aiBusy by remember { mutableStateOf(false) }
+    // The in-flight AI request; cancelling it stops the stream/HTTP call
+    // (D-AI-02: 生成中可取消).
+    var aiJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showNoteDialog by remember { mutableStateOf(false) }
     var noteText by remember { mutableStateOf("") }
     // P1-12: which secondary actions the selection menu offers. Read once per
@@ -1675,7 +1679,7 @@ fun NativeEpubScreen(
         else (0 until s.chapterCount).lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
         val excerpt = s.chapterText(idx).take(6_000)
         val assistant = AiAssistant(AiModelPrefs(context).load(), AppHttpTransport())
-        readerScope.launch {
+        aiJob = readerScope.launch {
             aiBusy = true
             val out = if (summarize) {
                 assistant.summarize(excerpt)
@@ -1689,6 +1693,13 @@ fun NativeEpubScreen(
             }
             aiBusy = false
         }
+    }
+
+    /** Cancels the in-flight AI request (D-AI-02). */
+    fun cancelAi() {
+        aiJob?.cancel()
+        aiJob = null
+        aiBusy = false
     }
 
     fun selectionOffsetAt(offset: androidx.compose.ui.geometry.Offset): Int? {
@@ -2267,6 +2278,9 @@ fun NativeEpubScreen(
                         controller = turnController,
                         next = {
                     val pageLines = session?.pageLines(currentPage) ?: emptyList()
+                    // Computed once per turn (the host lambda runs on turn
+                    // frames, not every frame), NOT inside remember: this
+                    // trailing lambda is not a composable context.
                     val pageHighlights: Map<Int, Long> = pageHighlightsFor(
                         bookNotes = bookNotes,
                         session = session,
@@ -3127,7 +3141,22 @@ fun NativeEpubScreen(
                         label = { Text(t("Ask a question")) },
                     )
                     Spacer(Modifier.height(8.dp))
-                    if (aiBusy) CircularProgressIndicator()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (aiBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .height(20.dp)
+                                    .width(20.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            TextButton(
+                                onClick = { cancelAi() },
+                                modifier = Modifier.koodoPressScale(),
+                            ) {
+                                Text(t("Cancel"))
+                            }
+                        }
+                    }
                     if (aiAnswer.isNotBlank()) {
                         Text(
                             if (aiAnswer == "Configure an AI service") t("Configure an AI service") else aiAnswer,

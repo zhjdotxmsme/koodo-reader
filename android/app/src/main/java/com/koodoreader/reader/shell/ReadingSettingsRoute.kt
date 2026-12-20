@@ -531,6 +531,16 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text(t("Text rules"), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
+            // D-EDIT-02: regex mode keeps $1 group references and supports
+            // inline case folding ((?i)); plain mode escapes $ literally.
+            var regexMode by remember { mutableStateOf(false) }
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                androidx.compose.material3.Checkbox(
+                    checked = regexMode,
+                    onCheckedChange = { regexMode = it },
+                )
+                Text(t("Regex mode (keeps group references, supports inline case folding)"))
+            }
             OutlinedTextField(
                 value = pattern,
                 onValueChange = { pattern = it },
@@ -554,6 +564,7 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                         id = System.currentTimeMillis().toString(),
                         pattern = p,
                         replacement = replacement,
+                        isRegex = regexMode,
                     )
                     pattern = ""
                     replacement = ""
@@ -566,7 +577,8 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "${rule.pattern} → ${rule.replacement}",
+                        (if (rule.isRegex) "(regex) " else "") +
+                            "${rule.pattern} → ${rule.replacement}",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                     )

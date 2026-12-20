@@ -288,7 +288,7 @@ fun BookListRow(
 }
 
 /** Tri-state cover resolution: shimmer while decoding, art once ready. */
-private sealed interface CoverState {
+internal sealed interface CoverState {
     data object Loading : CoverState
     data class Ready(val painter: BitmapPainter) : CoverState
     data object Failed : CoverState
@@ -302,7 +302,7 @@ private sealed interface CoverState {
  * draws its deterministic placeholder.
  */
 @Composable
-private fun rememberCoverState(
+internal fun rememberCoverState(
     cover: String?,
     seed: String,
     coverVersion: Int,

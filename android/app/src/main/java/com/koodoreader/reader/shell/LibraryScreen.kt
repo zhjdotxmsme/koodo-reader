@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -35,6 +37,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -75,6 +78,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -403,8 +407,23 @@ fun LibraryScreen(
                                 modifier = Modifier.koodoPressScale(),
                             )
                             DropdownMenuItem(
-                                text = { Text(if (shelf.viewGrid) t("Switch to list view") else t("Switch to grid view")) },
-                                onClick = { viewModel.setViewGrid(!shelf.viewGrid); menuOpen = false },
+                                text = { Text(t("Switch to list view")) },
+                                onClick = { viewModel.setViewMode("list"); menuOpen = false },
+                                modifier = Modifier.koodoPressScale(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(t("Switch to minimal view")) },
+                                onClick = { viewModel.setViewMode("minimal"); menuOpen = false },
+                                modifier = Modifier.koodoPressScale(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(t("Switch to spine view")) },
+                                onClick = { viewModel.setViewMode("spine"); menuOpen = false },
+                                modifier = Modifier.koodoPressScale(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(t("Switch to grid view")) },
+                                onClick = { viewModel.setViewMode("grid"); menuOpen = false },
                                 modifier = Modifier.koodoPressScale(),
                             )
                             DropdownMenuItem(
@@ -691,6 +710,154 @@ fun LibraryScreen(
                         showImport = true,
                         onImportClick = { filesLauncher.launch(arrayOf("*/*")) },
                     )
+                }
+            } else if (shelf.viewMode == "spine") {
+                // 书脊视图（D-SHELF-03）：每本书一根竖直书脊，厚度按字数映射
+                //（像真实书架），点击开书。厚度映射书脊的字符数（DB 已有的
+                // totalChars，稳定的每书测量值）。
+                val spineWidths = remember(groups) {
+                    groups.flatMap { g -> g.books }.associate { book ->
+                        val chars = book.totalChars ?: 0
+                        book.key to (36 + ((chars % 400_000) / 400_000f * 40f))
+                            .toInt().coerceIn(36, 76)
+                    }
+                }
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(6),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                        end = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                        top = SpaceTokens.sm.dp,
+                        bottom = SpaceTokens.lg.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    groups.forEach { group ->
+                        if (shelf.groupBy != GroupBy.NONE) {
+                            item(
+                                key = "group:${group.label ?: "ungrouped"}",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                GroupHeader(
+                                    label = group.label ?: t("Ungrouped"),
+                                    count = group.books.size,
+                                )
+                            }
+                        }
+                        itemsIndexed(group.books, key = { _, book -> book.key }) { _, book ->
+                            val width = spineWidths[book.key] ?: 44
+                            val coverPainter = (rememberCoverState(book.cover, book.key, coverVersion)
+                                as? CoverState.Ready)?.painter
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable {
+                                        viewModel.markRecentOpened(book.key)
+                                        onOpenBook(book.key)
+                                    }
+                                    .padding(vertical = 6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(width.dp)
+                                        .height(140.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+                                            RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (coverPainter != null) {
+                                        androidx.compose.foundation.Image(
+                                            painter = coverPainter,
+                                            contentDescription = book.name,
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(
+                                            book.name.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 3,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(4.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    book.name.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (shelf.viewMode == "minimal") {
+                // Minimal view: a dense wall of covers, no title/author lines
+                // (D-SHELF-02). Narrower tiles than the grid so more books fit.
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(minSize = 64.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                        end = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                        top = SpaceTokens.sm.dp,
+                        bottom = SpaceTokens.lg.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    groups.forEach { group ->
+                        if (shelf.groupBy != GroupBy.NONE) {
+                            item(
+                                key = "group:${group.label ?: "ungrouped"}",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                GroupHeader(
+                                    label = group.label ?: t("Ungrouped"),
+                                    count = group.books.size,
+                                )
+                            }
+                        }
+                        itemsIndexed(group.books, key = { _, book -> book.key }) { _, book ->
+                            BookCard(
+                                book = book,
+                                coverVersion = coverVersion,
+                                isFavorite = book.key in shelf.favorites,
+                                onToggleFavorite = { viewModel.toggleFavorite(book.key) },
+                                onMoveToTrash = { viewModel.moveToTrash(book.key) },
+                                onAddToShelf = { shelfPickKey = book.key },
+                                onRemoveFromShelf = shelf.activeShelf?.let { title ->
+                                    { viewModel.removeFromShelf(title, listOf(book.key)) }
+                                },
+                                onTogglePrivate = {
+                                    viewModel.setPrivate(book.key, !book.isPrivate)
+                                },
+                                onShowDetails = {
+                                    metadataViewModel.reset()
+                                    metadataBookKey = book.key
+                                },
+                                selectionActive = selection.active,
+                                selected = book.key in selection.selected,
+                                onToggleSelection = { viewModel.toggleSelection(book.key) },
+                                progressFraction = progressFractions[book.key],
+                                coverOnly = true,
+                                onClick = {
+                                    viewModel.markRecentOpened(book.key)
+                                    onOpenBook(book.key)
+                                },
+                            )
+                        }
+                    }
                 }
             } else if (shelf.viewGrid) {
                 LazyVerticalGrid(

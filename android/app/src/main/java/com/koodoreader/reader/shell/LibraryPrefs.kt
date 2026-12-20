@@ -85,6 +85,26 @@ class LibraryPrefs(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_VIEW_GRID, value).apply()
 
     /**
+     * The shelf view: grid (cover tiles), minimal (small covers, no text) or
+     * list (rows). Stored as a string; the legacy `viewGrid`/`coverOnly`
+     * booleans are migrated on first read.
+     */
+    var viewMode: String
+        get() {
+            val stored = sp.getString(KEY_VIEW_MODE, null)
+            if (stored != null) return stored
+            // Legacy migration: grid + coverOnly == minimal.
+            val legacy = if (sp.getBoolean(KEY_VIEW_GRID, true)) {
+                if (sp.getBoolean(KEY_COVER_ONLY, false)) "minimal" else "grid"
+            } else {
+                "list"
+            }
+            sp.edit().putString(KEY_VIEW_MODE, legacy).apply()
+            return legacy
+        }
+        set(value) = sp.edit().putString(KEY_VIEW_MODE, value).apply()
+
+    /**
      * Grid shows covers alone, without the title/author lines below them.
      *
      * A separate flag rather than a third value of [viewGrid]: it only applies
@@ -170,6 +190,7 @@ class LibraryPrefs(context: Context) {
         const val KEY_SORT_FIELD = "sortField"
         const val KEY_SORT_ASC = "sortAscending"
         const val KEY_VIEW_GRID = "viewGrid"
+        const val KEY_VIEW_MODE = "viewMode"
         const val KEY_COVER_ONLY = "coverOnly"
         const val KEY_SORT_CHAIN = "sortChain"
         const val KEY_GROUP_BY = "groupBy"
