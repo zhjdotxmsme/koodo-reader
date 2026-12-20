@@ -63,15 +63,14 @@ class TextRuleEngine(
             val replacement = if (rule.type == TextRule.TYPE_DELETE) "" else rule.replacement
             current = if (rule.isRegex && replacement.contains("\${")) {
                 // D-EDIT-02 arithmetic: ${+N} / ${-N} offsets capture group 1.
-                // Kotlin's MatchResult gives typed groups, so the expansion is
-                // done per-match instead of on a flat replacement string.
+                // Kotlin's MatchResult gives typed groups, so expansion and
+                // escaping run per match.
                 try {
                     regex.replace(current) { m ->
-                        expandArithmetic(
-                            escapeReplacement(replacement, isRegex = true)
-                                .replace("\\$", "$"),
-                            m.groupValues,
-                        )
+                        // groupValues[1] = the first capture group (index 0 is
+                        // the whole match).
+                        val expanded = expandArithmetic(replacement, m.groupValues.drop(1))
+                        escapeReplacement(expanded, isRegex = true)
                     }
                 } catch (e: Exception) {
                     warnings += "rule '${rule.id}': replacement failed " +
@@ -137,6 +136,7 @@ class TextRuleEngine(
         return ARITHMETIC_TOKEN.replace(replacement) { match ->
             val op = match.groupValues[1]
             val delta = match.groupValues[2].toInt()
+            // [groups] excludes the whole-match entry: index 0 = capture 1.
             val base = groups.getOrNull(0)?.toLongOrNull() ?: return@replace match.value
             (if (op == "+") base + delta else base - delta).toString()
         }

@@ -148,4 +148,34 @@ class TextRuleEngineTest {
         assertFalse(engine.validate("[", true))
         assertFalse(engine.validate("(unclosed", true))
     }
+
+    @Test
+    fun `regex arithmetic offsets the first capture group`() {
+        val engine = TextRuleEngine()
+        val rules = listOf(
+            rule(pattern = "第(\\d+)章", replacement = "第\${+1}章", isRegex = true),
+        )
+        val result = engine.apply("第3章 内容 第9章 尾", rules)
+        assertEquals("第4章 内容 第10章 尾", result.text)
+    }
+
+    @Test
+    fun `regex inline case folding ignores letter case`() {
+        val engine = TextRuleEngine()
+        val rules = listOf(
+            rule(pattern = "(?i)hello", replacement = "X", isRegex = true),
+        )
+        val result = engine.apply("HeLLo world", rules)
+        assertEquals("X world", result.text)
+    }
+
+    @Test
+    fun `arithmetic token on a non-numeric group stays untouched`() {
+        val engine = TextRuleEngine()
+        val rules = listOf(
+            rule(pattern = "(name)", replacement = "\${+5}", isRegex = true),
+        )
+        val result = engine.apply("his name is", rules)
+        assertEquals("his \${+5} is", result.text)
+    }
 }

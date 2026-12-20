@@ -716,7 +716,14 @@ fun NativeEpubScreen(
         val loader = opened.getOrNull()
         if (loader != null) {
             prevLoader?.close()
-            chapterLoader = loader
+            // D-EDIT-02: wrap the loader so the text rules (regex replace/
+            // delete with group references and arithmetic) apply to the
+            // native text track's pagination too, not just TTS/foliate.
+            chapterLoader = if (features.textRulesJson.isNotBlank()) {
+                com.koodoreader.reader.reader.TextRulesChapterLoader(loader, features.textRulesJson)
+            } else {
+                loader
+            }
             val resume = initialCfi?.takeIf { it.isNotBlank() }
                 ?: book?.key?.let { progressPrefs.cfiOf(it) }
             nativeInitialLocation = ChapterLoaderProgress.initialLocation(loader, resume)
