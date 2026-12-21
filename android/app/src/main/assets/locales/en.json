@@ -1751,5 +1751,7 @@
   "Shelves": "Shelves",
   "AI platform": "AI platform",
   "Model name is set by the platform (e.g. an endpoint id).": "Model name is set by the platform (e.g. an endpoint id).",
-  "Spine view": "Spine view"
+  "Spine view": "Spine view",
+  "Priority order": "Priority order",
+  "Tap a field to sort by it; tap the arrow to reverse. Secondary keys are ordered below.": "Tap a field to sort by it; tap the arrow to reverse. Secondary keys are ordered below."
 }

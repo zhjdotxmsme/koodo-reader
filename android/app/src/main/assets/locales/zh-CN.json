@@ -1775,5 +1775,7 @@
   "Shelves": "书架",
   "AI platform": "AI 平台",
   "Model name is set by the platform (e.g. an endpoint id).": "模型名由平台决定（如推理接入点 ID）。",
-  "Spine view": "书脊视图"
+  "Spine view": "书脊视图",
+  "Priority order": "优先顺序",
+  "Tap a field to sort by it; tap the arrow to reverse. Secondary keys are ordered below.": "点字段即按其排序，点箭头反转方向；次要条件在下方调整顺序。"
 }

@@ -2014,7 +2014,61 @@ private fun SortChainSheet(
                     vertical = SpaceTokens.sm.dp,
                 ),
             )
-            order.keys.forEachIndexed { index, key ->
+            // 主排序：全部字段单选（与视图面板一致的交互），当前项高亮；
+            // 在链中的字段行尾显示方向箭头，点击翻转。
+            val primary = order.keys.firstOrNull()
+            SortField.entries.forEach { field ->
+                val key = order.keys.firstOrNull { it.field == field }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSetPrimary(field) }
+                        .padding(horizontal = SpaceTokens.lg.dp)
+                        .heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = primary?.field == field,
+                        onClick = { onSetPrimary(field) },
+                    )
+                    Text(
+                        text = t(field.labelKey),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (key != null) {
+                        IconButton(onClick = { onToggleDirection(field) }) {
+                            Icon(
+                                imageVector = if (key.ascending) {
+                                    Icons.Default.KeyboardArrowUp
+                                } else {
+                                    Icons.Default.KeyboardArrowDown
+                                },
+                                contentDescription = if (key.ascending) {
+                                    t("Ascending")
+                                } else {
+                                    t("Descending")
+                                },
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+            // 多条件链：主排序之外的键按优先级排列，可翻转/调序/移除。
+            if (order.keys.size > 1) {
+                Text(
+                    text = t("Priority order"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(
+                        horizontal = SpaceTokens.lg.dp,
+                        vertical = SpaceTokens.xs.dp,
+                    ),
+                )
+            }
+            order.keys.drop(1).forEachIndexed { offset, key ->
+                val index = offset + 1
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2120,7 +2174,7 @@ private fun SortChainSheet(
                 }
             }
             Text(
-                text = t("Tap a key to reverse its order; use the arrows to change priority"),
+                text = t("Tap a field to sort by it; tap the arrow to reverse. Secondary keys are ordered below."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(
