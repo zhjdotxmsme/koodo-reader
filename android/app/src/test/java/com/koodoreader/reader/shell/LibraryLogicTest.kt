@@ -245,4 +245,12 @@ class LibraryLogicTest {
             assertEquals("fraction $f must match exactly one bucket", 1, hits)
         }
     }
+
+    @Test
+    fun `pinnedFirst hoists pinned keys keeping both orders`() {
+        val keys = listOf("a", "b", "c", "d")
+        assertEquals(listOf("c", "a", "b", "d"), LibraryLogic.pinnedFirst(keys, setOf("c")))
+        assertEquals(listOf("b", "d", "a", "c"), LibraryLogic.pinnedFirst(keys, setOf("b", "d")))
+        assertEquals(keys, LibraryLogic.pinnedFirst(keys, emptySet()))
+    }
 }

@@ -92,6 +92,8 @@ fun BookCard(
     onToggleSelection: () -> Unit = {},
     /** 已进入多选时长按另一本 = 区间扩选；null 时与点选一致。 */
     onLongPressSelection: (() -> Unit)? = null,
+    isPinned: Boolean = false,
+    onTogglePinned: (() -> Unit)? = null,
     /** Reading progress 0..1; shown as a badge on the cover. */
     progressFraction: Float? = null,
     /** Grid shows the artwork alone, no title/author lines. */
@@ -145,6 +147,13 @@ fun BookCard(
                     },
                     onClick = { onToggleFavorite(); menuOpen = false },
                 )
+                val pinRow = onTogglePinned
+                if (pinRow != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (isPinned) t("Unpin") else t("Pin")) },
+                        onClick = { pinRow(); menuOpen = false },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(t("Select")) },
                     onClick = { onToggleSelection(); menuOpen = false },
@@ -211,6 +220,8 @@ fun BookListRow(
     onToggleSelection: () -> Unit = {},
     /** 已进入多选时长按另一本 = 区间扩选；null 时与点选一致。 */
     onLongPressSelection: (() -> Unit)? = null,
+    isPinned: Boolean = false,
+    onTogglePinned: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {},
     /** Reading progress 0..1; shown as a badge on the cover. */
@@ -256,6 +267,13 @@ fun BookListRow(
                     },
                     onClick = { onToggleFavorite?.invoke(); menuOpen = false },
                 )
+                val pinRow = onTogglePinned
+                if (pinRow != null) {
+                    DropdownMenuItem(
+                        text = { Text(if (isPinned) t("Unpin") else t("Pin")) },
+                        onClick = { pinRow(); menuOpen = false },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(t("Select")) },
                     onClick = { onToggleSelection(); menuOpen = false },

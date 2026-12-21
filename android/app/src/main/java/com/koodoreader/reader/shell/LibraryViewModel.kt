@@ -129,6 +129,8 @@ data class ShelfUiState(
     val groupBy: GroupBy = GroupBy.NONE,
     val favorites: Set<String> = emptySet(),
     val trashed: Set<String> = emptySet(),
+    /** 置顶的书永远排最前。 */
+    val pinned: Set<String> = emptySet(),
     val manualOrder: List<String> = emptyList(),
     val favoritesOnly: Boolean = false,
     val searchQuery: String = "",
@@ -378,6 +380,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             groupBy = prefs.groupBy,
             favorites = prefs.favorites(),
             trashed = prefs.trashed(),
+            pinned = prefs.pinned(),
             manualOrder = prefs.manualOrder(),
             shelves = prefs.shelves(),
         ),
@@ -406,11 +409,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             val onShelf = if (showPrivate) list else list.filterNot { it.isPrivate }
             val sortable = onShelf.map { it.toSortable(progress) }
             val visible = LibraryLogic.visibleKeys(sortable, s.trashed)
-            var keys = LibraryLogic.sortedKeysByOrder(
-                visible,
-                s.sort,
-                s.manualOrder,
-                recent,
+            var keys = LibraryLogic.pinnedFirst(
+                LibraryLogic.sortedKeysByOrder(
+                    visible,
+                    s.sort,
+                    s.manualOrder,
+                    recent,
+                ),
+                s.pinned,
             )
             // Reading-status lens: keep only the books whose progress falls in
             // the selected bucket.
@@ -805,6 +811,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 收藏/取消收藏；收藏同时把书从回收站恢复（桌面 parity）。 */
+    /** 置顶 / 取消置顶。 */
+    fun togglePinned(key: String) = updateShelf {
+        val pinned = if (key in it.pinned) it.pinned - key else it.pinned + key
+        prefs.setPinned(pinned)
+        it.copy(pinned = pinned)
+    }
+
     fun toggleFavorite(key: String) = updateShelf {
         val t = if (key in it.favorites) {
             ShelfTransition(it.trashed, it.favorites - key, 1)

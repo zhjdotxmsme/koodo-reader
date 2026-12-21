@@ -937,6 +937,8 @@ fun LibraryScreen(
                                 } else {
                                     null
                                 },
+                                isPinned = book.key in shelf.pinned,
+                                onTogglePinned = { viewModel.togglePinned(book.key) },
                                 progressFraction = progressFractions[book.key],
                                 coverOnly = true,
                                 onClick = {
@@ -1020,6 +1022,8 @@ fun LibraryScreen(
                                 } else {
                                     null
                                 },
+                                isPinned = book.key in shelf.pinned,
+                                onTogglePinned = { viewModel.togglePinned(book.key) },
                             progressFraction = progressFractions[book.key],
                             coverOnly = shelf.coverOnly,
                             onClick = {
@@ -1110,6 +1114,8 @@ fun LibraryScreen(
                                 } else {
                                     null
                                 },
+                                isPinned = book.key in shelf.pinned,
+                                onTogglePinned = { viewModel.togglePinned(book.key) },
                                 progressFraction = progressFractions[book.key],
                                 onClick = {
                                     viewModel.markRecentOpened(book.key)

@@ -130,6 +130,10 @@ class LibraryPrefs(context: Context) {
     fun trashed(): Set<String> = stringSet(KEY_TRASHED)
     fun setTrashed(keys: Set<String>) = sp.edit().putStringSet(KEY_TRASHED, keys).apply()
 
+    /** 置顶的书：永远排在书架最前（Reeden 的 pinned）。 */
+    fun pinned(): Set<String> = stringSet(KEY_PINNED)
+    fun setPinned(keys: Set<String>) = sp.edit().putStringSet(KEY_PINNED, keys).apply()
+
     // ── P1-7 私密书 ────────────────────────────────────────────────────────
 
     /** 私密书当前是否显示（默认隐藏；下拉隐藏手势/开关切换）。 */
@@ -215,6 +219,7 @@ class LibraryPrefs(context: Context) {
         const val KEY_LANGUAGE = "language"
         const val KEY_FAVORITES = "favoriteBooks" // desktop config key parity
         const val KEY_TRASHED = "deletedBooks" // desktop config key parity
+        const val KEY_PINNED = "pinnedBooks"
         const val KEY_SHOW_PRIVATE = "showPrivateBooks"
         const val KEY_AUTO_PRIVATE = "autoPrivateImport"
         const val KEY_IMPORT_STRATEGY = "importStrategy"

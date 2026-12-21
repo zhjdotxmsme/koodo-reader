@@ -131,6 +131,17 @@ object LibraryLogic {
      * single-field sort, which is what makes the change safe for every existing
      * caller and test.
      */
+    /**
+     * 置顶优先：把 [pinned] 中的 key 提到最前，两组内部各自保持原顺序。
+     * 置顶是“位置”语义，不参与排序字段的比较。
+     */
+    fun pinnedFirst(keys: List<String>, pinned: Set<String>): List<String> {
+        if (pinned.isEmpty()) return keys
+        val top = keys.filter { it in pinned }
+        val rest = keys.filterNot { it in pinned }
+        return top + rest
+    }
+
     fun sortedKeysByOrder(
         books: List<SortableBook>,
         order: SortOrder,
