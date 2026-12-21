@@ -1762,5 +1762,13 @@
   "Skipped": "已跳过",
   "Skipped: same content": "已跳过：内容相同",
   "Skipped: same title": "已跳过：书名相同",
-  "Skipped: fewer words": "已跳过：字数更少"
+  "Skipped: fewer words": "已跳过：字数更少",
+  "AI organize": "AI 整理",
+  "Organizing with AI…": "AI 正在整理…",
+  "Configure an AI model in Settings first": "请先在设置中配置 AI 模型",
+  "No books to organize": "没有可整理的书",
+  "AI returned an unusable answer": "AI 返回的内容无法解析",
+  "AI request failed": "AI 请求失败",
+  "Review the suggestions, then apply the checked ones.": "检查建议，确认后应用勾选项。",
+  "Title fixes": "书名修正"
 }

@@ -18,11 +18,16 @@ import com.koodoreader.core.importer.BookSource
 import com.koodoreader.core.importer.ImportPipeline
 import com.koodoreader.core.importer.ImportStrategy
 import com.koodoreader.core.importer.TitleMatcher
+import com.koodoreader.feature.translate.AiAssistant
+import com.koodoreader.feature.translate.AiOutcome
 import com.koodoreader.reader.FolderEnumerator
+import com.koodoreader.reader.translate.AppHttpTransport
+import com.koodoreader.reader.translate.AppLogLogger
 import java.io.File
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -76,9 +81,18 @@ sealed interface ImportState {
     ) : ImportState
 }
 
+/** AI 整理书架的状态机：Idle → Running → Proposal / Failed。 */
+sealed interface AiOrganizeState {
+    data object Idle : AiOrganizeState
+    data object Running : AiOrganizeState
+    data class Proposal(val suggestion: AiShelfOrganizer.Suggestion) : AiOrganizeState
+
+    /** [reasonKey] 是 locale key（或已本地化的原始错误消息）。 */
+    data class Failed(val reasonKey: String, val detail: String = "") : AiOrganizeState
+}
+
 /** One book that did not make it into the library, and why. */
-data class ImportFailure(
-    /** The file's display name, so the user can find it again. */
+data class ImportFailure(    /** The file's display name, so the user can find it again. */
     val name: String,
     /** Already-localised reason text. */
     val reason: String,
@@ -536,6 +550,118 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             if (failures.isNotEmpty()) _statusMessage.value = failures.joinToString("\n")
             clearSelection()
         }
+    }
+
+    /** 批量归架：把选中的书全部加入 [title] 书架（一次写盘）。 */
+    fun addSelectedToShelf(title: String) {
+        val keys = _selection.value.selected.toList()
+        if (keys.isEmpty()) return
+        val created = ShelfLogic.create(_shelf.value.shelves, title)
+        val c = ShelfLogic.addBooks(created.shelves, title, keys)
+        prefs.setShelves(c.shelves)
+        updateShelf { it.copy(shelves = c.shelves) }
+        clearSelection()
+    }
+
+    /** 批量收藏：选中的书已全部收藏则取消，否则全部收藏。 */
+    fun toggleFavoriteSelected() {
+        val keys = _selection.value.selected
+        if (keys.isEmpty()) return
+        updateShelf { s ->
+            val allFavorite = keys.all { it in s.favorites }
+            val favs = if (allFavorite) s.favorites - keys else s.favorites + keys
+            prefs.setFavorites(favs)
+            s.copy(favorites = favs)
+        }
+        clearSelection()
+    }
+
+    // ------------------------------------------------------------------
+    // AI 整理书架：AI 只给建议，用户在预览里逐项确认后才落库。
+    // ------------------------------------------------------------------
+
+    private val _aiOrganize =
+        MutableStateFlow<AiOrganizeState>(AiOrganizeState.Idle)
+    val aiOrganize: StateFlow<AiOrganizeState> = _aiOrganize
+    private var aiOrganizeJob: Job? = null
+
+    /**
+     * 让 AI 基于当前书架视图的书目摘要提议分组/改名。
+     * 未配置 AI、网络失败、回答不可解析都落到 [AiOrganizeState.Failed]（带 locale key）。
+     */
+    fun organizeWithAi() {
+        if (_aiOrganize.value is AiOrganizeState.Running) return
+        val config = AiModelPrefs(getApplication()).load()
+        if (!config.isUsable()) {
+            _aiOrganize.value = AiOrganizeState.Failed("Configure an AI model in Settings first")
+            return
+        }
+        val books = libraryBooks.value
+        if (books.isEmpty()) {
+            _aiOrganize.value = AiOrganizeState.Failed("No books to organize")
+            return
+        }
+        _aiOrganize.value = AiOrganizeState.Running
+        aiOrganizeJob = viewModelScope.launch {
+            val prompt = AiShelfOrganizer.buildPrompt(books, _shelf.value.shelves)
+            val assistant = AiAssistant(
+                config = config,
+                transport = AppHttpTransport(connectTimeoutMs = 10_000, readTimeoutMs = 60_000),
+                rawLogger = AppLogLogger("AiShelf"),
+            )
+            _aiOrganize.value = when (val outcome = assistant.complete(prompt)) {
+                is AiOutcome.Success ->
+                    AiShelfOrganizer.parse(outcome.text, books)
+                        ?.let { AiOrganizeState.Proposal(it) }
+                        ?: AiOrganizeState.Failed("AI returned an unusable answer")
+                AiOutcome.NotConfigured ->
+                    AiOrganizeState.Failed("Configure an AI model in Settings first")
+                is AiOutcome.Failure ->
+                    AiOrganizeState.Failed("AI request failed", outcome.detail)
+            }
+        }
+    }
+
+    fun dismissAiOrganize() {
+        aiOrganizeJob?.cancel()
+        aiOrganizeJob = null
+        _aiOrganize.value = AiOrganizeState.Idle
+    }
+
+    /**
+     * 应用用户勾选的建议：书架分组批量归架，改名逐条写库。
+     * [shelfTitles] / [renameKeys] 是预览里仍然勾选的条目。
+     */
+    fun applyAiProposal(
+        proposal: AiShelfOrganizer.Suggestion,
+        shelfTitles: Set<String>,
+        renameKeys: Set<String>,
+    ) {
+        val chosenShelves = proposal.shelves.filter { it.title in shelfTitles }
+        if (chosenShelves.isNotEmpty()) {
+            var current = _shelf.value.shelves
+            for (suggestion in chosenShelves) {
+                val created = ShelfLogic.create(current, suggestion.title)
+                current = ShelfLogic.addBooks(
+                    created.shelves,
+                    suggestion.title,
+                    suggestion.books.map { it.key },
+                ).shelves
+            }
+            prefs.setShelves(current)
+            updateShelf { it.copy(shelves = current) }
+        }
+        val chosenRenames = proposal.renames.filter { it.key in renameKeys }
+        if (chosenRenames.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val dao = db.bookDao()
+                for (rename in chosenRenames) {
+                    val entity = dao.getByKey(rename.key) ?: continue
+                    dao.upsert(entity.copy(name = rename.newName))
+                }
+            }
+        }
+        dismissAiOrganize()
     }
 
     /**

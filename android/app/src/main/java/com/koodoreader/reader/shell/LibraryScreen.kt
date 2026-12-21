@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -136,6 +139,7 @@ fun LibraryScreen(
     val metadataDetailState by metadataViewModel.detailState.collectAsStateWithLifecycle()
     val importStrategy by viewModel.importStrategy.collectAsStateWithLifecycle()
     val importIgnoreRules by viewModel.importIgnoreRules.collectAsStateWithLifecycle()
+    val aiOrganizeState by viewModel.aiOrganize.collectAsStateWithLifecycle()
     val wifiViewModel: WifiTransferViewModel = viewModel()
     val syncViewModel: BackupViewModel = viewModel()
     val syncAuto = syncViewModel.syncAuto
@@ -163,7 +167,9 @@ fun LibraryScreen(
     var renameShelfOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var deleteShelfConfirm by remember { mutableStateOf<String?>(null) }
-    var shelfPickKey by remember { mutableStateOf<String?>(null) }
+    var shelfPickKeys by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchMenuOpen by remember { mutableStateOf(false) }
+    var aiOrganizeOpen by remember { mutableStateOf(false) }
     // D-EDIT-03：正在编辑章节的书 key（仅 EPUB 显示入口）。
     var editorBookKey by remember { mutableStateOf<String?>(null) }
     var metadataBookKey by remember { mutableStateOf<String?>(null) }
@@ -268,6 +274,36 @@ fun LibraryScreen(
                     },
                     actions = {
                         TextButton(onClick = viewModel::selectAllVisible, modifier = Modifier.koodoPressScale()) { Text(t("Select all")) }
+                        Box {
+                            IconButton(
+                                onClick = { batchMenuOpen = true },
+                                modifier = Modifier.koodoPressScale(),
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_more),
+                                    contentDescription = t("More"),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = batchMenuOpen,
+                                onDismissRequest = { batchMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(t("Add to shelf")) },
+                                    onClick = {
+                                        batchMenuOpen = false
+                                        shelfPickKeys = selection.selected.toList()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(t("Favorite")) },
+                                    onClick = {
+                                        batchMenuOpen = false
+                                        viewModel.toggleFavoriteSelected()
+                                    },
+                                )
+                            }
+                        }
                         TextButton(onClick = { moveDialogOpen = true }, modifier = Modifier.koodoPressScale()) { Text(t("Move")) }
                         TextButton(onClick = {
                             viewModel.deleteSelected()
@@ -483,6 +519,15 @@ fun LibraryScreen(
                             DropdownMenuItem(
                                 text = { Text(t("Import settings")) },
                                 onClick = { menuOpen = false; importSettingsOpen = true },
+                                modifier = Modifier.koodoPressScale(),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(t("AI organize")) },
+                                onClick = {
+                                    menuOpen = false
+                                    aiOrganizeOpen = true
+                                    viewModel.organizeWithAi()
+                                },
                                 modifier = Modifier.koodoPressScale(),
                             )
                             if (shelf.activeShelf != null) {
@@ -855,7 +900,7 @@ fun LibraryScreen(
                                 isFavorite = book.key in shelf.favorites,
                                 onToggleFavorite = { viewModel.toggleFavorite(book.key) },
                                 onMoveToTrash = { viewModel.moveToTrash(book.key) },
-                                onAddToShelf = { shelfPickKey = book.key },
+                                onAddToShelf = { shelfPickKeys = listOf(book.key) },
                                 onRemoveFromShelf = shelf.activeShelf?.let { title ->
                                     { viewModel.removeFromShelf(title, listOf(book.key)) }
                                 },
@@ -933,7 +978,7 @@ fun LibraryScreen(
                             isFavorite = book.key in shelf.favorites,
                             onToggleFavorite = { viewModel.toggleFavorite(book.key) },
                             onMoveToTrash = { viewModel.moveToTrash(book.key) },
-                            onAddToShelf = { shelfPickKey = book.key },
+                            onAddToShelf = { shelfPickKeys = listOf(book.key) },
                             onRemoveFromShelf = shelf.activeShelf?.let { title ->
                                 { viewModel.removeFromShelf(title, listOf(book.key)) }
                             },
@@ -1023,7 +1068,7 @@ fun LibraryScreen(
                                 coverVersion = coverVersion,
                                 onToggleFavorite = { viewModel.toggleFavorite(book.key) },
                                 onMoveToTrash = { viewModel.moveToTrash(book.key) },
-                                onAddToShelf = { shelfPickKey = book.key },
+                                onAddToShelf = { shelfPickKeys = listOf(book.key) },
                                 onRemoveFromShelf = shelf.activeShelf?.let { title ->
                                     { viewModel.removeFromShelf(title, listOf(book.key)) }
                                 },
@@ -1173,10 +1218,10 @@ fun LibraryScreen(
             },
         )
     }
-    val pickKey = shelfPickKey
-    if (pickKey != null) {
+    if (shelfPickKeys.isNotEmpty()) {
+        val pickKeys = shelfPickKeys
         AlertDialog(
-            onDismissRequest = { shelfPickKey = null },
+            onDismissRequest = { shelfPickKeys = emptyList() },
             title = { Text(t("Add to shelf")) },
             text = {
                 Column {
@@ -1186,15 +1231,19 @@ fun LibraryScreen(
                     shelf.shelves.keys.forEach { title ->
                         TextButton(
                             onClick = {
-                                viewModel.addToShelf(title, pickKey)
-                                shelfPickKey = null
+                                if (pickKeys.size == 1) {
+                                    viewModel.addToShelf(title, pickKeys.first())
+                                } else {
+                                    viewModel.addSelectedToShelf(title)
+                                }
+                                shelfPickKeys = emptyList()
                             },
                             modifier = Modifier.koodoPressScale(),
                         ) { Text(title) }
                     }
                     TextButton(
                         onClick = {
-                            shelfPickKey = null
+                            shelfPickKeys = emptyList()
                             newShelfOpen = true
                         },
                         modifier = Modifier.koodoPressScale(),
@@ -1203,7 +1252,7 @@ fun LibraryScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { shelfPickKey = null }, modifier = Modifier.koodoPressScale()) { Text(t("Cancel")) }
+                TextButton(onClick = { shelfPickKeys = emptyList() }, modifier = Modifier.koodoPressScale()) { Text(t("Cancel")) }
             },
         )
     }
@@ -1344,6 +1393,19 @@ fun LibraryScreen(
             onStrategy = viewModel::setImportStrategy,
             onIgnoreRules = viewModel::setImportIgnoreRules,
             onDismiss = { importSettingsOpen = false },
+        )
+    }
+    if (aiOrganizeOpen) {
+        AiOrganizeDialog(
+            state = aiOrganizeState,
+            onRetry = { viewModel.organizeWithAi() },
+            onApply = { suggestion, shelfTitles, renameKeys ->
+                viewModel.applyAiProposal(suggestion, shelfTitles, renameKeys)
+            },
+            onDismiss = {
+                aiOrganizeOpen = false
+                viewModel.dismissAiOrganize()
+            },
         )
     }
     if (showWifiTransfer) {
@@ -1646,6 +1708,147 @@ private fun StrategyOption(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/**
+ * AI 整理书架的预览确认框：AI 只给建议，用户逐项勾选后才应用。
+ * Running 显示进度，Failed 显示原因并可重试，Proposal 显示分组与改名清单。
+ */
+@Composable
+private fun AiOrganizeDialog(
+    state: AiOrganizeState,
+    onRetry: () -> Unit,
+    onApply: (AiShelfOrganizer.Suggestion, Set<String>, Set<String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val suggestion = (state as? AiOrganizeState.Proposal)?.suggestion
+    // 默认全部勾选；建议变化（重试成功）时重置。
+    var checkedShelves by remember(suggestion) {
+        mutableStateOf(suggestion?.shelves?.map { it.title }?.toSet().orEmpty())
+    }
+    var checkedRenames by remember(suggestion) {
+        mutableStateOf(suggestion?.renames?.map { it.key }?.toSet().orEmpty())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("AI organize")) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                when (state) {
+                    AiOrganizeState.Idle, AiOrganizeState.Running -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(t("Organizing with AI…"))
+                    }
+
+                    is AiOrganizeState.Failed -> {
+                        Text(
+                            text = t(state.reasonKey),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (state.detail.isNotBlank()) {
+                            Text(
+                                text = state.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = onRetry, modifier = Modifier.koodoPressScale()) {
+                            Text(t("Retry"))
+                        }
+                    }
+
+                    is AiOrganizeState.Proposal -> {
+                        val proposal = state.suggestion
+                        Text(
+                            t("Review the suggestions, then apply the checked ones."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        proposal.shelves.forEach { shelf ->
+                            CheckRow(
+                                checked = shelf.title in checkedShelves,
+                                title = "${shelf.title} (${shelf.books.size})",
+                                subtitle = shelf.books.joinToString("、") {
+                                    it.name.orEmpty()
+                                }.take(120),
+                                onToggle = {
+                                    checkedShelves = checkedShelves.toggle(shelf.title)
+                                },
+                            )
+                        }
+                        if (proposal.renames.isNotEmpty()) {
+                            Spacer(Modifier.height(SpaceTokens.sm.dp))
+                            Text(t("Title fixes"), style = MaterialTheme.typography.titleSmall)
+                            proposal.renames.forEach { rename ->
+                                CheckRow(
+                                    checked = rename.key in checkedRenames,
+                                    title = rename.newName,
+                                    subtitle = rename.oldName,
+                                    onToggle = {
+                                        checkedRenames = checkedRenames.toggle(rename.key)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (suggestion != null) {
+                TextButton(
+                    onClick = { onApply(suggestion, checkedShelves, checkedRenames) },
+                    enabled = checkedShelves.isNotEmpty() || checkedRenames.isNotEmpty(),
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(t("Apply")) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.koodoPressScale()) {
+                Text(t("Cancel"))
+            }
+        },
+    )
+}
+
+private fun Set<String>.toggle(value: String): Set<String> =
+    if (value in this) this - value else this + value
+
+@Composable
+private fun CheckRow(
+    checked: Boolean,
+    title: String,
+    subtitle: String,
+    onToggle: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() }
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = { onToggle() })
+        Column(modifier = Modifier.padding(start = 4.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            if (subtitle.isNotBlank()) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

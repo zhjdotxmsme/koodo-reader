@@ -1738,5 +1738,13 @@
   "Skipped": "Skipped",
   "Skipped: same content": "Skipped: same content",
   "Skipped: same title": "Skipped: same title",
-  "Skipped: fewer words": "Skipped: fewer words"
+  "Skipped: fewer words": "Skipped: fewer words",
+  "AI organize": "AI organize",
+  "Organizing with AI…": "Organizing with AI…",
+  "Configure an AI model in Settings first": "Configure an AI model in Settings first",
+  "No books to organize": "No books to organize",
+  "AI returned an unusable answer": "AI returned an unusable answer",
+  "AI request failed": "AI request failed",
+  "Review the suggestions, then apply the checked ones.": "Review the suggestions, then apply the checked ones.",
+  "Title fixes": "Title fixes"
 }
