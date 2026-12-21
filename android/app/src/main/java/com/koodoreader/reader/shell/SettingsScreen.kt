@@ -10,6 +10,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -105,6 +110,93 @@ fun SettingsScreen(
     val context = LocalContext.current
     fun t(key: String) = i18n.localization.t(key)
 
+    // 设置项很多，分组列表改为数据驱动：同一份数据既用于渲染也用于搜索。
+    data class Entry(val title: String, val summary: String?, val action: () -> Unit)
+    data class Section(val title: String, val entries: List<Entry>)
+
+    var query by remember { mutableStateOf("") }
+    val language by i18n.language.collectAsState()
+    val sections = buildList {
+        add(
+            Section(
+                t("General"),
+                listOf(
+                    Entry(t("Language"), languageLabel(language)) {
+                        val idx = I18nState.CHOICES.indexOf(language)
+                        val next = I18nState.CHOICES[(idx + 1) % I18nState.CHOICES.size]
+                        i18n.setLanguage(next)
+                        LibraryPrefs(context).language = next
+                        com.koodoreader.reader.zhconvert.ZhConvertBridge.setReaderLanguage(next)
+                    },
+                ),
+            ),
+        )
+        add(
+            Section(
+                t("Appearance"),
+                listOf(
+                    Entry(t("App theme and reader page theme"), t("App theme + reader page colours"), onOpenAppearance),
+                ),
+            ),
+        )
+        add(
+            Section(
+                t("Reading"),
+                listOf(Entry(t("Font size"), t("Reader default font size"), onOpenReading)),
+            ),
+        )
+        add(
+            Section(
+                t("Content Sources"),
+                listOf(
+                    Entry(t("Dictionary"), t("Import and manage offline dictionaries"), onOpenDictionary),
+                    Entry(t("Word list"), t("Words saved while reading"), onOpenWordbook),
+                ),
+            ),
+        )
+        add(
+            Section(
+                t("Translation"),
+                listOf(
+                    Entry(t("API key"), t("Selection translation (Google / Microsoft / DeepL)"), onOpenTranslate),
+                ),
+            ),
+        )
+        add(
+            Section(
+                t("Text to speech"),
+                listOf(Entry(t("Speed"), t("Rate, pitch, volume"), onOpenTts)),
+            ),
+        )
+        add(
+            Section(
+                t("Data"),
+                buildList {
+                    add(Entry(t("Backup / restore"), t("Export or import a full library backup"), onOpenBackup))
+                    add(Entry(t("Trash"), t("Books removed from the library"), onOpenTrash))
+                    add(Entry(t("Logs"), t("App log (includes WebView console)"), onOpenLogs))
+                    if (com.koodoreader.reader.BuildConfig.DEBUG) {
+                        add(Entry(t("Developer tools"), t("DoKit debug panel (layout, views, CPU, memory)"), onOpenDebugTools))
+                    }
+                    add(Entry(t("Chapter editor"), t("Edit chapter text and save as a new EPUB book"), onOpenChapterEditor))
+                },
+            ),
+        )
+        add(
+            Section(
+                t("About"),
+                listOf(Entry(t("About"), t("Version") + " " + t("License"), onOpenAbout)),
+            ),
+        )
+    }
+
+    val visible = sections.mapNotNull { section ->
+        val rows = section.entries.filter { entry ->
+            settingsMatches(section.title, entry.title, entry.summary, query)
+        }
+        if (rows.isEmpty()) null else section to rows
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -119,120 +211,59 @@ fun SettingsScreen(
                 top = SpaceTokens.lg.dp,
             ),
         )
-
-        // ── 通用 ─────────────────────────────────────────────────────────────
-        SectionHeader(t("General"))
-        // Language lives here (moved from the library overflow in W5a).
-        val language by i18n.language.collectAsState()
-        SettingsGroup {
-            SettingRow(
-                title = t("Language"),
-                summary = languageLabel(language),
-                onClick = {
-                    val idx = I18nState.CHOICES.indexOf(language)
-                    val next = I18nState.CHOICES[(idx + 1) % I18nState.CHOICES.size]
-                    i18n.setLanguage(next)
-                    LibraryPrefs(context).language = next
-                    com.koodoreader.reader.zhconvert.ZhConvertBridge.setReaderLanguage(next)
-                },
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                    vertical = SpaceTokens.sm.dp,
+                ),
+            singleLine = true,
+            placeholder = { Text(t("Search settings")) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    TextButton(onClick = { query = "" }) { Text(t("Clear")) }
+                }
+            },
+        )
+        if (visible.isEmpty()) {
+            Text(
+                text = t("No results found"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                    vertical = SpaceTokens.lg.dp,
+                ),
             )
         }
-
-        // ── 外观 ─────────────────────────────────────────────────────────────
-        SectionHeader(t("Appearance"))
-        SettingsGroup {
-            SettingRow(
-                title = t("App theme and reader page theme"),
-                summary = t("App theme + reader page colours"),
-                onClick = onOpenAppearance,
-            )
-        }
-
-        // ── 阅读 ─────────────────────────────────────────────────────────────
-        SectionHeader(t("Reading"))
-        SettingsGroup {
-            SettingRow(
-                title = t("Font size"),
-                summary = t("Reader default font size"),
-                onClick = onOpenReading,
-            )
-        }
-
-        // ── 内容源 ──────────────────────────────────────────────────────────
-        SectionHeader(t("Content Sources"))
-        SettingsGroup {
-            SettingRow(
-                title = t("Dictionary"),
-                summary = t("Import and manage offline dictionaries"),
-                onClick = onOpenDictionary,
-            )
-            SettingRow(
-                title = t("Word list"),
-                summary = t("Words saved while reading"),
-                onClick = onOpenWordbook,
-            )
-        }
-
-        // ── 翻译与 AI ──────────────────────────────────────────────────────
-        SectionHeader(t("Translation"))
-        SettingsGroup {
-            SettingRow(
-                title = t("API key"),
-                summary = t("Selection translation (Google / Microsoft / DeepL)"),
-                onClick = onOpenTranslate,
-            )
-        }
-
-        // ── 语音朗读 ───────────────────────────────────────────────────────
-        SectionHeader(t("Text to speech"))
-        SettingsGroup {
-            SettingRow(
-                title = t("Speed"),
-                summary = t("Rate, pitch, volume"),
-                onClick = onOpenTts,
-            )
-        }
-
-        // ── 数据 ───────────────────────────────────────────────────────────
-        SectionHeader(t("Data"))
-        SettingsGroup {
-            SettingRow(
-                title = t("Backup / restore"),
-                summary = t("Export or import a full library backup"),
-                onClick = onOpenBackup,
-            )
-            SettingRow(
-                title = t("Trash"),
-                summary = t("Books removed from the library"),
-                onClick = onOpenTrash,
-            )
-            SettingRow(
-                title = t("Logs"),
-                summary = t("App log (includes WebView console)"),
-                onClick = onOpenLogs,
-            )
-            if (com.koodoreader.reader.BuildConfig.DEBUG) {
-                SettingRow(
-                    title = t("Developer tools"),
-                    summary = t("DoKit debug panel (layout, views, CPU, memory)"),
-                    onClick = onOpenDebugTools,
-                )
+        visible.forEach { (section, rows) ->
+            SectionHeader(section.title)
+            SettingsGroup {
+                rows.forEach { entry ->
+                    SettingRow(title = entry.title, summary = entry.summary, onClick = entry.action)
+                }
             }
-            SettingRow(
-                title = t("Chapter editor"),
-                summary = t("Edit chapter text and save as a new EPUB book"),
-                onClick = onOpenChapterEditor,
-            )
-        }
-
-        // ── 关于 ───────────────────────────────────────────────────────────
-        SectionHeader(t("About"))
-        SettingsGroup {
-            SettingRow(
-                title = t("About"),
-                summary = t("Version") + " " + t("License"),
-                onClick = onOpenAbout,
-            )
         }
     }
+}
+
+/**
+ * 设置搜索匹配：AND 语义的多词搜索，同时匹配分组名、条目标题与说明；
+ * 空查询全部匹配。纯函数，便于单测。
+ */
+internal fun settingsMatches(
+    sectionTitle: String,
+    entryTitle: String,
+    summary: String?,
+    query: String,
+): Boolean {
+    val terms = query.trim().lowercase()
+        .split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }
+    if (terms.isEmpty()) return true
+    val hay = (sectionTitle + " " + entryTitle + " " + (summary ?: "")).lowercase()
+    return terms.all { hay.contains(it) }
 }
