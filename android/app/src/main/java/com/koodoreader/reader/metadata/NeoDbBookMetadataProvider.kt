@@ -22,16 +22,27 @@ object NeoDbBookMetadataProvider : BookMetadataSearchProvider {
         request: MetadataSearchRequest,
     ): List<FetchedBookMetadata> {
         val isbn = request.normalizedIsbn()
-        val query = isbn ?: MetadataSearchQuery.build(request.title, request.author)
-        if (query.isEmpty()) return emptyList()
-        val body = httpGetText(
-            transport,
-            "$SEARCH?query=${urlEncode(query)}&cat=book&page=1",
-            mapOf(
-                "User-Agent" to METADATA_USER_AGENT,
-                "Accept" to "application/json",
-            ),
-        ) ?: return emptyList()
+        val queries = buildList {
+            if (isbn != null) add(isbn)
+            addAll(MetadataSearchQuery.variants(request.title, request.author))
+        }.distinct()
+        if (queries.isEmpty()) return emptyList()
+        for (query in queries) {
+            val body = httpGetText(
+                transport,
+                "$SEARCH?query=${urlEncode(query)}&cat=book&page=1",
+                mapOf(
+                    "User-Agent" to METADATA_USER_AGENT,
+                    "Accept" to "application/json",
+                ),
+            ) ?: continue
+            val items = parseCatalog(body)
+            if (items.isNotEmpty()) return items
+        }
+        return emptyList()
+    }
+
+    private fun parseCatalog(body: String): List<FetchedBookMetadata> {
         val root = MiniJson.parse(body) as? JsonValue.JsonObject ?: return emptyList()
         val data = root.fields["data"] as? JsonValue.JsonArray ?: return emptyList()
         val out = ArrayList<FetchedBookMetadata>()

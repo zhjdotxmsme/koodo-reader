@@ -22,17 +22,32 @@ object DoubanBookMetadataProvider : BookMetadataSearchProvider {
         request: MetadataSearchRequest,
     ): List<FetchedBookMetadata> {
         val isbn = request.normalizedIsbn()
-        val query = isbn ?: MetadataSearchQuery.build(request.title, request.author)
-        if (query.isEmpty()) return emptyList()
-        val body = httpGetText(
-            transport,
-            "$SUGGEST?q=${urlEncode(query)}",
-            mapOf(
-                "User-Agent" to METADATA_USER_AGENT,
-                "Referer" to "https://book.douban.com/",
-                "Accept" to "application/json",
-            ),
-        ) ?: return emptyList()
+        // 实测 suggest 对 "书名 作者" 混合查询经常返回空（书名越短越明显），
+        // 对带文件名残留（括号/by 尾缀）的查询同样无命中——按变体逐个重试。
+        val queries = buildList {
+            if (isbn != null) add(isbn)
+            addAll(MetadataSearchQuery.variants(request.title, request.author))
+        }.distinct()
+        if (queries.isEmpty()) return emptyList()
+        for (query in queries) {
+            val body = httpGetText(
+                transport,
+                "$SUGGEST?q=${urlEncode(query)}",
+                REQUEST_HEADERS,
+            ) ?: continue
+            val items = parseSuggest(body, isbn.orEmpty())
+            if (items.isNotEmpty()) return items
+        }
+        return emptyList()
+    }
+
+    private val REQUEST_HEADERS = mapOf(
+        "User-Agent" to METADATA_USER_AGENT,
+        "Referer" to "https://book.douban.com/",
+        "Accept" to "application/json",
+    )
+
+    private fun parseSuggest(body: String, isbn: String): List<FetchedBookMetadata> {
         val root = MiniJson.parse(body) as? JsonValue.JsonArray ?: return emptyList()
         val out = ArrayList<FetchedBookMetadata>()
         for (item in root.items.take(MAX)) {
@@ -53,7 +68,7 @@ object DoubanBookMetadataProvider : BookMetadataSearchProvider {
                 publisher = "",
                 description = "",
                 coverUrl = cover,
-                isbn = isbn.orEmpty(),
+                isbn = isbn,
                 source = id,
                 detailUrl = url,
             )

@@ -1,6 +1,7 @@
 package com.koodoreader.reader.metadata
 
 import com.koodoreader.feature.translate.HttpTransport
+import com.koodoreader.reader.AppLog
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -31,6 +32,16 @@ object ChainedBookMetadataSearch {
             providers.map { provider ->
                 async {
                     runCatching { provider.search(transport, request) }
+                        .onSuccess {
+                            AppLog.i("BookMetadata", "${provider.id}: ${it.size} results")
+                        }
+                        .onFailure {
+                            AppLog.w(
+                                "BookMetadata",
+                                "${provider.id} failed: ${it.javaClass.simpleName}: " +
+                                    it.message.orEmpty().take(120),
+                            )
+                        }
                         .getOrElse { emptyList() }
                 }
             }.map { it.await() }
