@@ -1770,5 +1770,7 @@
   "AI returned an unusable answer": "AI 返回的内容无法解析",
   "AI request failed": "AI 请求失败",
   "Review the suggestions, then apply the checked ones.": "检查建议，确认后应用勾选项。",
-  "Title fixes": "书名修正"
+  "Title fixes": "书名修正",
+  "Reading status": "阅读状态",
+  "Shelves": "书架"
 }

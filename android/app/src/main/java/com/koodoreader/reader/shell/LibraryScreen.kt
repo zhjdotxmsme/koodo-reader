@@ -29,10 +29,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -77,6 +80,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -176,6 +180,9 @@ fun LibraryScreen(
     var moveDialogOpen by remember { mutableStateOf(false) }
     var moveFolderName by remember { mutableStateOf("") }
     var importSettingsOpen by remember { mutableStateOf(false) }
+    // 顶部筛选行只显示一种：书架分组或阅读状态，可切换；下滑时整行自动隐藏，
+    // 把高度让给书籍区域。
+    var filterRow by remember { mutableStateOf(FilterRow.SHELF) }
     val context = androidx.compose.ui.platform.LocalContext.current
     // P1-7：私密书解锁——解锁请求到达时弹 BiometricPrompt（会话级解锁）。
     val activity = context as? androidx.fragment.app.FragmentActivity
@@ -195,6 +202,7 @@ fun LibraryScreen(
     }
 
     val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
     var firstEntranceKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(gridState) {
         if (firstEntranceKeys.isEmpty()) {
@@ -622,58 +630,76 @@ fun LibraryScreen(
                     vertical = SpaceTokens.xs.dp,
                 ),
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp),
-                horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp),
+            // 筛选行：书架分组与阅读状态合并为一行，可切换；下滑浏览时自动
+            // 收起（回到顶部或上滑时展开），把高度让给书籍区域。
+            val collapsedGrid = rememberCollapsedOnScrollDown(gridState)
+            val collapsedList = rememberCollapsedOnScrollDown(listState)
+            val usingListView = shelf.viewMode != "minimal" && !shelf.viewGrid
+            val filtersCollapsed = if (usingListView) collapsedList else collapsedGrid
+            AnimatedVisibility(
+                visible = !filtersCollapsed,
+                enter = fadeIn(tween(MotionTokens.FAST)),
+                exit = fadeOut(tween(MotionTokens.FAST)),
             ) {
-                FilterChip(
-                    selected = shelf.activeShelf == null,
-                    onClick = { viewModel.setActiveShelf(null) },
-                    modifier = Modifier.koodoPressScale(),
-                    label = { Text(t("All books")) },
-                    colors = ShellChrome.shelfChipColors(),
-                    border = ShellChrome.shelfChipBorder(shelf.activeShelf == null),
-                    shape = CircleShape,
-                )
-                shelf.shelves.keys.forEach { title ->
-                    FilterChip(
-                        selected = shelf.activeShelf == title,
-                        onClick = { viewModel.setActiveShelf(title) },
-                        modifier = Modifier.koodoPressScale(),
-                        label = { Text(title) },
-                        colors = ShellChrome.shelfChipColors(),
-                        border = ShellChrome.shelfChipBorder(shelf.activeShelf == title),
-                        shape = CircleShape,
-                    )
-                }
-            }
-            // Reading-status lens. A second, quieter row: it narrows whatever the
-            // shelf row above selected, so it reads as a filter on that choice
-            // rather than a peer choice.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(
-                        horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
-                        vertical = SpaceTokens.xs.dp,
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp),
-            ) {
-                ReadingStatusFilter.entries.forEach { filter ->
-                    val selected = shelf.statusFilter == filter
-                    FilterChip(
-                        selected = selected,
-                        onClick = { viewModel.setStatusFilter(filter) },
-                        modifier = Modifier.koodoPressScale(),
-                        label = { Text(t(filter.labelKey)) },
-                        colors = ShellChrome.shelfChipColors(),
-                        border = ShellChrome.shelfChipBorder(selected),
-                        shape = CircleShape,
-                    )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(
+                            horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                            vertical = SpaceTokens.xs.dp,
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp),
+                ) {
+                    when (filterRow) {
+                        FilterRow.SHELF -> {
+                            FilterChip(
+                                selected = shelf.activeShelf == null,
+                                onClick = { viewModel.setActiveShelf(null) },
+                                modifier = Modifier.koodoPressScale(),
+                                label = { Text(t("All books")) },
+                                colors = ShellChrome.shelfChipColors(),
+                                border = ShellChrome.shelfChipBorder(shelf.activeShelf == null),
+                                shape = CircleShape,
+                            )
+                            shelf.shelves.keys.forEach { title ->
+                                FilterChip(
+                                    selected = shelf.activeShelf == title,
+                                    onClick = { viewModel.setActiveShelf(title) },
+                                    modifier = Modifier.koodoPressScale(),
+                                    label = { Text(title) },
+                                    colors = ShellChrome.shelfChipColors(),
+                                    border = ShellChrome.shelfChipBorder(shelf.activeShelf == title),
+                                    shape = CircleShape,
+                                )
+                            }
+                            FilterRowToggle(
+                                label = t("Reading status"),
+                                highlight = shelf.statusFilter != ReadingStatusFilter.ALL,
+                                onClick = { filterRow = FilterRow.STATUS },
+                            )
+                        }
+
+                        FilterRow.STATUS -> {
+                            ReadingStatusFilter.entries.forEach { filter ->
+                                val selected = shelf.statusFilter == filter
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { viewModel.setStatusFilter(filter) },
+                                    modifier = Modifier.koodoPressScale(),
+                                    label = { Text(t(filter.labelKey)) },
+                                    colors = ShellChrome.shelfChipColors(),
+                                    border = ShellChrome.shelfChipBorder(selected),
+                                    shape = CircleShape,
+                                )
+                            }
+                            FilterRowToggle(
+                                label = t("Shelves"),
+                                highlight = shelf.activeShelf != null,
+                                onClick = { filterRow = FilterRow.SHELF },
+                            )
+                        }
+                    }
                 }
             }
             val running = importState as? ImportState.Running
@@ -1047,6 +1073,7 @@ fun LibraryScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(SpaceTokens.SCREEN_HORIZONTAL.dp),
                     verticalArrangement = Arrangement.spacedBy(SpaceTokens.GROUP_GAP.dp),
@@ -1592,6 +1619,66 @@ private fun ImportFailureSheet(
 
 /** How many failed rows the detail sheet renders before summarising. */
 private const val MAX_FAILURE_ROWS = 100
+
+/** 顶部筛选行当前显示哪一组：书架分组或阅读状态。 */
+private enum class FilterRow { SHELF, STATUS }
+
+/**
+ * 列表下滑时返回 true（收起顶部筛选），回到顶部或上滑时恢复。
+ * 书籍区域因此在下滑浏览时占满高度。
+ */
+@Composable
+private fun rememberCollapsedOnScroll(
+    key: Any,
+    index: () -> Int,
+    offset: () -> Int,
+): Boolean {
+    var collapsed by remember { mutableStateOf(false) }
+    LaunchedEffect(key) {
+        var lastIndex = index()
+        var lastOffset = offset()
+        snapshotFlow { index() to offset() }.collect { (i, o) ->
+            when {
+                i == 0 && o == 0 -> collapsed = false
+                i > lastIndex || (i == lastIndex && o > lastOffset) -> collapsed = true
+                i < lastIndex || (i == lastIndex && o < lastOffset) -> collapsed = false
+            }
+            lastIndex = i
+            lastOffset = o
+        }
+    }
+    return collapsed
+}
+
+@Composable
+private fun rememberCollapsedOnScrollDown(state: LazyListState): Boolean =
+    rememberCollapsedOnScroll(
+        state,
+        { state.firstVisibleItemIndex },
+        { state.firstVisibleItemScrollOffset },
+    )
+
+@Composable
+private fun rememberCollapsedOnScrollDown(state: LazyGridState): Boolean =
+    rememberCollapsedOnScroll(
+        state,
+        { state.firstVisibleItemIndex },
+        { state.firstVisibleItemScrollOffset },
+    )
+
+/** 切换筛选行的 chip；[highlight] 表示另一组里有生效的筛选。 */
+@Composable
+private fun FilterRowToggle(label: String, highlight: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = highlight,
+        onClick = onClick,
+        modifier = Modifier.koodoPressScale(),
+        label = { Text(label) },
+        colors = ShellChrome.shelfChipColors(),
+        border = ShellChrome.shelfChipBorder(highlight),
+        shape = CircleShape,
+    )
+}
 
 /** 跳过原因的本地化标签（导入记录）。 */
 @Composable

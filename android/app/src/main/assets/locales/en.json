@@ -1746,5 +1746,7 @@
   "AI returned an unusable answer": "AI returned an unusable answer",
   "AI request failed": "AI request failed",
   "Review the suggestions, then apply the checked ones.": "Review the suggestions, then apply the checked ones.",
-  "Title fixes": "Title fixes"
+  "Title fixes": "Title fixes",
+  "Reading status": "Reading status",
+  "Shelves": "Shelves"
 }
