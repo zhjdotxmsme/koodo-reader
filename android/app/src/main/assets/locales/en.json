@@ -1769,5 +1769,12 @@
   "Quote card": "Quote card",
   "E-Ink mode": "E-Ink mode",
   "Turns off page animations and renders the page on a software layer, for e-ink screens.": "Turns off page animations and renders the page on a software layer, for e-ink screens.",
-  "Pure black (OLED)": "Pure black (OLED)"
+  "Pure black (OLED)": "Pure black (OLED)",
+  "Welcome back": "Welcome back",
+  "days ago": "days ago",
+  "hours ago": "hours ago",
+  "Review": "Review",
+  "See soon": "See soon",
+  "Know it well": "Know it well",
+  "All caught up": "All caught up"
 }

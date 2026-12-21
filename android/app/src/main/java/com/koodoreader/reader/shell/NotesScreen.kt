@@ -74,6 +74,11 @@ fun NotesScreen(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var tagFilter by remember { mutableStateOf<String?>(null) }
     var editingItem by remember { mutableStateOf<NoteListItem?>(null) }
+    // 间隔复习：每条笔记的复习状态存在 SharedPreferences，从未复习的视为到期。
+    val reviewContext = androidx.compose.ui.platform.LocalContext.current
+    val reviewPrefs = remember { ReviewPrefs(reviewContext) }
+    var reviewStates by remember { mutableStateOf(reviewPrefs.loadAll()) }
+    var reviewOpen by remember { mutableStateOf(false) }
     val filters = NotesFilter.entries
     val i18n = LocalI18n.current
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -108,6 +113,16 @@ fun NotesScreen(
 
     val selected = filters[filterIndex]
     val allTags = remember(state.items) { NotesAggregation.allTags(state.items) }
+    val reviewable = remember(state.items) {
+        state.items.filter { it.kind != AnnotationKind.BOOKMARK }
+    }
+    val dueKeys = remember(reviewable, reviewStates) {
+        ReviewScheduler.dueKeys(
+            reviewable.map { it.key },
+            reviewStates,
+            System.currentTimeMillis(),
+        )
+    }
     val sections = remember(state.items, state.titles, selected, query, tagFilter, sort) {
         NotesAggregation.group(
             NotesAggregation.sort(
@@ -159,6 +174,12 @@ fun NotesScreen(
                         )
                     }
                 }
+            }
+            TextButton(
+                onClick = { reviewOpen = true },
+                enabled = dueKeys.isNotEmpty(),
+            ) {
+                Text("${i18n.localization.t("Review")} ${dueKeys.size}")
             }
             // Export used to live only under Settings → Backup; a reader
             // looking at their notes should be able to share them from here.
@@ -361,6 +382,62 @@ fun NotesScreen(
                     onClick = { viewModel.consumeExportState() },
                     modifier = Modifier.koodoPressScale(),
                 ) { Text(i18n.localization.t("Confirm")) }
+            },
+        )
+    }
+
+    // 间隔复习对话框：一次最多 30 张到期卡片，三档评价写回 SharedPreferences。
+    if (reviewOpen) {
+        val queue = remember(reviewOpen) { dueKeys.take(30) }
+        var index by remember { mutableIntStateOf(0) }
+        val card = queue.getOrNull(index)?.let { key -> reviewable.firstOrNull { it.key == key } }
+        fun rate(rating: ReviewRating) {
+            val item = card ?: return
+            val now = System.currentTimeMillis()
+            val next = ReviewScheduler.next(reviewStates[item.key] ?: ReviewState(), rating, now)
+            reviewPrefs.save(item.key, next)
+            reviewStates = reviewStates + (item.key to next)
+            index++
+            if (index >= queue.size) reviewOpen = false
+        }
+        AlertDialog(
+            onDismissRequest = { reviewOpen = false },
+            title = { Text("${i18n.localization.t("Review")} ${(index + 1).coerceAtMost(queue.size)}/${queue.size}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp)) {
+                    if (card == null) {
+                        Text(i18n.localization.t("All caught up"))
+                    } else {
+                        Text(card.displayText, style = MaterialTheme.typography.bodyMedium)
+                        if (card.chapter.isNotBlank()) {
+                            Text(
+                                card.chapter,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (card != null) {
+                    Row {
+                        TextButton(onClick = { rate(ReviewRating.SOON) }) {
+                            Text(i18n.localization.t("See soon"))
+                        }
+                        TextButton(onClick = { rate(ReviewRating.GOT_IT) }) {
+                            Text(i18n.localization.t("Got it"))
+                        }
+                        TextButton(onClick = { rate(ReviewRating.KNOW_WELL) }) {
+                            Text(i18n.localization.t("Know it well"))
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { reviewOpen = false }) {
+                    Text(i18n.localization.t("Close"))
+                }
             },
         )
     }

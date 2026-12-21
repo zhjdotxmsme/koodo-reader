@@ -6,10 +6,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -40,7 +42,13 @@ fun TocPanel(
     onJump: (TocItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(modifier = modifier) {
+    val listState = rememberLazyListState()
+    // 打开目录时定位到当前章（上方留两行上下文），书很长时不用手滑找。
+    LaunchedEffect(currentId, items.size) {
+        val index = items.indexOfFirst { it.id == currentId }
+        if (index >= 0) listState.scrollToItem((index - 2).coerceAtLeast(0))
+    }
+    LazyColumn(state = listState, modifier = modifier) {
         if (items.isEmpty()) {
             item {
                 Text(

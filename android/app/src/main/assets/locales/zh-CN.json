@@ -1792,5 +1792,12 @@
   "Quote card": "引用卡片",
   "E-Ink mode": "E-Ink 模式",
   "Turns off page animations and renders the page on a software layer, for e-ink screens.": "关闭翻页动画并在软件层渲染页面，适合墨水屏。",
-  "Pure black (OLED)": "纯黑（OLED）"
+  "Pure black (OLED)": "纯黑（OLED）",
+  "Welcome back": "欢迎回来",
+  "days ago": "天前",
+  "hours ago": "小时前",
+  "Review": "复习",
+  "See soon": "稍后再看",
+  "Know it well": "很熟",
+  "All caught up": "全部复习完了"
 }

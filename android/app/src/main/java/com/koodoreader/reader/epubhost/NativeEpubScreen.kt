@@ -235,6 +235,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -2724,6 +2725,33 @@ fun NativeEpubScreen(
         delay(MotionTokens.HINT.toLong())
         chapterTipVisible = false
     }
+
+    // ── “欢迎回来”回顾卡（借鉴 Vayana）：离开超过 6 小时再打开时，
+    // 显示离开时长、上次章节与上次高亮，点一下即关。每本书每次打开只弹一次。
+    var recapVisible by remember { mutableStateOf(false) }
+    var recapLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var recapShown by remember(book?.key) { mutableStateOf(false) }
+    LaunchedEffect(book?.key, bookNotes) {
+        val key = book?.key ?: return@LaunchedEffect
+        if (recapShown) return@LaunchedEffect
+        val lastRead = progressPrefs.updatedAtOf(key) ?: return@LaunchedEffect
+        val away = System.currentTimeMillis() - lastRead
+        if (away < RECAP_MIN_AWAY_MS) return@LaunchedEffect
+        recapShown = true
+        val hours = away / 3_600_000L
+        val awayText = if (hours >= 24) {
+            "${hours / 24} " + i18nState.localization.t("days ago")
+        } else {
+            "$hours " + i18nState.localization.t("hours ago")
+        }
+        val lastNote = bookNotes.maxByOrNull { it.date.orEmpty() }
+        recapLines = listOfNotNull(
+            i18nState.localization.t("Last read") + ": " + awayText,
+            lastNote?.chapter?.takeIf { it.isNotBlank() },
+            lastNote?.text?.take(80)?.takeIf { it.isNotBlank() },
+        )
+        recapVisible = true
+    }
     // Live selection counter, shown while a selection handle is dragged.
     // Sits at the bottom centre, clear of the drag finger.
     SelectionCountBadge(
@@ -2754,6 +2782,48 @@ fun NativeEpubScreen(
                     vertical = SpaceTokens.sm.dp,
                 ),
             )
+        }
+    }
+
+    // ── “欢迎回来”回顾卡：点任意处关闭 ──
+    AnimatedVisibility(
+        visible = recapVisible,
+        enter = fadeIn(tween(MotionTokens.NORMAL)) + slideInVertically(tween(MotionTokens.NORMAL)) { -it / 4 },
+        exit = fadeOut(tween(MotionTokens.FAST)),
+        modifier = Modifier.align(Alignment.TopCenter),
+    ) {
+        Surface(
+            onClick = { recapVisible = false },
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 3.dp,
+            modifier = Modifier
+                .padding(
+                    horizontal = SpaceTokens.lg.dp,
+                    vertical = SpaceTokens.sm.dp,
+                )
+                .padding(top = contentInsets.top),
+        ) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = SpaceTokens.lg.dp,
+                    vertical = SpaceTokens.md.dp,
+                ),
+            ) {
+                Text(
+                    t("Welcome back"),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                recapLines.forEach { line ->
+                    Text(
+                        line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 
@@ -3784,3 +3854,6 @@ private fun SelectionDragHandle(
         )
     }
 }
+
+/** 离开多久才弹“欢迎回来”回顾卡（6 小时）。 */
+private const val RECAP_MIN_AWAY_MS: Long = 6L * 60 * 60 * 1000
