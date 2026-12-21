@@ -16,8 +16,11 @@ import com.koodoreader.core.importer.BookRecord
 import com.koodoreader.core.importer.BookRules
 import com.koodoreader.core.importer.BookSource
 import com.koodoreader.core.importer.ImportPipeline
+import com.koodoreader.core.importer.ImportStrategy
+import com.koodoreader.core.importer.TitleMatcher
 import com.koodoreader.reader.FolderEnumerator
 import java.io.File
+import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,6 +69,10 @@ sealed interface ImportState {
          * ever said "Import failed 30" with no way to learn WHICH 30 or why.
          */
         val failures: List<ImportFailure> = emptyList(),
+        /** 同名覆盖导入成功的数量（导入记录显示“已覆盖”）。 */
+        val overwritten: Int = 0,
+        /** 被跳过的书及原因（内容重复/书名重复/字数更少）。 */
+        val skipped: List<com.koodoreader.core.importer.SkippedBook> = emptyList(),
     ) : ImportState
 }
 
@@ -155,6 +162,22 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val db: KoodoDatabase = KoodoDatabaseProvider.get(app)
     private val prefs = LibraryPrefs(app)
+
+    // 导入比对设置（Reeden「导入书籍策略」）：
+    private val _importStrategy = MutableStateFlow(prefs.importStrategy)
+    val importStrategy: StateFlow<ImportStrategy> = _importStrategy
+    private val _importIgnoreRules = MutableStateFlow(prefs.importIgnoreRules)
+    val importIgnoreRules: StateFlow<String> = _importIgnoreRules
+
+    fun setImportStrategy(value: ImportStrategy) {
+        prefs.importStrategy = value
+        _importStrategy.value = value
+    }
+
+    fun setImportIgnoreRules(value: String) {
+        prefs.importIgnoreRules = value
+        _importIgnoreRules.value = value
+    }
     private val recentBooks = RecentBooks(SharedRecentPrefs(app))
     private val progressPrefs = ReaderProgressPrefs(app)
 
@@ -907,6 +930,35 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 val dao = db.bookDao()
                 val booksDir = File(app.filesDir, "books")
                 val coverStore = CoverStore(app)
+                // 导入比对（Reeden「导入书籍策略」）：同名判断用用户的自定义忽略规则，
+                // 书名相同的已有书一次性载入内存索引（导入期间书库不会并发变化）。
+                val strategy = prefs.importStrategy
+                val customRules = TitleMatcher.parseCustomRules(prefs.importIgnoreRules)
+                val existingByTitle: (suspend (String, String) -> com.koodoreader.core.importer.BookRecord?)? =
+                    if (strategy == ImportStrategy.CONTENT_DEDUPE) {
+                        null
+                    } else {
+                        val entities = dao.observeAll().first()
+                        val index = HashMap<String, com.koodoreader.core.importer.BookRecord>()
+                        for (entity in entities) {
+                            val normalized = TitleMatcher.normalize(
+                                entity.name.orEmpty(),
+                                customRules,
+                            )
+                            if (normalized.isEmpty()) continue
+                            index.putIfAbsent(
+                                normalized + "|" + entity.format.orEmpty().uppercase(),
+                                entity.toRecord(),
+                            )
+                        }
+                        { title, format -> index[title + "|" + format.uppercase()] }
+                    }
+                val existingWordCount: (suspend (com.koodoreader.core.importer.BookRecord) -> Long?)? =
+                    if (strategy == ImportStrategy.TITLE_OVERWRITE) {
+                        { record -> dao.getByKey(record.key)?.totalChars?.toLong() }
+                    } else {
+                        null
+                    }
                 // Hoisted above the progress lambda so it can read the name the
                 // started-hook recorded for the file now being processed.
                 var currentName: String? = null
@@ -933,6 +985,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     onProgress = progressHook,
                     onBookStarted = startedHook,
                     existingRecord = { md5 -> dao.getByMd5(md5).firstOrNull()?.toRecord() },
+                    strategy = strategy,
+                    normalizeTitle = { TitleMatcher.normalize(it, customRules) },
+                    existingByTitle = existingByTitle,
+                    existingWordCount = existingWordCount,
                 )
 
                 // Cover images -> desktop-parity cover/ directory.
@@ -964,6 +1020,26 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     upserted += chunk.size
                 }
 
+                // 同名覆盖导入：行沿用旧 key（进度/笔记/书架归属不丢），
+                // 只更新文件相关字段与测量值。
+                for (over in result.overwritten) {
+                    val entity = dao.getByKey(over.existing.key) ?: continue
+                    dao.upsert(
+                        entity.copy(
+                            name = over.record.name,
+                            author = over.record.author,
+                            description = over.record.description,
+                            publisher = over.record.publisher,
+                            md5 = over.record.md5,
+                            size = over.record.size,
+                            page = over.record.page,
+                            path = over.record.path,
+                            totalChars = over.stats.totalChars.takeIf { over.stats.isKnown },
+                            totalChapters = over.stats.totalChapters.takeIf { over.stats.isKnown },
+                        ),
+                    )
+                }
+
                 // Failures reach the UI instead of being reduced to a count:
                 // the pipeline already knows which file and why.
                 val failures = result.failures.map {
@@ -977,6 +1053,8 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     duplicates = result.duplicates,
                     failed = failures.size + result.unsupported + batch.skipped,
                     failures = failures,
+                    overwritten = result.overwritten.size,
+                    skipped = result.skipped,
                 )
             }
             } finally {

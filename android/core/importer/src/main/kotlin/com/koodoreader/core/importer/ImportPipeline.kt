@@ -86,6 +86,10 @@ data class BatchImportResult(
     val stats: Map<String, BookStats.Stats> = emptyMap(),
     /** bookKey -> epoch millis the book was imported. */
     val createdAt: Map<String, Long> = emptyMap(),
+    /** 被跳过的书及原因（导入记录对话框）。 */
+    val skipped: List<SkippedBook> = emptyList(),
+    /** 同名覆盖导入成功的书（旧行 + 更新后的行 + 测量值）。 */
+    val overwritten: List<OverwrittenBook> = emptyList(),
 ) {
     val imported: Int get() = records.size
 }
@@ -200,13 +204,24 @@ class ImportPipeline(
          * and defaulted so existing call sites and tests are unaffected.
          */
         onBookStarted: ((name: String) -> Unit)? = null,
+        /** 导入比对策略（见 [ImportStrategy]）。 */
+        strategy: ImportStrategy = ImportStrategy.CONTENT_DEDUPE,
+        /** 同名判断的归一函数（宿主可注入自定义忽略规则）。 */
+        normalizeTitle: (String) -> String = { TitleMatcher.normalize(it) },
+        /** 按归一后的书名 + 格式查库中已有书（同名策略使用）。 */
+        existingByTitle: (suspend (normalizedTitle: String, format: String) -> BookRecord?)? = null,
+        /** 已有书的字数（覆盖导入时判断“新文件字数更少则跳过”）。 */
+        existingWordCount: (suspend (BookRecord) -> Long?)? = null,
     ): BatchImportResult {
         val seenThisBatch = HashMap<String, BookRecord>(minOf(pending.size, BookRules.MAX_FILES))
+        val seenTitles = HashMap<String, BookRecord>(minOf(pending.size, BookRules.MAX_FILES))
         val records = ArrayList<BookRecord>(pending.size)
         val covers = LinkedHashMap<String, BookCover>(pending.size)
         val stats = LinkedHashMap<String, BookStats.Stats>(pending.size)
         val createdAt = LinkedHashMap<String, Long>(pending.size)
         val failures = ArrayList<BookFailure>()
+        val skipped = ArrayList<SkippedBook>()
+        val overwritten = ArrayList<OverwrittenBook>()
         var duplicates = 0
         var unsupported = 0
         var taken = 0
@@ -237,17 +252,57 @@ class ImportPipeline(
                         val record = outcome.record
                         if (outcome.duplicate) {
                             duplicates++
+                            skipped += SkippedBook(book.name, SkipReason.CONTENT_DUPLICATE)
                         } else {
                             uncommitted = record
                             if (existingMd5(record.md5)) {
                                 deleteCopiedFile(record)
                                 duplicates++
+                                skipped += SkippedBook(book.name, SkipReason.CONTENT_DUPLICATE)
                             } else {
-                                seenThisBatch[record.md5] = record
-                                records.add(record)
-                                prepared.cover?.let { covers[record.key] = it }
-                                if (prepared.stats.isKnown) stats[record.key] = prepared.stats
-                                if (prepared.createdAt > 0L) createdAt[record.key] = prepared.createdAt
+                                val titleKey = titleKeyOf(record, normalizeTitle)
+                                val titleExisting = if (strategy != ImportStrategy.CONTENT_DEDUPE) {
+                                    existingByTitle?.invoke(
+                                        normalizeTitle(record.name.orEmpty()),
+                                        record.format.orEmpty(),
+                                    ) ?: seenTitles[titleKey]
+                                } else {
+                                    null
+                                }
+                                when {
+                                    titleExisting == null -> {
+                                        seenThisBatch[record.md5] = record
+                                        seenTitles[titleKey] = record
+                                        records.add(record)
+                                        prepared.cover?.let { covers[record.key] = it }
+                                        if (prepared.stats.isKnown) stats[record.key] = prepared.stats
+                                        if (prepared.createdAt > 0L) createdAt[record.key] = prepared.createdAt
+                                    }
+                                    strategy == ImportStrategy.TITLE_DEDUPE -> {
+                                        deleteCopiedFile(record)
+                                        duplicates++
+                                        skipped += SkippedBook(book.name, SkipReason.TITLE_DUPLICATE)
+                                    }
+                                    else -> { // TITLE_OVERWRITE
+                                        val oldWords = existingWordCount?.invoke(titleExisting)
+                                        val tooFewWords = oldWords != null &&
+                                            prepared.stats.isKnown &&
+                                            prepared.stats.totalChars <= oldWords
+                                        if (tooFewWords) {
+                                            deleteCopiedFile(record)
+                                            duplicates++
+                                            skipped += SkippedBook(book.name, SkipReason.FEWER_WORDS)
+                                        } else {
+                                            val updated = replaceBoundFile(titleExisting, record)
+                                            seenTitles[titleKey] = updated
+                                            overwritten += OverwrittenBook(
+                                                existing = titleExisting,
+                                                record = updated,
+                                                stats = prepared.stats,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             uncommitted = null
                         }
@@ -273,7 +328,38 @@ class ImportPipeline(
             onProgress?.invoke(taken, pending.size)
         }
 
-        return BatchImportResult(records, covers, duplicates, unsupported, failures, stats, createdAt)
+        return BatchImportResult(
+            records, covers, duplicates, unsupported, failures, stats, createdAt,
+            skipped = skipped, overwritten = overwritten,
+        )
+    }
+
+    private fun titleKeyOf(record: BookRecord, normalizeTitle: (String) -> String): String =
+        normalizeTitle(record.name.orEmpty()) + "|" + record.format.orEmpty()
+
+    /**
+     * 同名覆盖导入的文件替换：新文件覆盖旧路径，旧行保留 key 与元数据，
+     * 只把文件相关字段（path/md5/size/page）换成新值。旧文件已不存在时
+     * 直接用新文件路径，行仍然沿用旧 key（进度/笔记/书架归属不丢）。
+     */
+    private fun replaceBoundFile(existing: BookRecord, incoming: BookRecord): BookRecord {
+        val oldPath = existing.path
+        val newFile = incoming.path?.let(::File)
+        val merged = incoming.copy(
+            key = existing.key,
+            name = existing.name ?: incoming.name,
+            author = existing.author ?: incoming.author,
+            description = existing.description ?: incoming.description,
+            publisher = existing.publisher ?: incoming.publisher,
+        )
+        if (oldPath == null || newFile == null || !newFile.exists()) return merged
+        val oldFile = File(oldPath)
+        oldFile.parentFile?.mkdirs()
+        return runCatching {
+            newFile.copyTo(oldFile, overwrite = true)
+            newFile.delete()
+            merged.copy(path = oldPath)
+        }.getOrElse { merged }
     }
 
     private suspend fun importInternal(

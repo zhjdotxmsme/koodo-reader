@@ -121,6 +121,107 @@ class ImportPipelineTest {
         assertEquals(0, result.imported)
         assertEquals(1, result.duplicates)
         assertEquals(before, booksOut.listFiles()?.size ?: 0, "deduped book must not leave a copy")
+        assertEquals(SkipReason.CONTENT_DUPLICATE, result.skipped.single().reason)
+    }
+
+    @Test
+    fun `title dedupe skips a different file with the same normalized title`() = runBlocking {
+        val f = src("三体(1).txt", "new content".toByteArray())
+        val existing = BookRecord(
+            key = "old-key",
+            name = "三体",
+            author = "刘慈欣",
+            description = null,
+            md5 = "differenthash",
+            format = "TXT",
+            publisher = null,
+            size = 1L,
+            page = null,
+            path = File(booksOut, "old-key.txt").path,
+        )
+        val result = pipeline.process(
+            listOf(pending("三体(1).txt", f)),
+            booksOut,
+            strategy = ImportStrategy.TITLE_DEDUPE,
+            existingByTitle = { title, format ->
+                if (title == TitleMatcher.normalize("三体") && format == "TXT") existing else null
+            },
+        )
+        assertEquals(0, result.imported)
+        assertEquals(1, result.duplicates)
+        assertEquals(SkipReason.TITLE_DUPLICATE, result.skipped.single().reason)
+    }
+
+    @Test
+    fun `title overwrite replaces the bound file and keeps the old key`() = runBlocking {
+        val oldFile = File(booksOut, "old-key.txt").apply { writeText("old") }
+        val existing = BookRecord(
+            key = "old-key",
+            name = "三体",
+            author = "刘慈欣",
+            description = "旧简介",
+            md5 = FileMd5.ofFile(oldFile),
+            format = "TXT",
+            publisher = null,
+            size = oldFile.length(),
+            page = null,
+            path = oldFile.path,
+        )
+        val f = src("三体.txt", "much longer new content".toByteArray())
+        val result = pipeline.process(
+            listOf(pending("三体.txt", f)),
+            booksOut,
+            strategy = ImportStrategy.TITLE_OVERWRITE,
+            existingByTitle = { _, format -> if (format == "TXT") existing else null },
+            existingWordCount = { 3L },
+        )
+        assertEquals(1, result.overwritten.size)
+        val updated = result.overwritten.single().record
+        assertEquals("old-key", updated.key)
+        assertEquals("刘慈欣", updated.author)
+        assertEquals(oldFile.path, updated.path)
+        assertEquals("much longer new content", oldFile.readText())
+        assertEquals(0, result.imported)
+    }
+
+    @Test
+    fun `title overwrite skips when the new file has fewer words`() = runBlocking {
+        val existing = BookRecord(
+            key = "old-key",
+            name = "三体",
+            author = null,
+            description = null,
+            md5 = "differenthash",
+            format = "TXT",
+            publisher = null,
+            size = 1L,
+            page = null,
+            path = null,
+        )
+        val f = src("三体.txt", "短".toByteArray())
+        val result = pipeline.process(
+            listOf(pending("三体.txt", f)),
+            booksOut,
+            strategy = ImportStrategy.TITLE_OVERWRITE,
+            existingByTitle = { _, _ -> existing },
+            existingWordCount = { Long.MAX_VALUE },
+        )
+        assertTrue(result.overwritten.isEmpty())
+        assertEquals(SkipReason.FEWER_WORDS, result.skipped.single().reason)
+    }
+
+    @Test
+    fun `a batch with the same title twice keeps one row under title dedupe`() = runBlocking {
+        val a = src("dup-a.txt", "first".toByteArray())
+        val b = src("dup-b.txt", "second".toByteArray())
+        val result = pipeline.process(
+            listOf(pending("dup-a.txt", a), pending("dup-b.txt", b)),
+            booksOut,
+            strategy = ImportStrategy.TITLE_DEDUPE,
+            normalizeTitle = { "same" },
+        )
+        assertEquals(1, result.imported)
+        assertEquals(1, result.duplicates)
     }
 
     @Test

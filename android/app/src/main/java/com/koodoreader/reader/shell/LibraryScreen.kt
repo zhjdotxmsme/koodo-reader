@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,6 +93,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.koodoreader.core.importer.BookRules
+import com.koodoreader.core.importer.ImportStrategy
+import com.koodoreader.core.importer.SkipReason
+import com.koodoreader.core.importer.SkippedBook
+import com.koodoreader.core.importer.TitleMatcher
 import com.koodoreader.reader.shell.LocalI18n
 import com.koodoreader.core.designsystem.MotionTokens
 import com.koodoreader.core.designsystem.SpaceTokens
@@ -129,6 +134,8 @@ fun LibraryScreen(
     val metadataState by metadataViewModel.state.collectAsStateWithLifecycle()
     val metadataSearchState by metadataViewModel.searchState.collectAsStateWithLifecycle()
     val metadataDetailState by metadataViewModel.detailState.collectAsStateWithLifecycle()
+    val importStrategy by viewModel.importStrategy.collectAsStateWithLifecycle()
+    val importIgnoreRules by viewModel.importIgnoreRules.collectAsStateWithLifecycle()
     val wifiViewModel: WifiTransferViewModel = viewModel()
     val syncViewModel: BackupViewModel = viewModel()
     val syncAuto = syncViewModel.syncAuto
@@ -162,6 +169,7 @@ fun LibraryScreen(
     var metadataBookKey by remember { mutableStateOf<String?>(null) }
     var moveDialogOpen by remember { mutableStateOf(false) }
     var moveFolderName by remember { mutableStateOf("") }
+    var importSettingsOpen by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     // P1-7：私密书解锁——解锁请求到达时弹 BiometricPrompt（会话级解锁）。
     val activity = context as? androidx.fragment.app.FragmentActivity
@@ -472,6 +480,11 @@ fun LibraryScreen(
                                 onClick = { menuOpen = false; newShelfOpen = true },
                                 modifier = Modifier.koodoPressScale(),
                             )
+                            DropdownMenuItem(
+                                text = { Text(t("Import settings")) },
+                                onClick = { menuOpen = false; importSettingsOpen = true },
+                                modifier = Modifier.koodoPressScale(),
+                            )
                             if (shelf.activeShelf != null) {
                                 DropdownMenuItem(
                                     text = { Text(t("Rename")) },
@@ -662,6 +675,7 @@ fun LibraryScreen(
             val importFailedText = t("Import failed")
             val importText = t("Import")
             val duplicateText = t("Duplicate")
+            val overwrittenText = t("Overwritten")
             val viewDetailsText = t("View details")
             LaunchedEffect(statusMessage) {
                 val message = statusMessage ?: return@LaunchedEffect
@@ -678,11 +692,13 @@ fun LibraryScreen(
                         append(importFailedText).append(": ").append(state.error)
                     } else {
                         append(importText).append(' ').append(state.imported)
+                        if (state.overwritten > 0) append(" · ").append(overwrittenText).append(' ').append(state.overwritten)
                         if (state.duplicates > 0) append(" · ").append(duplicateText).append(' ').append(state.duplicates)
                         if (state.failed > 0) append(" · ").append(importFailedText).append(' ').append(state.failed)
                     }
                 }
-                val needsDetail = state.error != null || state.failed > 0
+                val needsDetail = state.error != null || state.failed > 0 ||
+                    state.skipped.isNotEmpty() || state.overwritten > 0
                 val result = snackbarHostState.showSnackbar(
                     message = message,
                     actionLabel = if (needsDetail) viewDetailsText else null,
@@ -1315,8 +1331,19 @@ fun LibraryScreen(
             error = state?.error,
             failedCount = state?.failed ?: 0,
             failures = state?.failures.orEmpty(),
+            skipped = state?.skipped.orEmpty(),
+            overwritten = state?.overwritten ?: 0,
             translate = { key -> i18n.localization.t(key) },
             onDismiss = { showFailureDialog = false },
+        )
+    }
+    if (importSettingsOpen) {
+        ImportSettingsDialog(
+            strategy = importStrategy,
+            ignoreRules = importIgnoreRules,
+            onStrategy = viewModel::setImportStrategy,
+            onIgnoreRules = viewModel::setImportIgnoreRules,
+            onDismiss = { importSettingsOpen = false },
         )
     }
     if (showWifiTransfer) {
@@ -1348,6 +1375,8 @@ private fun ImportFailureSheet(
     error: String?,
     failedCount: Int,
     failures: List<ImportFailure>,
+    skipped: List<SkippedBook>,
+    overwritten: Int,
     /** Looks a locale key up in the current language. */
     translate: (String) -> String,
     onDismiss: () -> Unit,
@@ -1363,7 +1392,7 @@ private fun ImportFailureSheet(
                 .padding(bottom = SpaceTokens.lg.dp),
         ) {
             Text(
-                text = t("Import failed"),
+                text = if (failedCount > 0 || error != null) t("Import failed") else t("Import result"),
                 style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.height(SpaceTokens.sm.dp))
@@ -1438,6 +1467,54 @@ private fun ImportFailureSheet(
                     }
                 }
             }
+            if (overwritten > 0) {
+                Spacer(Modifier.height(SpaceTokens.sm.dp))
+                Text(
+                    text = "${t("Overwritten")}: $overwritten",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (skipped.isNotEmpty()) {
+                Spacer(Modifier.height(SpaceTokens.sm.dp))
+                Text(
+                    text = t("Skipped"),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                val shownSkips = skipped.take(MAX_FAILURE_ROWS)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(SpaceTokens.xs.dp),
+                ) {
+                    items(shownSkips) { skippedBook ->
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Text(
+                                text = skippedBook.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = skipReasonLabel(skippedBook.reason),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (skipped.size > shownSkips.size) {
+                        item {
+                            Text(
+                                text = "+${skipped.size - shownSkips.size}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(SpaceTokens.md.dp))
             Button(
                 onClick = onDismiss,
@@ -1453,6 +1530,125 @@ private fun ImportFailureSheet(
 
 /** How many failed rows the detail sheet renders before summarising. */
 private const val MAX_FAILURE_ROWS = 100
+
+/** 跳过原因的本地化标签（导入记录）。 */
+@Composable
+private fun skipReasonLabel(reason: SkipReason): String = when (reason) {
+    SkipReason.CONTENT_DUPLICATE -> t("Skipped: same content")
+    SkipReason.TITLE_DUPLICATE -> t("Skipped: same title")
+    SkipReason.FEWER_WORDS -> t("Skipped: fewer words")
+}
+
+/**
+ * 导入比对设置（对照 Reeden「导入书籍策略」）：策略三选一、自定义忽略规则、
+ * “试一试”实时预览归一后的比较结果。
+ */
+@Composable
+private fun ImportSettingsDialog(
+    strategy: ImportStrategy,
+    ignoreRules: String,
+    onStrategy: (ImportStrategy) -> Unit,
+    onIgnoreRules: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var rules by remember(ignoreRules) { mutableStateOf(ignoreRules) }
+    var preview by remember { mutableStateOf("") }
+    val normalized = remember(preview, rules) {
+        TitleMatcher.normalize(preview, TitleMatcher.parseCustomRules(rules))
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(t("Import settings")) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(t("Import strategy"), style = MaterialTheme.typography.titleSmall)
+                StrategyOption(
+                    value = ImportStrategy.CONTENT_DEDUPE,
+                    title = t("Dedupe by file content"),
+                    description = t("Skip only when the file content is identical."),
+                    current = strategy,
+                    onSelect = onStrategy,
+                )
+                StrategyOption(
+                    value = ImportStrategy.TITLE_DEDUPE,
+                    title = t("Dedupe by title"),
+                    description = t("Skip when the title matches an existing book, even if the file differs."),
+                    current = strategy,
+                    onSelect = onStrategy,
+                )
+                StrategyOption(
+                    value = ImportStrategy.TITLE_OVERWRITE,
+                    title = t("Overwrite by title"),
+                    description = t("Replace the existing book's file when the title matches and the new file has more words. Reading progress and notes are kept."),
+                    current = strategy,
+                    onSelect = onStrategy,
+                )
+                Spacer(Modifier.height(SpaceTokens.sm.dp))
+                OutlinedTextField(
+                    value = rules,
+                    onValueChange = { rules = it; onIgnoreRules(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(t("Custom ignore rules")) },
+                    supportingText = { Text(t("One regular expression per line; invalid lines are ignored.")) },
+                    minLines = 2,
+                )
+                OutlinedTextField(
+                    value = preview,
+                    onValueChange = { preview = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(t("Try a file name")) },
+                    singleLine = true,
+                )
+                if (preview.isNotBlank()) {
+                    Text(
+                        text = "${t("Compared as")}: ${normalized.ifEmpty { "—" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onIgnoreRules(rules)
+                    onDismiss()
+                },
+                modifier = Modifier.koodoPressScale(),
+            ) { Text(t("Done")) }
+        },
+    )
+}
+
+@Composable
+private fun StrategyOption(
+    value: ImportStrategy,
+    title: String,
+    description: String,
+    current: ImportStrategy,
+    onSelect: (ImportStrategy) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onSelect(value) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = current == value, onClick = { onSelect(value) })
+        Column(modifier = Modifier.padding(start = 4.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
 
 /**
  * Priority sort sheet (readest's `SortPriorityList`, adapted).

@@ -8,7 +8,12 @@ package com.koodoreader.core.importer
  * shows.
  */
 sealed interface ImportOutcome {
-    data class Success(val record: BookRecord, val duplicate: Boolean) : ImportOutcome
+    data class Success(
+        val record: BookRecord,
+        val duplicate: Boolean,
+        /** 同名覆盖导入：旧文件已被新文件替换，record 是更新后的行。 */
+        val overwritten: Boolean = false,
+    ) : ImportOutcome
     data class Failure(val reason: ImportFailure) : ImportOutcome
 }
 

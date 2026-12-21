@@ -2,6 +2,7 @@ package com.koodoreader.reader.shell
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.koodoreader.core.importer.ImportStrategy
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -141,6 +142,22 @@ class LibraryPrefs(context: Context) {
         get() = sp.getBoolean(KEY_AUTO_PRIVATE, false)
         set(v) = sp.edit().putBoolean(KEY_AUTO_PRIVATE, v).apply()
 
+    // ── 导入比对（对照 Reeden「导入书籍策略」）───────────────────────────
+
+    /** 导入比对策略：内容去重（默认）/ 书名去重 / 书名覆盖。 */
+    var importStrategy: ImportStrategy
+        get() = runCatching {
+            ImportStrategy.valueOf(
+                sp.getString(KEY_IMPORT_STRATEGY, ImportStrategy.CONTENT_DEDUPE.name)!!,
+            )
+        }.getOrDefault(ImportStrategy.CONTENT_DEDUPE)
+        set(v) = sp.edit().putString(KEY_IMPORT_STRATEGY, v.name).apply()
+
+    /** 同名判断的自定义忽略规则（每行一个正则）。 */
+    var importIgnoreRules: String
+        get() = sp.getString(KEY_IMPORT_IGNORE_RULES, "").orEmpty()
+        set(v) = sp.edit().putString(KEY_IMPORT_IGNORE_RULES, v).apply()
+
     // ------------------------------------------------------ manual order
 
     fun manualOrder(): List<String> {
@@ -200,6 +217,8 @@ class LibraryPrefs(context: Context) {
         const val KEY_TRASHED = "deletedBooks" // desktop config key parity
         const val KEY_SHOW_PRIVATE = "showPrivateBooks"
         const val KEY_AUTO_PRIVATE = "autoPrivateImport"
+        const val KEY_IMPORT_STRATEGY = "importStrategy"
+        const val KEY_IMPORT_IGNORE_RULES = "importIgnoreRules"
         const val KEY_MANUAL_ORDER = "manualOrder"
         const val KEY_SHELVES = "shelfList"
     }
