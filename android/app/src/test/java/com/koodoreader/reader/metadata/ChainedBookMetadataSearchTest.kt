@@ -8,48 +8,67 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * 链式检索（国内源）语义：豆瓣失败 = 空结果（国外源已按用户要求移除）；
+ * ISBN 查询走豆瓣联想；去重键以 ISBN 优先。
+ */
 class ChainedBookMetadataSearchTest {
 
+    private val doubanSuggestJson = """
+        [
+            {"type":"b","title":"三体","author_name":["刘慈欣"],"pic":"https://img.example/s.jpg"},
+            {"type":"p","title":"不是书"},
+            {"type":"b","title":"三体 II","author_name":["刘慈欣"],"pic":""}
+        ]
+    """.trimIndent()
+
+    private fun doubanOnlyTransport(): HttpTransport = object : HttpTransport {
+        override suspend fun execute(request: HttpRequest): HttpResponse = when {
+            request.url.contains("subject_suggest") -> HttpResponse(200, doubanSuggestJson)
+            else -> HttpResponse(404, "")
+        }
+    }
+
     @Test
-    fun `fallback when douban fails`() = runBlocking {
-        val olJson = """
-            {"docs":[{"title":"The Hobbit","author_name":["Tolkien"],"cover_i":123}]}
-        """.trimIndent()
+    fun `douban suggest results are returned and filtered to books`() = runBlocking {
+        val items = ChainedBookMetadataSearch.search(
+            doubanOnlyTransport(),
+            MetadataSearchRequest("三体", "", ""),
+        )
+        assertEquals(2, items.size)
+        assertEquals("三体", items[0].name)
+        assertTrue(items.all { it.source == "douban" })
+    }
+
+    @Test
+    fun `douban failure yields empty result, not an exception`() = runBlocking {
         val transport = object : HttpTransport {
-            override suspend fun execute(request: HttpRequest): HttpResponse = when {
-                request.url.contains("douban.com") -> HttpResponse(503, "")
-                request.url.contains("openlibrary.org") -> HttpResponse(200, olJson)
-                else -> HttpResponse(404, "")
-            }
+            override suspend fun execute(request: HttpRequest): HttpResponse =
+                HttpResponse(503, "")
         }
         val items = ChainedBookMetadataSearch.search(
             transport,
             MetadataSearchRequest("Hobbit", "", ""),
         )
-        assertEquals(1, items.size)
-        assertEquals("open_library", items[0].source)
+        assertTrue(items.isEmpty())
     }
 
     @Test
-    fun `isbn mode prefers open library when douban api fails`() = runBlocking {
-        val olIsbn = """
-            {"ISBN:9780451524935":{"title":"1984","authors":[{"name":"George Orwell"}],
-             "publishers":[{"name":"Signet"}],"cover":{"large":"https://covers.example/x.jpg"}}}
-        """.trimIndent()
+    fun `isbn query reaches the douban suggest endpoint`() {
+        var requestedUrl = ""
         val transport = object : HttpTransport {
-            override suspend fun execute(request: HttpRequest): HttpResponse = when {
-                request.url.contains("api.douban.com") -> HttpResponse(403, """{"code":104,"msg":"invalid apikey"}""")
-                request.url.contains("openlibrary.org/api/books") -> HttpResponse(200, olIsbn)
-                else -> HttpResponse(404, "")
+            override suspend fun execute(request: HttpRequest): HttpResponse {
+                requestedUrl = request.url
+                return HttpResponse(200, "[]")
             }
         }
-        val items = ChainedBookMetadataSearch.search(
-            transport,
-            MetadataSearchRequest("", "", "9780451524935"),
-        )
-        assertEquals(1, items.size)
-        assertEquals("open_library", items[0].source)
-        assertEquals("1984", items[0].name)
+        runBlocking {
+            ChainedBookMetadataSearch.search(
+                transport,
+                MetadataSearchRequest("", "", "9780451524935"),
+            )
+        }
+        assertTrue(requestedUrl.contains("9780451524935"))
     }
 
     @Test

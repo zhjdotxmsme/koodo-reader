@@ -3,24 +3,22 @@ package com.koodoreader.reader.metadata
 import com.koodoreader.feature.translate.HttpTransport
 
 /**
- * 依次请求多个公开书目源；单个失败或空结果时继续下一个，合并去重后返回。
- * 有 ISBN 时优先：豆瓣 API → Open Library → Google Books → 豆瓣联想 → 书名检索。
+ * 依次请求公开书目源；单个失败或空结果时继续下一个，合并去重后返回。
+ *
+ * 国内源优先（国外源在国内网络不可达/限流，已移除）：
+ *  - 豆瓣联想（subject_suggest，国内可用性实测 200）；
+ *  - ISBN 精确查询附带豆瓣详情页解析，补全出版社/简介/ISBN13。
  */
 object ChainedBookMetadataSearch {
 
     private const val MAX_TOTAL = 12
 
     private val isbnFirst: List<BookMetadataSearchProvider> = listOf(
-        DoubanOpenApiBookMetadataProvider,
-        OpenLibraryBookMetadataProvider,
-        GoogleBooksBookMetadataProvider,
         DoubanBookMetadataProvider,
     )
 
     private val titleFirst: List<BookMetadataSearchProvider> = listOf(
         DoubanBookMetadataProvider,
-        OpenLibraryBookMetadataProvider,
-        GoogleBooksBookMetadataProvider,
     )
 
     suspend fun search(

@@ -79,7 +79,8 @@ class BookMetadataViewModel(app: Application) : AndroidViewModel(app) {
         if (_searchState.value is BookMetadataSearchUiState.Loading) return
         _searchState.value = BookMetadataSearchUiState.Loading
         viewModelScope.launch {
-            val transport = AppHttpTransport()
+            // 元数据检索快速超时：单个源失败快速跳过，不拖慢整条链。
+            val transport = AppHttpTransport(connectTimeoutMs = 5_000, readTimeoutMs = 8_000)
             val cacheDir = File(getApplication<Application>().cacheDir, "book-metadata")
             val result = withContext(Dispatchers.IO) {
                 runCatching { PublicMetadataSearch.search(transport, name, author, isbn, cacheDir) }
