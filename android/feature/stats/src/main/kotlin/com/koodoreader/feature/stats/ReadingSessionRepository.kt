@@ -228,6 +228,9 @@ class ReadingSessionRepository(
             bookKey = activeBook
             sessionStartMillis = now
             lastTickMillis = now
+            // idle 断开结束上一段连续停留（见 KDoc），防挂机计数器随之清零，
+            // 新停留段重新拥有完整的 maxPageSeconds 额度。
+            pageAccumulatedSeconds = 0L
             maybeFlush(force = true)
             return
         }

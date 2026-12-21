@@ -192,10 +192,9 @@ object WordSegmentation {
         val to = end.coerceIn(from, text.length)
 
         var left = from
+        // Walk until text[left - 1] is the terminator, so `left` already sits
+        // at the sentence start; skip any whitespace after the terminator.
         while (left > 0 && SENTENCE_TERMINATORS.indexOf(text[left - 1]) < 0) left--
-        // `left` now sits just after a terminator (or at 0); step over the
-        // terminator and any whitespace that follows it.
-        if (left > 0) left++
         while (left < to && text[left].isWhitespace()) left++
 
         var right = to

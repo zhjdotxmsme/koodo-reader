@@ -73,6 +73,9 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // 模块里有 JUnit4 风格测试类（IsoDay/StatsAggregator/ReadingGoals 等），
+    // useJUnitPlatform() 下需 vintage 引擎才会被发现执行，否则静默漏测。
+    testRuntimeOnly 'org.junit.vintage:junit-vintage-engine:5.11.4'
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.1'
 }
 

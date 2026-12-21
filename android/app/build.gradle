@@ -282,6 +282,8 @@ dependencies {
     def dokitVersion = '3.5.0'
     debugImplementation "io.github.didi.dokit:dokitx:$dokitVersion"
     releaseImplementation "io.github.didi.dokit:dokitx-no-op:$dokitVersion"
+    // benchmark initWith release 但不继承 releaseImplementation，需单独补 no-op
+    benchmarkImplementation "io.github.didi.dokit:dokitx-no-op:$dokitVersion"
 
     // Wi-Fi transfer QR code (D-IMP-05). zxing core is pure Java, zero .so —
     // Apache-2.0, AGPL-clean, no native payload. Version pinned to the

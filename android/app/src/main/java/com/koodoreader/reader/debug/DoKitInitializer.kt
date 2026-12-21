@@ -59,7 +59,12 @@ object DoKitInitializer {
     @JvmStatic
     fun showToolPanel() {
         if (!enabledProvider()) return
-        runCatching { DoKit.showToolPanel() }
+        runCatching {
+            // dokitx-no-op（release/benchmark 变体）不声明 showToolPanel 静态方法，
+            // 直接调用在 release 编译不过；反射调用。release 由 enabledProvider
+            // 早退，反射路径只在带完整 SDK 的 debug 变体上执行。
+            DoKit::class.java.getMethod("showToolPanel").invoke(null)
+        }
             .onFailure { Log.e(TAG, "Failed to open the DoKit tool panel.", it) }
     }
 

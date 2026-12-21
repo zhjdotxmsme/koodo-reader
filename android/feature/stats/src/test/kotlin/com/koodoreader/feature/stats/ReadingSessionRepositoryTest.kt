@@ -245,12 +245,17 @@ class ReadingSessionRepositoryTest {
         val repository = repository(maxPageSeconds = 600L)
         now = 0L
         repository.begin("book-a")
-        now += 600_000L
-        repository.tick() // 恰好到 600s 封顶
+        // 6 × 100s tick 恰好到 600s 封顶（tick 间隔需小于 idle 阈值 120s）。
+        repeat(6) {
+            now += 100_000L
+            repository.tick()
+        }
         // 换书重新开始：计数器清零，新的 600s 又可用。
         repository.begin("book-b")
-        now += 600_000L
-        repository.tick()
+        repeat(6) {
+            now += 100_000L
+            repository.tick()
+        }
         repository.end()
 
         val byBook = store.loadAll().groupBy { it.bookKey }
@@ -263,15 +268,19 @@ class ReadingSessionRepositoryTest {
         val repository = repository(maxPageSeconds = 600L, idleTimeoutMillis = 120_000L)
         now = 0L
         repository.begin("book-a")
-        now += 600_000L
-        repository.tick() // 封顶 600s
+        // 5 × 120s tick 封顶 600s（120s 间隔不触发 idle 判定）。
+        repeat(5) {
+            now += 120_000L
+            repository.tick()
+        }
         now += 5 * 60_000L // idle：不记时，断开重开
         repository.tick()
-        now += 300_000L
-        repository.tick() // 新停留段 300s（计数器已重置）
+        now += 100_000L
+        repository.tick() // 新停留段 100s（计数器已重置，额度重新可用）
         repository.end()
 
-        assertEquals(900L, store.loadAll().sumOf { it.seconds })
+        // 600 + 100：若无 idle 重置，第二段 100s 会被封顶吞掉（总额停在 600）。
+        assertEquals(700L, store.loadAll().sumOf { it.seconds })
     }
 
     @Test
@@ -279,13 +288,14 @@ class ReadingSessionRepositoryTest {
         val repository = repository(maxPageSeconds = 0L)
         now = 0L
         repository.begin("book-a")
-        repeat(5) {
-            now += 600_000L
+        // 6 × 120s = 720s，超过 600s 的默认封顶，证明 cap=0 表示不封顶。
+        repeat(6) {
+            now += 120_000L
             repository.tick()
         }
         repository.end()
 
-        assertEquals(3_000L, store.loadAll().sumOf { it.seconds })
+        assertEquals(720L, store.loadAll().sumOf { it.seconds })
     }
 
     @Test
@@ -293,12 +303,17 @@ class ReadingSessionRepositoryTest {
         val repository = repository(maxPageSeconds = 600L)
         now = 0L
         repository.begin("book-a")
-        now += 700_000L
+        // 5 × 120s tick 先把时间额度用到封顶。
+        repeat(5) {
+            now += 120_000L
+            repository.tick()
+        }
+        now += 120_000L
         repository.tick(wordsDelta = 100L) // 时间封顶，但翻页字数照记
         repository.end()
 
         val row = store.loadAll().single()
-        // 700s tick 只记 600s 时间，字数 100 照常入账。
+        // 时间停在 600s 封顶，字数 100 照常入账。
         assertEquals(600L, row.seconds)
         assertEquals(100L, row.words)
     }
