@@ -1531,34 +1531,6 @@ fun NativeEpubScreen(
         readerScope.launch { translateController.translate() }
     }
 
-    /**
-     * Runs one configurable selection action (P1-12).
-     *
-     * Every branch is the exact body the menu used to hardcode, so making the
-     * row configurable cannot change what an action does — only whether it is
-     * offered.
-     */
-    fun runSelectionAction(action: SelectionMenuAction, clipboard: ClipboardManager) {
-        when (action) {
-            SelectionMenuAction.COPY -> {
-                clipboard.setText(AnnotatedString(currentSelectionText()))
-                showSelectionMenu = false
-            }
-            SelectionMenuAction.SEARCH -> {
-                searchQuery = currentSelectionText()
-                showSelectionMenu = false
-                showSearch = true
-                doSearch()
-            }
-            SelectionMenuAction.DICTIONARY -> lookupDictionary()
-            SelectionMenuAction.TRANSLATE -> startTranslation()
-            SelectionMenuAction.NOTE -> {
-                noteText = ""
-                showNoteDialog = true
-            }
-        }
-    }
-
     fun saveNote() {
         val excerpt = currentSelectionText().trim()
         if (excerpt.isEmpty()) return
@@ -1594,6 +1566,50 @@ fun NativeEpubScreen(
         }
         showNoteDialog = false
         noteText = ""
+    }
+
+    /**
+     * Runs one configurable selection action (P1-12).
+     *
+     * Every branch is the exact body the menu used to hardcode, so making the
+     * row configurable cannot change what an action does — only whether it is
+     * offered.
+     */
+    fun runSelectionAction(action: SelectionMenuAction, clipboard: ClipboardManager) {
+        when (action) {
+            SelectionMenuAction.COPY -> {
+                clipboard.setText(AnnotatedString(currentSelectionText()))
+                showSelectionMenu = false
+            }
+            SelectionMenuAction.SEARCH -> {
+                searchQuery = currentSelectionText()
+                showSelectionMenu = false
+                showSearch = true
+                doSearch()
+            }
+            SelectionMenuAction.DICTIONARY -> lookupDictionary()
+            SelectionMenuAction.TRANSLATE -> startTranslation()
+            SelectionMenuAction.NOTE -> {
+                noteText = ""
+                showNoteDialog = true
+            }
+            // 快速高亮：不弹对话框，直接以空想法保存一条标注。
+            SelectionMenuAction.HIGHLIGHT -> {
+                noteText = ""
+                saveNote()
+            }
+            SelectionMenuAction.SHARE -> {
+                val text = currentSelectionText().trim()
+                if (text.isNotEmpty()) {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(intent, null))
+                }
+                showSelectionMenu = false
+            }
+        }
     }
 
     /**

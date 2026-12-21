@@ -48,7 +48,7 @@ class SelectionMenuActionsTest {
     fun `every action has a translation key that is not its own label`() {
         // The keys are the pre-existing, already-translated desktop strings —
         // a new literal here would ship an untranslated button.
-        val known = setOf("Copy", "Search", "Dictionary", "Translate", "Note")
+        val known = setOf("Copy", "Search", "Dictionary", "Translate", "Note", "Highlight", "Share")
         SelectionMenuAction.entries.forEach { action ->
             assertTrue(
                 "${action.name} uses an unknown title key ${action.titleKey}",

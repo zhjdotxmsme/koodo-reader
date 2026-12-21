@@ -45,6 +45,8 @@ class SelectionMenuActionTest {
                 SelectionMenuAction.DICTIONARY,
                 SelectionMenuAction.TRANSLATE,
                 SelectionMenuAction.NOTE,
+                SelectionMenuAction.HIGHLIGHT,
+                SelectionMenuAction.SHARE,
             ),
             SelectionMenuAction.DEFAULT,
         )
