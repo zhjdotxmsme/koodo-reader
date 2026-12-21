@@ -403,6 +403,9 @@ fun NativeEpubScreen(
     var selectionCharCount by remember { mutableStateOf(0) }
     var selectionCfi by remember { mutableStateOf("") }
     var showSelectionMenu by remember { mutableStateOf(false) }
+    // 一体化选区卡片：打开菜单时顺手查词，释义直接显示在卡片里。
+    var dictPreviewHeadword by remember { mutableStateOf("") }
+    var dictPreviewText by remember { mutableStateOf("") }
     var selectionAdjusting by remember { mutableStateOf(false) }
     // 选区两端把手位置（根 Box 坐标），foliate 轨由 JS selectionEdges 提供。
     var selectionEdges by remember { mutableStateOf<FoliateSelectionMenu.SelectionEdges?>(null) }
@@ -2950,6 +2953,34 @@ fun NativeEpubScreen(
     }
 
     // ── 选中行菜单：底部弹层（BottomSheet），避免顶部 Popup 遮挡正文。 ──
+    // 一体化选区卡片：菜单打开时查一次词，释义随卡片显示（失败静默）。
+    LaunchedEffect(showSelectionMenu, selectionExcerpt) {
+        if (!showSelectionMenu || selectionExcerpt.isBlank()) {
+            dictPreviewHeadword = ""
+            dictPreviewText = ""
+            return@LaunchedEffect
+        }
+        val lookup = withContext(Dispatchers.IO) {
+            com.koodoreader.reader.reader.ReaderDictionaryLookup.lookup(
+                dictRepo,
+                selectionExcerpt.trim(),
+            )
+        }
+        when (lookup) {
+            is com.koodoreader.reader.reader.DictionaryLookupResult.Found -> {
+                dictPreviewHeadword = lookup.headword
+                dictPreviewText = lookup.definition.take(400)
+            }
+            is com.koodoreader.reader.reader.DictionaryLookupResult.Suggestions -> {
+                dictPreviewHeadword = ""
+                dictPreviewText = lookup.suggestions.joinToString(" · ")
+            }
+            else -> {
+                dictPreviewHeadword = ""
+                dictPreviewText = ""
+            }
+        }
+    }
     if (ReaderSelectionUiPolicy.showMenu(showSelectionMenu, selectionAdjusting) &&
         FoliateSelectionMenu.visible(currentSelectionText())
     ) {
@@ -2966,6 +2997,9 @@ fun NativeEpubScreen(
             } else {
                 null
             },
+            selectedText = selectionExcerpt,
+            dictionaryHeadword = dictPreviewHeadword,
+            dictionaryPreview = dictPreviewText,
         )
     }
     // ── 选区拖动手柄：两端各一，拖动把触点换算回 WebView CSS px 交给

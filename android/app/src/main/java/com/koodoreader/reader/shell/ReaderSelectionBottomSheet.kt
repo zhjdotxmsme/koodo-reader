@@ -63,6 +63,11 @@ fun ReaderSelectionBottomSheet(
     onDeleteHighlight: () -> Unit,
     onAction: (SelectionMenuAction) -> Unit,
     onAdjustSelection: (() -> Unit)? = null,
+    /** 选中的原文（卡片顶部回显，避免“选了什么”只能靠记忆）。 */
+    selectedText: String = "",
+    /** 词典查得的词头与释义（一体化卡片：查词结果直接进卡片）。 */
+    dictionaryHeadword: String = "",
+    dictionaryPreview: String = "",
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // Cap the sheet height and let the content scroll. Without the cap, a
@@ -96,8 +101,38 @@ fun ReaderSelectionBottomSheet(
             Text(
                 text = t("Selected text"),
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(vertical = SpaceTokens.sm.dp),
+                modifier = Modifier.padding(top = SpaceTokens.sm.dp),
             )
+            if (selectedText.isNotBlank()) {
+                Text(
+                    text = selectedText.trim(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(vertical = SpaceTokens.xs.dp),
+                )
+            }
+            if (dictionaryPreview.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = SpaceTokens.xs.dp),
+                ) {
+                    if (dictionaryHeadword.isNotBlank()) {
+                        Text(
+                            text = dictionaryHeadword,
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                    Text(
+                        text = dictionaryPreview,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 4,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+            }
 
             if (highlighted) {
                 SelectionActionRow(
