@@ -37,11 +37,13 @@ object DataImport {
     /**
      * Book match info the importer uses to rewrite `bookKey` from `bookMd5`
      * when the source row points at an unknown key (the desktop does the
-     * same in `importNotesData`).
+     * same in `importNotesData`). [byTitle] is the fallback for sources that
+     * carry no keys at all (Kindle clippings): normalized title → book key.
      */
     data class BookIndex(
         val byKey: Map<String, String>, // key -> name
         val byMd5: Map<String, String>, // md5 -> key
+        val byTitle: Map<String, String> = emptyMap(), // normalized title -> key
     )
 
     data class Outcome(
@@ -61,10 +63,144 @@ object DataImport {
         return when (ext) {
             "json" -> decodeJson(content)
             "csv" -> decodeCsv(content)
-            else -> decodeCsv(content) // mirror: desktop falls back to CSV
+            // Kindle「My Clippings.txt」等纯文本笔记。
+            "txt", "md" -> decodeKindleClippings(content)
+            else -> decodeCsv(content)
                 .ifEmpty { decodeJson(content) }
+                .ifEmpty { decodeKindleClippings(content) }
         }
     }
+
+    /**
+     * Kindle `My Clippings.txt` 解析（对照 Reeden 的“从其他 App 导入阅读数据”）。
+     *
+     * 条目以 `==========` 分隔：
+     * ```
+     * 三体 (刘慈欣)
+     * - Your Highlight on page 12 | Location 100-105 | Added on Monday, January 1, 2024 10:00:00 PM
+     *
+     * 高亮正文
+     * ==========
+     * ```
+     * 产出与 CSV/JSON 相同的 [DecodedRow]（键名对齐 NoteEntity 导入字段）：
+     *  - `exportType`：Highlight → highlight，Note → note，Bookmark 无正文 → 丢弃
+     *  - `bookName` / `bookAuthor`：标题行（末尾括号是作者）
+     *  - `text`：高亮正文；`notes`：Kindle 笔记正文
+     *  - `date`：`Added on …` 解析为 `yyyy-MM-dd HH:mm:ss`（解析失败保留原文）
+     *  - `key`：`kindle-` + 书名/位置/正文的 MD5（重复导入自动去重）
+     *
+     * Kindle 的 Location 不是 CFI，不写入位置字段（笔记列表可见，锚点需后续修复/手动定位）。
+     */
+    fun decodeKindleClippings(content: String): List<DecodedRow> {
+        val text = if (content.isNotEmpty() && content[0] == '\ufeff') content.substring(1) else content
+        val rows = ArrayList<DecodedRow>()
+        val entries = text.replace("\r\n", "\n").split(Regex("\n?={10}\n?"))
+        for (entry in entries) {
+            val lines = entry.trim('\n').lines()
+            if (lines.size < 3) continue
+            val titleLine = lines[0].trim()
+            if (titleLine.isEmpty()) continue
+            val metaLine = lines[1]
+            val marker = when {
+                metaLine.contains("Highlight", ignoreCase = true) -> "highlight"
+                metaLine.contains("Note", ignoreCase = true) -> "note"
+                metaLine.contains("Bookmark", ignoreCase = true) -> "bookmark"
+                else -> continue
+            }
+            val body = lines.drop(2).joinToString("\n").trim()
+            if (body.isEmpty()) continue
+            val (bookName, author) = splitKindleTitle(titleLine)
+            if (bookName.isEmpty()) continue
+            val location = Regex("Location\\s+(\\d+)(?:-(\\d+))?").find(metaLine)
+                ?.let { m ->
+                    val end = m.groupValues.getOrNull(2).orEmpty()
+                    if (end.isEmpty()) m.groupValues[1] else "${m.groupValues[1]}-$end"
+                }.orEmpty()
+            val addedOn = Regex("Added on (.+)$").find(metaLine)?.groupValues?.get(1)?.trim().orEmpty()
+            val raw = HashMap<String, String>()
+            raw["key"] = "kindle-" + md5Hex("$bookName|$location|$body")
+            raw["bookName"] = bookName
+            raw["bookAuthor"] = author
+            raw["date"] = formatKindleDate(addedOn)
+            raw["percentage"] = ""
+            when (marker) {
+                "highlight" -> {
+                    raw["exportType"] = "highlight"
+                    raw["text"] = body
+                }
+                else -> {
+                    raw["exportType"] = "note"
+                    raw["notes"] = body
+                }
+            }
+            rows += DecodedRow(ExportType.of(raw["exportType"]), raw)
+        }
+        return rows
+    }
+
+    /** `三体 (刘慈欣)` → `三体` / `刘慈欣`；末尾括号视为作者。 */
+    private fun splitKindleTitle(line: String): Pair<String, String> {
+        val m = Regex("^(.*?)\\s*\\(([^()]*)\\)\\s*$").find(line)
+        return if (m != null) {
+            val name = m.groupValues[1].trim()
+            val author = m.groupValues[2].trim()
+            if (name.isEmpty()) line.trim() to "" else name to author
+        } else {
+            line.trim() to ""
+        }
+    }
+
+    private val KINDLE_DATE_FORMATS = listOf(
+        "EEEE, MMMM d, yyyy h:mm:ss a",
+        "EEEE, d MMMM yyyy HH:mm:ss",
+        "EEEE, MMM d, yyyy h:mm:ss a",
+    )
+
+    /** `Added on …` → `yyyy-MM-dd HH:mm:ss`；无法解析时原样返回。 */
+    internal fun formatKindleDate(raw: String): String {
+        if (raw.isEmpty()) return ""
+        for (pattern in KINDLE_DATE_FORMATS) {
+            val parsed = runCatching {
+                java.text.SimpleDateFormat(pattern, java.util.Locale.ENGLISH)
+                    .parse(raw)
+            }.getOrNull()
+            if (parsed != null) {
+                return java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.ROOT)
+                    .format(parsed)
+            }
+        }
+        return raw
+    }
+
+    private fun md5Hex(value: String): String {
+        val digest = java.security.MessageDigest.getInstance("MD5")
+            .digest(value.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 书名归一（笔记导入的书籍匹配用）：去掉扩展名与括号说明、统一全半角、
+     * 小写、只留字母数字。卷册标记（(上)/(下)/第2卷）保留，否则笔记会挂到
+     * 同名的另一卷上。
+     */
+    fun normalizeTitle(raw: String): String {
+        var t = raw.trim()
+        t = t.replace(Regex("\\.(txt|epub|mobi|azw3|pdf|docx?)$", RegexOption.IGNORE_CASE), "")
+        t = t.replace(Regex("^[\\[【（(][^\\[\\]【】（）()]*[\\]】）)]"), " ")
+        while (true) {
+            val m = Regex("[\\[【（(]([^\\[\\]【】（）()]*)[\\]】）)]\\s*$").find(t) ?: break
+            if (VOLUME_MARKER.matches(m.groupValues[1].trim())) break
+            t = t.removeRange(m.range)
+        }
+        val normalized = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFKC)
+            .lowercase(java.util.Locale.ROOT)
+        return normalized.filter { it.isLetterOrDigit() }
+    }
+
+    private val VOLUME_MARKER = Regex(
+        "^(上|中|下|前|后|续|终|全集|完本|" +
+            "第?\\s*[0-9一二三四五六七八九十百千]+\\s*[卷册部集篇]|卷\\s*[0-9一二三四五六七八九十百千]+)$",
+    )
 
     /**
      * Parse a CSV string. Strips the BOM, splits on `\n`, accepts `\r` as a
@@ -119,9 +255,12 @@ object DataImport {
         val out = rows.map { row ->
             val md5 = row.raw["bookMd5"].orEmpty()
             val key = row.raw["bookKey"].orEmpty()
+            val titleKey = normalizeTitle(row.raw["bookName"].orEmpty())
             val resolvedKey: String = when {
                 key.isNotEmpty() && books.byKey[key] != null -> key
                 md5.isNotEmpty() && books.byMd5[md5] != null -> books.byMd5.getValue(md5)
+                // 无 key/md5 的来源（Kindle 等）按归一后的书名匹配。
+                titleKey.isNotEmpty() && books.byTitle[titleKey] != null -> books.byTitle.getValue(titleKey)
                 else -> key
             }
             val known = resolvedKey.isNotEmpty() && books.byKey[resolvedKey] != null

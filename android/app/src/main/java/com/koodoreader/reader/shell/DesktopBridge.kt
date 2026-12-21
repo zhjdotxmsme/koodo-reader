@@ -385,14 +385,18 @@ object DesktopBridge {
     fun buildBookIndex(books: List<BookEntity>): DataImport.BookIndex {
         val byKey = HashMap<String, String>()
         val byMd5 = HashMap<String, String>()
+        val byTitle = HashMap<String, String>()
         books.forEach { b ->
             byKey[b.key] = b.name ?: ""
             // `md5` comes from :core:data, i.e. another module, so its smart cast is
             // not available — the null check has to go through a local val.
             val md5 = b.md5
             if (!md5.isNullOrEmpty()) byMd5[md5] = b.key
+            // 无 key/md5 的来源（Kindle 等）按书名匹配；归一与导入方一致。
+            val titleKey = DataImport.normalizeTitle(b.name.orEmpty())
+            if (titleKey.isNotEmpty()) byTitle.putIfAbsent(titleKey, b.key)
         }
-        return DataImport.BookIndex(byKey, byMd5)
+        return DataImport.BookIndex(byKey, byMd5, byTitle)
     }
 
     /**

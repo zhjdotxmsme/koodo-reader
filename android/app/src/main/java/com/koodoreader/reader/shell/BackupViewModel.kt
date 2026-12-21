@@ -465,7 +465,17 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     workDir.deleteRecursively()
                     workDir.mkdirs()
-                    val src = File(workDir, "data.csv")
+                    // 保留原始文件名：扩展名决定解析器（.csv/.json/.txt → Kindle 剪贴）。
+                    val originalName = runCatching {
+                        getApplication<Application>().contentResolver
+                            .query(uri, null, null, null, null)?.use { cursor ->
+                                val idx = cursor.getColumnIndex(
+                                    android.provider.OpenableColumns.DISPLAY_NAME,
+                                )
+                                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                            }
+                    }.getOrNull()?.let { File(it).name }?.takeIf { it.isNotBlank() } ?: "data.csv"
+                    val src = File(workDir, originalName)
                     getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
                         src.outputStream().use { input.copyTo(it) }
                     } ?: run {
@@ -478,7 +488,11 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                     val books = db.bookDao().observeAll().first()
                     val bookIndex = DesktopBridge.buildBookIndex(books)
                     val (resolved, missing) = DataImport.resolveBooks(decoded, bookIndex)
-                    if (missing.isNotEmpty()) {
+                    // Kindle 剪贴常含库里没有的书：跳过它们继续导入，而不是整体中止。
+                    val matched = resolved.filter {
+                        it.raw["bookKey"].orEmpty() in bookIndex.byKey
+                    }
+                    if (matched.isEmpty()) {
                         workDir.deleteRecursively()
                         throw IllegalStateException(
                             "Book(s) missing: ${missing.joinToString(", ")}",
@@ -486,9 +500,9 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val existing = db.noteDao().observeAll().first().map { it.key }.toHashSet() +
                         db.wordDao().observeAll().first().map { it.key }.toHashSet()
-                    val (fresh, skipped) = DataImport.dedupe(resolved, existing)
+                    val (fresh, skipped) = DataImport.dedupe(matched, existing)
                     DesktopBridge.applyImport(fresh, db)
-                    Triple(fresh.size, skipped, src)
+                    Triple(fresh.size, skipped, missing.size)
                 }
             }
             withContext(Dispatchers.IO) { workDir.deleteRecursively() }
@@ -496,9 +510,13 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = BackupUiState.Errored(result.exceptionOrNull()?.message ?: "import failed")
                 return@launch
             }
-            val (imported, skipped, _) = result.getOrThrow()
+            val (imported, skipped, unmatched) = result.getOrThrow()
             _state.value = BackupUiState.Finished(
-                "Imported $imported records, skipped $skipped existing records",
+                buildString {
+                    append("Imported ").append(imported).append(" records")
+                    append(", skipped ").append(skipped).append(" existing records")
+                    if (unmatched > 0) append(", ").append(unmatched).append(" unmatched books")
+                },
             )
         }
     }
