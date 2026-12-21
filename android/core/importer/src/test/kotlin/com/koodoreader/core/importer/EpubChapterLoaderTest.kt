@@ -39,7 +39,7 @@ class EpubChapterLoaderTest {
             val first = loader.load(id)
             assertEquals(first, loader.load(id))
             assertEquals(first, loader.load(id))
-            assertEquals(1, loader.chapterReadCount(), 'revisits must be served from the memo')
+            assertEquals(1, loader.chapterReadCount(), "revisits must be served from the memo")
         }
     }
 

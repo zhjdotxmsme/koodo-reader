@@ -255,6 +255,39 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 私密标记切换（书架长按菜单）。私密书同时加密书籍文件（P1-7）。 */
+    /**
+     * Updates a book row after its file was replaced on disk (D-EDIT-03):
+     * recomputes MD5 and size from the new bytes so dedupe/refresh see the
+     * repacked package, not the original.
+     */
+    fun markRepacked(bookKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val book = db.bookDao().getByKey(bookKey) ?: return@launch
+            val booksDir = File(getApplication<Application>().filesDir, "books")
+            val rel = (book.path ?: "$bookKey.epub")
+                .removePrefix(booksDir.absolutePath).removePrefix("/")
+            val file = File(booksDir, rel).takeIf { it.isFile } ?: return@launch
+            val digest = java.security.MessageDigest.getInstance("MD5")
+            val size = runCatching {
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
+                        total += read
+                    }
+                    total
+                }
+            }.getOrDefault(file.length())
+            val md5 = digest.digest().joinToString("") { "%02x".format(it) }
+            db.bookDao().upsert(
+                book.copy(md5 = md5, size = size).copy(path = book.path ?: "books/$rel"),
+            )
+        }
+    }
+
     fun setPrivate(key: String, private: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val book = db.bookDao().getByKey(key)

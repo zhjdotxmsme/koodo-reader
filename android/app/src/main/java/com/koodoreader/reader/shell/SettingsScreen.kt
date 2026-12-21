@@ -98,6 +98,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     onOpenDebugTools: () -> Unit = {},
+    onOpenChapterEditor: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val i18n = LocalI18n.current
@@ -217,6 +218,11 @@ fun SettingsScreen(
                     onClick = onOpenDebugTools,
                 )
             }
+            SettingRow(
+                title = t("Chapter editor"),
+                summary = t("Edit chapter text and save as a new EPUB book"),
+                onClick = onOpenChapterEditor,
+            )
         }
 
         // ── 关于 ───────────────────────────────────────────────────────────

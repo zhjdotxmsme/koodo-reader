@@ -85,6 +85,8 @@ fun BookCard(
     onRemoveFromShelf: (() -> Unit)? = null,
     /** P1-7：私密标记切换；null = 菜单不显示该项。 */
     onTogglePrivate: (() -> Unit)? = null,
+    /** D-EDIT-03：章节文本编辑入口；null = 菜单不显示（非 EPUB 或宿主未启用）。 */
+    onEditChapters: (() -> Unit)? = null,
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onToggleSelection: () -> Unit = {},
@@ -128,6 +130,13 @@ fun BookCard(
                     text = { Text(t("Book Detail")) },
                     onClick = { onShowDetails(); menuOpen = false },
                 )
+                val editRow = onEditChapters
+                if (editRow != null) {
+                    DropdownMenuItem(
+                        text = { Text(t("Edit chapters")) },
+                        onClick = { editRow(); menuOpen = false },
+                    )
+                }
                 DropdownMenuItem(
                     text = {
                         Text(if (isFavorite) t("Remove from favorite") else t("Add to favorite"))

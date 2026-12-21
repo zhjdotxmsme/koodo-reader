@@ -32,6 +32,9 @@ enum class ReaderOverflowActionId {
     TWO_COLUMN,
     ASK_AI,
     SYNC_NOW,
+
+    /** Opens the chapter editor (native text track, D-EDIT-03). Not in the catalog. */
+    EDIT_CHAPTER,
 }
 
 data class ReaderOverflowItem(

@@ -275,6 +275,8 @@ fun NativeEpubScreen(
      * Shown by the popup when no API key is configured; null → hide the link.
      */
     onOpenTranslateSettings: (() -> Unit)? = null,
+    /** Opens the chapter editor for the current chapter (native text track). */
+    onOpenChapterEditor: (() -> Unit)? = null,
     assets: ReaderAssetHost = ReaderAssetHost.NONE,
 ) {
     val context = LocalContext.current
@@ -1954,7 +1956,37 @@ fun NativeEpubScreen(
                                 syncAuto.pushNow()
                             },
                             onCommitFeatures = { commitFeatures(it) },
-                        ),
+                        ) + buildList {
+                            // D-EDIT-03: chapter editor entry, native text
+                            // track only (the text lives in the loader's blocks).
+                            if (useNativeTextReader && chapterLoader != null) {
+                                add(
+                                    com.koodoreader.reader.reader.ReaderOverflowItem(
+                                        com.koodoreader.reader.reader.ReaderOverflowActionId.EDIT_CHAPTER,
+                                        t("Edit chapter"),
+                                        onClick = {
+                                            readerScope.launch {
+                                                val chapterId = nativeCurrentLocation.chapterId
+                                                val loader = chapterLoader ?: return@launch
+                                                val text = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        loader.load(chapterId).blocks
+                                                            .joinToString("\n") { it.text }
+                                                    }.getOrDefault("")
+                                                }
+                                                if (text.isNotBlank()) {
+                                                    com.koodoreader.reader.shell.ReaderChapterEditorHolder.put(
+                                                        book?.name.orEmpty(),
+                                                        text,
+                                                    )
+                                                    onOpenChapterEditor?.invoke()
+                                                }
+                                            }
+                                        },
+                                    ),
+                                )
+                            }
+                        },
                     )
                 },
             )

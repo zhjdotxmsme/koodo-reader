@@ -49,6 +49,7 @@ dependencies {
     // `runBlocking` for the suspend pipeline API (JUnit 5 cannot invoke a
     // `suspend fun` test method, which silently skipped this whole class).
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.1'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.1'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

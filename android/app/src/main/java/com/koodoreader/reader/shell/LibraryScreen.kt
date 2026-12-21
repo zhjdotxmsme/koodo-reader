@@ -1,6 +1,7 @@
 package com.koodoreader.reader.shell
 
 import androidx.activity.compose.BackHandler
+import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -155,6 +156,8 @@ fun LibraryScreen(
     var renameTarget by remember { mutableStateOf<String?>(null) }
     var deleteShelfConfirm by remember { mutableStateOf<String?>(null) }
     var shelfPickKey by remember { mutableStateOf<String?>(null) }
+    // D-EDIT-03：正在编辑章节的书 key（仅 EPUB 显示入口）。
+    var editorBookKey by remember { mutableStateOf<String?>(null) }
     var metadataBookKey by remember { mutableStateOf<String?>(null) }
     var moveDialogOpen by remember { mutableStateOf(false) }
     var moveFolderName by remember { mutableStateOf("") }
@@ -842,6 +845,12 @@ fun LibraryScreen(
                                 onTogglePrivate = {
                                     viewModel.setPrivate(book.key, !book.isPrivate)
                                 },
+                                onEditChapters =
+                                    if (book.format == "EPUB") {
+                                        { editorBookKey = book.key }
+                                    } else {
+                                        null
+                                    },
                                 onShowDetails = {
                                     metadataViewModel.reset()
                                     metadataBookKey = book.key
@@ -914,6 +923,12 @@ fun LibraryScreen(
                             onTogglePrivate = {
                                 viewModel.setPrivate(book.key, !book.isPrivate)
                             },
+                                onEditChapters =
+                                    if (book.format == "EPUB") {
+                                        { editorBookKey = book.key }
+                                    } else {
+                                        null
+                                    },
                             onShowDetails = {
                                 metadataViewModel.reset()
                                 metadataBookKey = book.key
@@ -1027,6 +1042,17 @@ fun LibraryScreen(
             metadataBookKey = null
             metadataViewModel.reset()
         }
+    }
+    val editorBooksDir = remember { File(context.filesDir, "books") }
+    editorBookKey?.let { key ->
+        val editorBook = books.firstOrNull { it.key == key }
+        ChapterEditorDialog(
+            bookKey = key,
+            bookName = editorBook?.name.orEmpty(),
+            booksDir = editorBooksDir,
+            onDismiss = { editorBookKey = null },
+            viewModel = viewModel,
+        )
     }
     val metadataBook = books.firstOrNull { it.key == metadataBookKey }
     if (metadataBook != null) {

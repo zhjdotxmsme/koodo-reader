@@ -68,6 +68,10 @@ object ShellNav {
     const val ABOUT = "about"
     const val LOGS = "logs"
 
+    // ── Chapter editor (D-EDIT-03) ───────────────────────────────────────────
+    /** NavHost pattern; the chapter text travels through ReaderChapterEditorHolder. */
+    const val CHAPTER_EDITOR = "chapter_editor"
+
     // ── Full-screen reader ───────────────────────────────────────────────────
     /** NavHost pattern; also the route string reported by NavDestination. */
     const val READER_PATTERN = "reader/{bookKey}"
@@ -122,6 +126,7 @@ object ShellNav {
         TTS to ShellTab.SETTINGS,
         ABOUT to ShellTab.SETTINGS,
         LOGS to ShellTab.SETTINGS,
+        CHAPTER_EDITOR to ShellTab.SETTINGS,
     )
 
     /**
@@ -142,7 +147,7 @@ object ShellNav {
      */
     fun allRoutes(): List<String> = listOf(
         LIBRARY, NOTES, STATS, SETTINGS, BACKUP, TRASH, DICTIONARY,
-        APPEARANCE, READING, TRANSLATE, TTS, ABOUT, LOGS,
+        APPEARANCE, READING, TRANSLATE, TTS, ABOUT, LOGS, CHAPTER_EDITOR,
         READER_PATTERN, READER_WITH_CFI_PATTERN,
     )
 

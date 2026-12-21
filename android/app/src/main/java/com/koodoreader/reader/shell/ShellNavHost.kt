@@ -98,6 +98,11 @@ fun ShellNavHost(
                 onOpenTts = { navController.navigate(ShellNav.TTS) },
                 onOpenAbout = { navController.navigate(ShellNav.ABOUT) },
                 onOpenLogs = { navController.navigate(ShellNav.LOGS) },
+                onOpenChapterEditor = {
+                    // The chapter text travels through ReaderChapterEditorHolder
+                    // (too large for navigation arguments).
+                    navController.navigate(ShellNav.CHAPTER_EDITOR)
+                },
                 onOpenDebugTools = {
                     com.koodoreader.reader.debug.DoKitInitializer.showToolPanel()
                 },
@@ -137,6 +142,14 @@ fun ShellNavHost(
         }
         composable(ShellNav.LOGS) {
             LogScreen(onBack = { navController.popBackStack() })
+        }
+        composable(ShellNav.CHAPTER_EDITOR) {
+            val editorArgs = remember { ReaderChapterEditorHolder.take() }
+            ChapterEditorRoute(
+                bookTitle = editorArgs.first,
+                initialText = editorArgs.second,
+                onBack = { navController.popBackStack() },
+            )
         }
 
         composable(
