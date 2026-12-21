@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -105,11 +106,16 @@ fun ChapterEditorDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
+        // Dialog 全屏时自身没有背景：不加 Surface 会透出下面的书架内容。
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface,
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+            ) {
             Text(bookName, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))
 
@@ -216,6 +222,7 @@ fun ChapterEditorDialog(
                         Text(it, style = MaterialTheme.typography.bodySmall)
                     }
                 }
+            }
             }
         }
     }
