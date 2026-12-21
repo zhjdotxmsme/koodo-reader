@@ -22,12 +22,13 @@ enum class SelectionMenuAction(val titleKey: String) {
     NOTE("Note"),
     HIGHLIGHT("Highlight"),
     SHARE("Share"),
+    QUOTE_CARD("Quote card"),
     ;
 
     companion object {
         /** The pre-P1-12 hardcoded row, in its original order. */
         val DEFAULT: List<SelectionMenuAction> =
-            listOf(COPY, SEARCH, DICTIONARY, TRANSLATE, NOTE, HIGHLIGHT, SHARE)
+            listOf(COPY, SEARCH, DICTIONARY, TRANSLATE, NOTE, HIGHLIGHT, SHARE, QUOTE_CARD)
 
         /**
          * Parses a stored preference.

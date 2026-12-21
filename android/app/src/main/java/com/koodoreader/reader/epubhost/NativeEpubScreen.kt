@@ -1609,6 +1609,12 @@ fun NativeEpubScreen(
                 }
                 showSelectionMenu = false
             }
+            // 引用卡片：摘录渲染成图片分享（纯文本布局可单测）。
+            SelectionMenuAction.QUOTE_CARD -> {
+                QuoteCardText.build(currentSelectionText(), book?.name, book?.author)
+                    ?.let { QuoteCardRenderer.share(context, it) }
+                showSelectionMenu = false
+            }
         }
     }
 

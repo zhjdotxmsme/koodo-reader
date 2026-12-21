@@ -200,6 +200,7 @@ private fun ActionIcon(action: SelectionMenuAction) {
         SelectionMenuAction.NOTE -> R.drawable.ic_note
         SelectionMenuAction.HIGHLIGHT -> R.drawable.ic_highlight
         SelectionMenuAction.SHARE -> R.drawable.ic_share
+        SelectionMenuAction.QUOTE_CARD -> R.drawable.ic_share
     }
     Icon(painterResource(resId), contentDescription = null)
 }

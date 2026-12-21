@@ -47,6 +47,7 @@ class SelectionMenuActionTest {
                 SelectionMenuAction.NOTE,
                 SelectionMenuAction.HIGHLIGHT,
                 SelectionMenuAction.SHARE,
+                SelectionMenuAction.QUOTE_CARD,
             ),
             SelectionMenuAction.DEFAULT,
         )
