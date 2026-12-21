@@ -2,6 +2,7 @@ package com.koodoreader.reader.translate
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +14,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +49,7 @@ import com.koodoreader.feature.translate.TranslationProviderFactory
 import com.koodoreader.feature.translate.TranslationSourceId
 import com.koodoreader.feature.translate.AiModelConfig
 import com.koodoreader.reader.shell.AiModelPrefs
+import com.koodoreader.reader.shell.AiProviderPresets
 import com.koodoreader.reader.shell.t
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -282,8 +287,35 @@ private fun AiAssistantCard() {
     var modelId by remember { mutableStateOf(stored.modelId) }
     var apiKey by remember { mutableStateOf("") }
     var savedFlash by remember { mutableStateOf(false) }
+    // 平台预设：选一个常用平台自动带出端点与默认模型，只需填 key；
+    // 自定义则全部手填。
+    var presetId by remember { mutableStateOf(AiProviderPresets.byEndpoint(stored.endpoint).id) }
+    var presetMenu by remember { mutableStateOf(false) }
+    val preset = AiProviderPresets.all.first { it.id == presetId }
     val scope = rememberCoroutineScope()
     Text(t("AI assistant"), style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(8.dp))
+    Box {
+        OutlinedButton(
+            onClick = { presetMenu = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("${t("AI platform")}: ${preset.label}")
+        }
+        DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+            AiProviderPresets.all.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    onClick = {
+                        presetId = option.id
+                        presetMenu = false
+                        if (option.endpoint.isNotEmpty()) endpoint = option.endpoint
+                        if (option.defaultModel.isNotEmpty()) modelId = option.defaultModel
+                    },
+                )
+            }
+        }
+    }
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         value = endpoint,
@@ -299,6 +331,11 @@ private fun AiAssistantCard() {
         modifier = Modifier.fillMaxWidth(),
         label = { Text(t("AI model")) },
         singleLine = true,
+        supportingText = if (preset.defaultModel.isEmpty() && preset.endpoint.isNotEmpty()) {
+            { Text(t("Model name is set by the platform (e.g. an endpoint id).")) }
+        } else {
+            null
+        },
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -318,6 +355,8 @@ private fun AiAssistantCard() {
                     endpoint = endpoint,
                     apiKey = apiKey.ifBlank { stored.apiKey },
                     modelId = modelId,
+                    providerId = preset.id.takeUnless { it == AiProviderPresets.CUSTOM_ID }
+                        .orEmpty(),
                 ),
             )
             scope.launch {

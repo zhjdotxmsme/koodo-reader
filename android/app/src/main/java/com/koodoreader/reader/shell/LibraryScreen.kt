@@ -180,6 +180,7 @@ fun LibraryScreen(
     var moveDialogOpen by remember { mutableStateOf(false) }
     var moveFolderName by remember { mutableStateOf("") }
     var importSettingsOpen by remember { mutableStateOf(false) }
+    var viewModeSheetOpen by remember { mutableStateOf(false) }
     // 顶部筛选行只显示一种：书架分组或阅读状态，可切换；下滑时整行自动隐藏，
     // 把高度让给书籍区域。
     var filterRow by remember { mutableStateOf(FilterRow.SHELF) }
@@ -463,23 +464,8 @@ fun LibraryScreen(
                                 modifier = Modifier.koodoPressScale(),
                             )
                             DropdownMenuItem(
-                                text = { Text(t("Switch to list view")) },
-                                onClick = { viewModel.setViewMode("list"); menuOpen = false },
-                                modifier = Modifier.koodoPressScale(),
-                            )
-                            DropdownMenuItem(
-                                text = { Text(t("Switch to minimal view")) },
-                                onClick = { viewModel.setViewMode("minimal"); menuOpen = false },
-                                modifier = Modifier.koodoPressScale(),
-                            )
-                            DropdownMenuItem(
-                                text = { Text(t("Switch to spine view")) },
-                                onClick = { viewModel.setViewMode("spine"); menuOpen = false },
-                                modifier = Modifier.koodoPressScale(),
-                            )
-                            DropdownMenuItem(
-                                text = { Text(t("Switch to grid view")) },
-                                onClick = { viewModel.setViewMode("grid"); menuOpen = false },
+                                text = { Text(t("View mode")) },
+                                onClick = { menuOpen = false; viewModeSheetOpen = true },
                                 modifier = Modifier.koodoPressScale(),
                             )
                             DropdownMenuItem(
@@ -1315,6 +1301,16 @@ fun LibraryScreen(
             },
         )
     }
+    if (viewModeSheetOpen) {
+        ViewModeSheet(
+            current = shelf.viewMode,
+            onSelect = {
+                viewModel.setViewMode(it)
+                viewModeSheetOpen = false
+            },
+            onDismiss = { viewModeSheetOpen = false },
+        )
+    }
     if (sortSheetOpen) {
         SortChainSheet(
             order = shelf.sort,
@@ -1622,6 +1618,51 @@ private const val MAX_FAILURE_ROWS = 100
 
 /** 顶部筛选行当前显示哪一组：书架分组或阅读状态。 */
 private enum class FilterRow { SHELF, STATUS }
+
+/**
+ * 书架视图切换（对照 Reeden 的集中式视图选择）：底部弹出、单选、
+ * 当前视图高亮，取代原先散在菜单里的四个“切换到…视图”条目。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ViewModeSheet(
+    current: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = SpaceTokens.lg.dp)
+                .padding(bottom = SpaceTokens.lg.dp),
+        ) {
+            Text(t("View mode"), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(SpaceTokens.sm.dp))
+            val modes = listOf(
+                "grid" to t("Grid view"),
+                "minimal" to t("Covers only"),
+                "list" to t("List view"),
+                "spine" to t("Spine view"),
+            )
+            modes.forEach { (mode, label) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(mode) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = current == mode, onClick = { onSelect(mode) })
+                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    }
+}
 
 /**
  * 列表下滑时返回 true（收起顶部筛选），回到顶部或上滑时恢复。

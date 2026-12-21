@@ -197,17 +197,52 @@ function attachSelectionReporter(view, host) {
         let timer = 0;
         let sx = 0;
         let sy = 0;
+        // 长按选中后按住不放继续拖动 = 扩选（原生手感）。anchor 是长按时的
+        // 初始范围，拖动时以它为锚，光标在锚点前则移动起点、在后则移动终点。
+        let dragging = false;
+        let anchor = null;
         const clear = () => { if (timer) { clearTimeout(timer); timer = 0; } };
         const reportDoc = () => {
             const sel = doc.getSelection && doc.getSelection();
             const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
             emitSelection(host, selectionPayload(sel, cfiForRange(view, index, range)));
         };
+        const extendToPoint = (x, y) => {
+            if (!anchor) return;
+            const caret = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(x, y) : null;
+            if (!caret) return;
+            const sel = doc.getSelection();
+            if (!sel) return;
+            const r = doc.createRange();
+            let before = false;
+            try {
+                before = anchor.comparePoint(caret.startContainer, caret.startOffset) < 0;
+            } catch (err) {
+                before = false;
+            }
+            if (before) {
+                r.setStart(caret.startContainer, caret.startOffset);
+                r.setEnd(anchor.endContainer, anchor.endOffset);
+            } else {
+                r.setStart(anchor.startContainer, anchor.startOffset);
+                r.setEnd(caret.startContainer, caret.startOffset);
+            }
+            if (!selectionRangeIsUsable(r)) return;
+            sel.removeAllRanges();
+            sel.addRange(r);
+            const fr = doc.defaultView && doc.defaultView.frameElement &&
+                doc.defaultView.frameElement.getBoundingClientRect
+                ? doc.defaultView.frameElement.getBoundingClientRect() : null;
+            const point = { px: x + (fr ? fr.left : 0), py: y + (fr ? fr.top : 0) };
+            emitSelection(host, selectionPayload(sel, cfiForRange(view, index, r), point));
+        };
         doc.addEventListener('touchstart', (e) => {
             const t = e.changedTouches && e.changedTouches[0];
             if (!t) return;
             sx = t.clientX;
             sy = t.clientY;
+            dragging = false;
+            anchor = null;
             clear();
             timer = setTimeout(() => {
                 timer = 0;
@@ -217,6 +252,8 @@ function attachSelectionReporter(view, host) {
                 if (!sel) return;
                 sel.removeAllRanges();
                 sel.addRange(range);
+                anchor = range.cloneRange();
+                dragging = true;
                 // Map the iframe-local touch point into the top WebView
                 // viewport so the host can anchor its selection dropdown.
                 const fr = doc.defaultView && doc.defaultView.frameElement &&
@@ -229,12 +266,16 @@ function attachSelectionReporter(view, host) {
         doc.addEventListener('touchmove', (e) => {
             const t = e.changedTouches && e.changedTouches[0];
             if (!t) return;
+            if (dragging) {
+                extendToPoint(t.clientX, t.clientY);
+                return;
+            }
             const dx = t.clientX - sx;
             const dy = t.clientY - sy;
             if ((dx * dx + dy * dy) > (MOVE_PX * MOVE_PX)) clear();
         }, { passive: true });
-        doc.addEventListener('touchend', clear, { passive: true });
-        doc.addEventListener('touchcancel', clear, { passive: true });
+        doc.addEventListener('touchend', () => { dragging = false; anchor = null; clear(); }, { passive: true });
+        doc.addEventListener('touchcancel', () => { dragging = false; anchor = null; clear(); }, { passive: true });
         doc.addEventListener('selectionchange', reportDoc);
         doc.addEventListener('contextmenu', (e) => {
             try { e.preventDefault(); } catch (err) { /* ignore */ }
@@ -294,7 +335,13 @@ export function appearanceCss(opts) {
             + ' !important; background-color: transparent !important; }';
     }
     if (!isFixedLayout) {
-        css += 'a, a:link, a:visited { color: ' + fg + ' !important; }';
+        // Links must read as links: the generic rule above paints every
+        // element with the text colour, so links get their own accent +
+        // underline with an equal-or-higher specificity and come later.
+        const linkColor = o.colorScheme === 'dark' ? '#8ab4f8' : '#1a73e8';
+        css += 'body a, body a:link, body a:visited { color: ' + linkColor
+            + ' !important; -webkit-text-fill-color: ' + linkColor
+            + ' !important; text-decoration: underline !important; }';
     }
     if (o.invertImages) {
         css += 'img, image, video, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }';

@@ -1748,5 +1748,8 @@
   "Review the suggestions, then apply the checked ones.": "Review the suggestions, then apply the checked ones.",
   "Title fixes": "Title fixes",
   "Reading status": "Reading status",
-  "Shelves": "Shelves"
+  "Shelves": "Shelves",
+  "AI platform": "AI platform",
+  "Model name is set by the platform (e.g. an endpoint id).": "Model name is set by the platform (e.g. an endpoint id).",
+  "Spine view": "Spine view"
 }
