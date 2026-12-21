@@ -1721,5 +1721,6 @@
   "Switch to minimal view": "Switch to minimal view",
   "Switch to spine view": "Switch to spine view",
   "Regex mode (keeps group references, supports inline case folding)": "Regex mode (keeps group 1 references, supports inline case folding)",
-  "Edit chapters": "Edit chapters"
+  "Edit chapters": "Edit chapters",
+  "No extractable text on this page (scanned?) — using the original view": "No extractable text on this page (scanned?) — using the original view"
 }

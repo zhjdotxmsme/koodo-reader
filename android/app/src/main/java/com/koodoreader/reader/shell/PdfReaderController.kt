@@ -1,5 +1,6 @@
 package com.koodoreader.reader.shell
 
+import com.koodoreader.reader.AppLog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
@@ -265,14 +266,25 @@ class PdfReaderController(
         state = state.copy(rendering = true, pageImage = null, companionImage = null)
         renderJob?.cancel()
         renderJob = scope.launch {
-            val html = withContext(Dispatchers.IO) {
-                runCatching { bridge.reflowHtml(page, target, fontScale) }.getOrNull()
+            // The real failure reason used to be discarded here, leaving a
+            // generic "reflow failed" toast. Keep the message and log it.
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { bridge.reflowHtml(page, target, fontScale) }
             }
+            outcome.exceptionOrNull()?.let { throwable ->
+                AppLog.w("PdfReflow", "reflow page $page failed: ${throwable.message}")
+            }
+            val html = outcome.getOrNull()
             if (page != state.page || target != renderedWidth) return@launch
             state = state.copy(
                 rendering = false,
                 reflowHtml = html,
-                error = if (html == null) "reflow failed (page $page)" else state.error,
+                error = if (html == null) {
+                    val reason = outcome.exceptionOrNull()?.message.orEmpty()
+                    "reflow failed (page $page)" + if (reason.isBlank()) "" else ": $reason"
+                } else {
+                    state.error
+                },
             )
         }
     }

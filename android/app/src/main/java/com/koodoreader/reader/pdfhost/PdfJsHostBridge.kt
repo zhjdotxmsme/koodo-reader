@@ -102,7 +102,9 @@ class PdfJsHostBridge(
     }
 
     override fun reflowHtml(pageNumber: Int, targetWidthPx: Int, fontScale: Float): String {
-        val raw = runJs(
+        // Text extraction on a text-heavy page is far slower than a raster:
+        // the default 10s call timeout fired on pages the engine could handle.
+        return runJs(
             method = "reflowHtml",
             args = listOf(
                 pageNumber.toString(),
@@ -112,8 +114,9 @@ class PdfJsHostBridge(
                     ReaderFeatureCodec.FONT_SCALE_MAX,
                 ).toString(),
             ),
+            timeoutMs = REFLOW_TIMEOUT_MS,
         )
-        return raw
+
     }
 
     override fun search(query: String): String =
@@ -215,6 +218,21 @@ class PdfJsHostBridge(
     // ── internals ───────────────────────────────────────────────────────────
 
     private fun WebView.configure() {
+        // JS console -> AppLog: without a WebChromeClient a pdf.js exception
+        // only shows up in chromium logcat, which the in-app log screen
+        // cannot show. The reflow error path depends on this visibility.
+        webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
+                if (message != null) {
+                    com.koodoreader.reader.AppLog.w(
+                        "PdfReflow.Console",
+                        "[${message.messageLevel()}] ${message.message()} " +
+                            "(${message.sourceId()}:${message.lineNumber()})",
+                    )
+                }
+                return true
+            }
+        }
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -279,7 +297,14 @@ class PdfJsHostBridge(
 
         @JavascriptInterface
         fun onLog(level: String, message: String) {
-            if ("error" == level) Log.w(TAG, message) else Log.i(TAG, message)
+            if ("error" == level) {
+                // AppLog as well as logcat: the in-app log screen is where a
+                // user-reported reflow failure can actually be inspected.
+                Log.w(TAG, message)
+                com.koodoreader.reader.AppLog.w(TAG, message)
+            } else {
+                Log.i(TAG, message)
+            }
         }
     }
 
@@ -300,6 +325,8 @@ class PdfJsHostBridge(
     companion object {
         private const val BOOTSTRAP_TIMEOUT_MS = 10_000L
         private const val JS_CALL_TIMEOUT_MS = 10_000L
+        /** getTextContent on a text-heavy page can take tens of seconds. */
+        private const val REFLOW_TIMEOUT_MS = 30_000L
 
         /** Full-document text search; see [PdfJsHostBridge.search]. */
         private const val SEARCH_TIMEOUT_MS = 60_000L

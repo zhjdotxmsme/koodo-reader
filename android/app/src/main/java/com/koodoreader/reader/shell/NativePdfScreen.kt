@@ -10,6 +10,7 @@ import android.view.MotionEvent
 import android.webkit.WebViewClient
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -68,6 +69,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.koodoreader.reader.AppLog
 import com.koodoreader.reader.reader.BookAnnotationsScreen
 import com.koodoreader.reader.reader.PageTurnHost
 import com.koodoreader.reader.reader.rememberPageTurnController
@@ -214,6 +216,7 @@ fun NativePdfScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showOcr by remember { mutableStateOf(false) }
     var showPageMenu by remember { mutableStateOf(false) }
+    var scanPageNotified by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(ReaderPageGestures.CHROME_VISIBLE_ON_OPEN) }
     var reflowSelectionText by remember { mutableStateOf("") }
@@ -345,6 +348,20 @@ fun NativePdfScreen(
             settings.javaScriptEnabled = true
             settings.builtInZoomControls = false
             settings.displayZoomControls = false
+            // JS console -> AppLog: reflow highlight/selection relay errors
+            // were invisible without a WebChromeClient.
+            webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onConsoleMessage(message: android.webkit.ConsoleMessage?): Boolean {
+                    if (message != null) {
+                        AppLog.w(
+                            "PdfReflow.Console",
+                            "[reflow-web] ${message.message()} " +
+                                "(${message.sourceId()}:${message.lineNumber()})",
+                        )
+                    }
+                    return true
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     view?.evaluateJavascript(
@@ -785,6 +802,19 @@ fun NativePdfScreen(
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
                     if (features.pdfReflow) {
+                        // Scanned page (image-only): the engine marks it with
+                        // data-reflow-empty; show the raster instead of an
+                        // empty reflow document.
+                        val emptyScan = state.reflowHtml?.contains("data-reflow-empty") == true
+                        if (emptyScan && !scanPageNotified) {
+                            scanPageNotified = true
+                            android.widget.Toast.makeText(
+                                context,
+                                t("No extractable text on this page (scanned?) — using the original view"),
+                                android.widget.Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                        val showReflow = !emptyScan
                         AndroidView(
                             factory = { checkNotNull(reflowWeb) },
                             modifier = Modifier

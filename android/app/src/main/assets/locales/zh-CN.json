@@ -1745,5 +1745,6 @@
   "Switch to minimal view": "切换到极简视图",
   "Switch to spine view": "切换到书脊视图",
   "Regex mode (keeps group references, supports inline case folding)": "正则模式（保留分组引用，支持内联忽略大小写）",
-  "Edit chapters": "编辑章节"
+  "Edit chapters": "编辑章节",
+  "No extractable text on this page (scanned?) — using the original view": "本页无可提取文本（可能是扫描版）——已切回原版视图"
 }

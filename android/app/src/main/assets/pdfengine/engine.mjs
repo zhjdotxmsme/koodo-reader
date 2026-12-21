@@ -181,8 +181,12 @@ export function createPdfEngine(options) {
         const page = await d.getPage(n);
         const content = await page.getTextContent();
         const items = (content && content.items) || [];
+        // Lines: bucket items by approximate baseline Y. A paragraph break is
+        // a line whose leading exceeds ~1.6x the running line height (the
+        // Readest-style heuristic): those start a NEW <p> instead of joining.
         const lines = [];
         let currentY = null;
+        let currentLeading = 0;
         let bucket = [];
         const sorted = items.slice().sort((a, b) => {
             const ya = (a.transform && a.transform[5]) || 0;
@@ -192,22 +196,50 @@ export function createPdfEngine(options) {
             const xb = (b.transform && b.transform[4]) || 0;
             return xa - xb;
         });
+        const flush = () => {
+            if (bucket.length) lines.push(bucket.join(' '));
+            bucket = [];
+        };
         for (const item of sorted) {
             const str = (item.str || '').trim();
             if (!str) continue;
             const y = (item.transform && item.transform[5]) || 0;
-            if (currentY === null || Math.abs(y - currentY) > 4) {
-                if (bucket.length) lines.push(bucket.join(' '));
+            if (currentY === null) {
+                bucket = [str];
+                currentY = y;
+                continue;
+            }
+            const gap = Math.abs(y - currentY);
+            if (gap <= 4) {
+                bucket.push(str);
+                // Track the dominant leading from consecutive line buckets.
+                if (bucket.length === 1 && gap > currentLeading * 0.5) {
+                    currentLeading = currentLeading ? (currentLeading + gap) / 2 : gap;
+                }
+            } else if (currentLeading > 0 && gap > currentLeading * 1.6) {
+                // Paragraph break: noticeably larger gap than the body leading.
+                flush();
                 bucket = [str];
                 currentY = y;
             } else {
-                bucket.push(str);
+                flush();
+                bucket = [str];
+                currentLeading = currentLeading || gap;
+                currentY = y;
             }
         }
-        if (bucket.length) lines.push(bucket.join(' '));
-        const body = lines.length
-            ? lines.map((line) => '<p>' + escapeHtml(line) + '</p>').join('\n')
-            : '<p><em>(no extractable text on this page)</em></p>';
+        flush();
+        if (!lines.length) {
+            // Scanned page (image-only): an explicit marker the host can
+            // detect instead of guessing from a generic failure.
+            return (
+                '<!DOCTYPE html><html data-reflow-empty="1"><head><meta charset="utf-8">' +
+                '<style>body{font-family:Georgia,serif;margin:16px;color:#222;background:#fafafa}' +
+                '</style></head><body><p><em>(no extractable text on this page)</em></p>' +
+                '</body></html>'
+            );
+        }
+        const body = lines.map((line) => '<p>' + escapeHtml(line) + '</p>').join('\n');
         return (
             '<!DOCTYPE html><html><head><meta charset="utf-8">' +
             '<meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -367,6 +399,11 @@ export async function dispatch(engine, callId, method, args, host) {
         const result = await engine[method].apply(engine, args || []);
         host.onResult(callId, encodePayload(result), null);
     } catch (err) {
-        host.onResult(callId, '', String((err && err.message) || err));
+        const message = String((err && err.message) || err);
+        // The Kotlin side discards nothing anymore, but a log line here makes
+        // the failure visible in logcat AND the in-app log screen without
+        // waiting for a chromium console hook.
+        try { host.onLog('error', method + ' failed: ' + message); } catch (e) {}
+        host.onResult(callId, '', message);
     }
 }
