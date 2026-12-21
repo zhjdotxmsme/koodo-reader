@@ -36,13 +36,16 @@ class StatsAggregator {
         today: IsoDay,
     ): StatsSnapshot {
         val secondsByDay = LinkedHashMap<IsoDay, Long>()
+        val wordsByDay = LinkedHashMap<IsoDay, Long>()
         var totalSeconds = 0L
         var totalWords = 0L
         for (session in sessions) {
             val seconds = session.seconds.coerceAtLeast(0L)
+            val words = session.words.coerceAtLeast(0L)
             secondsByDay[session.day] = (secondsByDay[session.day] ?: 0L) + seconds
+            wordsByDay[session.day] = (wordsByDay[session.day] ?: 0L) + words
             totalSeconds += seconds
-            totalWords += session.words.coerceAtLeast(0L)
+            totalWords += words
         }
 
         val activeDays = secondsByDay.count { it.value > 0L }
@@ -60,6 +63,7 @@ class StatsAggregator {
             last30Days = last30Days(secondsByDay, today),
             heatmap = heatmap(secondsByDay, today),
             secondsByDay = secondsByDay,
+            wordsByDay = wordsByDay,
         )
     }
 

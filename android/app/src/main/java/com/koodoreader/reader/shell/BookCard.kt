@@ -90,6 +90,8 @@ fun BookCard(
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onToggleSelection: () -> Unit = {},
+    /** 已进入多选时长按另一本 = 区间扩选；null 时与点选一致。 */
+    onLongPressSelection: (() -> Unit)? = null,
     /** Reading progress 0..1; shown as a badge on the cover. */
     progressFraction: Float? = null,
     /** Grid shows the artwork alone, no title/author lines. */
@@ -108,7 +110,7 @@ fun BookCard(
         onClick = if (selectionActive) onToggleSelection else onClick,
         // Long-press now enters multi-select directly; the per-book menu moved
         // to an explicit MoreVert button (see below).
-        onLongClick = onToggleSelection,
+        onLongClick = onLongPressSelection ?: onToggleSelection,
         // Was the hardcoded literal "Favorite", i.e. an untranslated string
         // exposed to TalkBack. Now routed through i18n; the key is added to
         // src/assets/locales/en.json with the rest of the W6a keys.
@@ -207,6 +209,8 @@ fun BookListRow(
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onToggleSelection: () -> Unit = {},
+    /** 已进入多选时长按另一本 = 区间扩选；null 时与点选一致。 */
+    onLongPressSelection: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {},
     /** Reading progress 0..1; shown as a badge on the cover. */
@@ -225,7 +229,7 @@ fun BookListRow(
         onClick = if (selectionActive) onToggleSelection else onClick,
         // Long-press enters multi-select directly; the menu keeps its explicit
         // trigger so grid and row behave the same.
-        onLongClick = onToggleSelection,
+        onLongClick = onLongPressSelection ?: onToggleSelection,
         favoriteContentDescription = t("Favorite"),
         menu = if (hasMenu) ({
             IconButton(

@@ -93,6 +93,8 @@ fun StatsRoute(
         onChartTabSelected = viewModel::selectChartTab,
         onRangeSelected = viewModel::selectRange,
         onYearSelected = viewModel::selectYear,
+        onPeriodSelected = viewModel::selectPeriod,
+        onMovePeriod = viewModel::movePeriod,
         showClose = showClose,
     )
 }

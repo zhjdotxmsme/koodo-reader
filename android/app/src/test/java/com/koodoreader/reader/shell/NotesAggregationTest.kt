@@ -297,4 +297,45 @@ class NotesAggregationTest {
 
         assertTrue(NotesAggregation.search(items, "zzz").isEmpty())
     }
+
+    @Test
+    fun `allTags collects distinct sorted tags`() {
+        val tagged = listOf(
+            highlight("a", "b", "x").copy(tags = listOf("科幻", "经典")),
+            highlight("b", "b", "y").copy(tags = listOf("科幻")),
+        )
+        assertEquals(listOf("科幻", "经典"), NotesAggregation.allTags(tagged))
+        assertEquals(emptyList<String>(), NotesAggregation.allTags(mixed))
+    }
+
+    @Test
+    fun `filterByTag narrows to one tag and null keeps everything`() {
+        val tagged = listOf(
+            highlight("a", "b", "x").copy(tags = listOf("科幻")),
+            highlight("b", "b", "y").copy(tags = listOf("文学")),
+        )
+        assertEquals(1, NotesAggregation.filterByTag(tagged, "科幻").size)
+        assertEquals(tagged, NotesAggregation.filterByTag(tagged, null))
+    }
+
+    @Test
+    fun `sort orders by date string, keeping default order untouched`() {
+        val dated = listOf(
+            highlight("a", "b", "x").copy(date = "2024-01-02"),
+            highlight("b", "b", "y").copy(date = "2024-01-01"),
+            highlight("c", "b", "z").copy(date = null),
+        )
+        assertEquals(listOf("a", "b", "c"), NotesAggregation.sort(dated, NotesSort.DEFAULT).map { it.key })
+        assertEquals(listOf("a", "b", "c"), NotesAggregation.sort(dated, NotesSort.DATE_DESC).map { it.key })
+        assertEquals(listOf("c", "b", "a"), NotesAggregation.sort(dated, NotesSort.DATE_ASC).map { it.key })
+    }
+
+    @Test
+    fun `note tags round-trip through the storage format`() {
+        assertEquals(listOf("科幻", "经典"), NoteTags.parse("""["科幻","经典"]"""))
+        assertEquals(listOf("a", "b"), NoteTags.parse("a, b"))
+        assertEquals(emptyList<String>(), NoteTags.parse(null))
+        assertEquals("""["科幻","经典"]""", NoteTags.serialize(listOf("科幻", " 经典 ", "科幻")))
+        assertEquals(null, NoteTags.serialize(listOf("  ")))
+    }
 }

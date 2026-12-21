@@ -18,6 +18,10 @@ import com.koodoreader.feature.stats.ReadingGoals
 import com.koodoreader.feature.stats.ReadingSession
 import com.koodoreader.feature.stats.ReadingSessionRepository
 import com.koodoreader.feature.stats.StatsAggregator
+import com.koodoreader.feature.stats.PeriodRange
+import com.koodoreader.feature.stats.PeriodSummary
+import com.koodoreader.feature.stats.StatsPeriod
+import com.koodoreader.feature.stats.StatsPeriods
 import com.koodoreader.feature.stats.StatsBookInfo
 import com.koodoreader.feature.stats.StatsDomain
 import com.koodoreader.feature.stats.StatsRange
@@ -59,6 +63,11 @@ data class StatsUiState(
     val heatmapYear: Int? = null,
     /** Heatmap cells for the CURRENT view (52-week or selected year). */
     val heatmapCells: List<com.koodoreader.feature.stats.HeatmapCell> = emptyList(),
+    /** 时间段切换（日/周/月/年/总）；offset 0 = 当前段，负数 = 往前翻。 */
+    val period: StatsPeriod = StatsPeriod.ALL,
+    val periodOffset: Int = 0,
+    val periodRange: PeriodRange? = null,
+    val periodSummary: PeriodSummary? = null,
 )
 
 /**
@@ -99,6 +108,10 @@ class StatsViewModel(
     private var cachedBooks: Map<String, StatsBookInfo> = emptyMap()
     private var cachedToday: IsoDay = IsoDay(1970, 1, 1)
 
+    /** 时间段汇总的数据源（含手动补录，与 load 内的合并结果一致）。 */
+    private var cachedSecondsByDay: Map<IsoDay, Long> = emptyMap()
+    private var cachedWordsByDay: Map<IsoDay, Long> = emptyMap()
+
     private data class Derived(
         val formatShares: List<FormatShare>,
         val hourBuckets: List<Long>,
@@ -111,6 +124,42 @@ class StatsViewModel(
             formatShares = StatsDomain.formatDistribution(scoped, cachedBooks),
             hourBuckets = StatsDomain.hourDistribution(scoped, zoneOffsetProvider()),
             ranking = StatsAggregator().rankBooks(scoped, cachedBooks.mapValues { it.value.title }),
+        )
+    }
+
+    /** 时间段切换：重置到当前段。 */
+    fun selectPeriod(period: StatsPeriod) {
+        val (range, summary) = periodState(period, 0, state.snapshot.last30Days)
+        state = state.copy(
+            period = period,
+            periodOffset = 0,
+            periodRange = range,
+            periodSummary = summary,
+        )
+    }
+
+    /** 左右翻期：不能翻到未来（offset > 0 拒绝）。 */
+    fun movePeriod(delta: Int) {
+        if (state.period == StatsPeriod.ALL) return
+        val offset = state.periodOffset + delta
+        if (offset > 0) return
+        val (range, summary) = periodState(state.period, offset, state.snapshot.last30Days)
+        state = state.copy(periodOffset = offset, periodRange = range, periodSummary = summary)
+    }
+
+    private fun periodState(
+        period: StatsPeriod,
+        offset: Int,
+        recent30: List<com.koodoreader.feature.stats.DayPoint>,
+    ): Pair<PeriodRange, PeriodSummary> {
+        val earliest = cachedSecondsByDay.keys.minOrNull()
+        val range = StatsPeriods.range(period, cachedToday, offset, earliest)
+        return range to StatsPeriods.summarize(
+            period = period,
+            range = range,
+            secondsByDay = cachedSecondsByDay,
+            wordsByDay = cachedWordsByDay,
+            recent30 = recent30,
         )
     }
 
@@ -148,6 +197,8 @@ class StatsViewModel(
                 cachedSessions = sessions
                 cachedBooks = books
                 cachedToday = today
+                cachedSecondsByDay = secondsByDay
+                cachedWordsByDay = wordsByDay
                 val derived = derive(state.range)
                 val daily = StatsDomain.daily(today, sessions, events)
                 val snapshot = repository.snapshot(
@@ -165,6 +216,9 @@ class StatsViewModel(
                 val todayWords = wordsByDay[today] ?: 0L
                 val todaySeconds = secondsByDay[today] ?: 0L
                 val gp = goalsProgress(goals, todaySeconds, todayWords, finished)
+                val periodRange = periodState(
+                    state.period, state.periodOffset, snapshot.last30Days,
+                )
                 state.copy(
                     isLoading = false,
                     snapshot = snapshot,
@@ -183,6 +237,8 @@ class StatsViewModel(
                     posterLines = GoalPoster.buildLines(goals, todaySeconds, todayWords, finished)
                         .takeIf { gp.enabled } ?: emptyList(),
                     heatmapCells = heatmapCellsFor(state.heatmapYear, today, secondsByDay),
+                    periodRange = periodRange.first,
+                    periodSummary = periodRange.second,
                 )
             } catch (failure: Exception) {
                 // Desktop `loadStats` swallows database errors and shows zeroes;

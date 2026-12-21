@@ -45,6 +45,10 @@ data class NoteListItem(
     val chapter: String,
     val percentage: String,
     val cfi: String?,
+    /** 记录时间（导入/桌面导出的字符串形式）；书签没有该字段。 */
+    val date: String? = null,
+    /** 笔记标签（`notes.tag` 列的 JSON 数组或逗号串解析结果）。 */
+    val tags: List<String> = emptyList(),
 ) {
     /**
      * What the row shows: the highlight, else the note body, else the bookmark
@@ -67,6 +71,38 @@ data class NoteBookSection(
     val bookTitle: String,
     val items: List<NoteListItem>,
 )
+
+/** 笔记标签列（JSON 数组或逗号串）的解析与序列化。 */
+internal object NoteTags {
+    fun parse(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val trimmed = raw.trim()
+        val inner = if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        if (inner.isBlank()) return emptyList()
+        return inner.split(",")
+            .map { it.trim().removeSurrounding("\"") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    /** 与桌面一致写成 JSON 数组；无标签返回 null。 */
+    fun serialize(tags: List<String>): String? {
+        val clean = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) return null
+        return clean.joinToString(prefix = "[", postfix = "]", separator = ",") { "\"$it\"" }
+    }
+}
+
+/** 笔记列表的排序方式（分组仍按书，排序作用于每组内的条目）。 */
+enum class NotesSort(val labelKey: String) {
+    DEFAULT("Default order"),
+    DATE_DESC("Newest first"),
+    DATE_ASC("Oldest first"),
+}
 
 /**
  * Pure list logic for the Notes tab.
@@ -154,6 +190,23 @@ object NotesAggregation {
     fun totalCount(sections: List<NoteBookSection>): Int = sections.sumOf { it.items.size }
 
     fun countOf(items: List<NoteListItem>, filter: NotesFilter): Int = items.count { matches(it, filter) }
+
+    /** 列表里出现过的全部标签（去重、排序），驱动标签筛选 chip。 */
+    fun allTags(items: List<NoteListItem>): List<String> =
+        items.flatMap { it.tags }.distinct().sorted()
+
+    fun filterByTag(items: List<NoteListItem>, tag: String?): List<NoteListItem> =
+        if (tag == null) items else items.filter { tag in it.tags }
+
+    /**
+     * 组内排序。日期是字符串（ISO 形状排得对，脏值退化为空串排最后），
+     * 分组仍按书，所以排序只影响每组里的条目顺序。
+     */
+    fun sort(items: List<NoteListItem>, sort: NotesSort): List<NoteListItem> = when (sort) {
+        NotesSort.DEFAULT -> items
+        NotesSort.DATE_DESC -> items.sortedByDescending { it.date.orEmpty() }
+        NotesSort.DATE_ASC -> items.sortedBy { it.date.orEmpty() }
+    }
 }
 
 /** State rendered by [NotesScreen]. */
@@ -205,6 +258,22 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 AnnotationKind.BOOKMARK -> db.bookmarkDao().deleteByKey(item.key)
                 else -> db.noteDao().deleteByKey(item.key)
             }
+        }
+    }
+
+    /**
+     * 编辑一条笔记的“想法”正文与标签（高亮原文与位置不动）。
+     * 书签没有这两列，调用方不提供编辑入口。
+     */
+    fun updateNote(item: NoteListItem, noteText: String, tags: List<String>) {
+        viewModelScope.launch {
+            val entity = db.noteDao().getByKey(item.key) ?: return@launch
+            db.noteDao().upsert(
+                entity.copy(
+                    notes = noteText.ifBlank { null },
+                    tag = NoteTags.serialize(tags),
+                ),
+            )
         }
     }
 
@@ -300,6 +369,8 @@ internal fun noteRowsToItems(
         chapter = a.chapter,
         percentage = a.percentage,
         cfi = a.cfiStart.takeIf { it.isNotBlank() },
+        date = note.date,
+        tags = NoteTags.parse(note.tag),
     )
 } + bookmarks.map { bookmark ->
     val a = AnnotationCodec.bookmarkRowToAnnotation(

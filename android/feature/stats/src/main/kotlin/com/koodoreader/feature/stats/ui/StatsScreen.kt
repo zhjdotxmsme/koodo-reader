@@ -18,6 +18,7 @@ package com.koodoreader.feature.stats.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +59,7 @@ import com.koodoreader.core.ui.theme.LocalKoodoChartColors
 import com.koodoreader.feature.stats.DayPoint
 import com.koodoreader.feature.stats.HeatmapCell
 import com.koodoreader.feature.stats.StatsAggregator
+import com.koodoreader.feature.stats.StatsPeriod
 import com.koodoreader.feature.stats.StatsRange
 import com.koodoreader.feature.stats.StatsSnapshot
 import java.text.DateFormatSymbols
@@ -127,6 +129,8 @@ fun StatsScreen(
     onRangeSelected: (StatsRange) -> Unit = {},
     onYearSelected: (Int?) -> Unit = {},
     onSharePoster: () -> Unit = {},
+    onPeriodSelected: (StatsPeriod) -> Unit = {},
+    onMovePeriod: (Int) -> Unit = {},
     /**
      * False when this screen is mounted as a TOP-LEVEL tab (the shell's bottom
      * bar already provides navigation). A close affordance there would be a
@@ -161,7 +165,9 @@ fun StatsScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
+            PeriodSwitcher(state, palette, t, onPeriodSelected, onMovePeriod)
+            Spacer(Modifier.height(12.dp))
 
             if (state.isLoading) {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
@@ -190,11 +196,12 @@ fun StatsScreen(
 @Composable
 private fun StatCards(state: StatsUiState, palette: StatsPalette, t: (String) -> String) {
     val snapshot = state.snapshot
+    val period = state.periodSummary
     val cards = listOf(
         snapshot.totalBooks.toString() to t("Books read"),
-        StatsAggregator.formatTime(snapshot.totalSeconds) to t("Total reading time"),
+        StatsAggregator.formatTime(period?.seconds ?: snapshot.totalSeconds) to t("Total reading time"),
         snapshot.longestStreak.toString() to t("Reading streak (days)"),
-        StatsAggregator.formatTime(snapshot.avgDailySeconds) to t("Daily average"),
+        StatsAggregator.formatTime(period?.avgDailySeconds ?: snapshot.avgDailySeconds) to t("Daily average"),
     )
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         cards.chunked(2).forEach { row ->
@@ -208,7 +215,7 @@ private fun StatCards(state: StatsUiState, palette: StatsPalette, t: (String) ->
     }
     Spacer(Modifier.height(12.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        StatCard("${snapshot.totalWords}", t("Word count"), palette, Modifier.weight(1f))
+        StatCard("${period?.words ?: snapshot.totalWords}", t("Word count"), palette, Modifier.weight(1f))
         StatCard("${snapshot.averageProgress}%", t("Reading progress"), palette, Modifier.weight(1f))
     }
     Spacer(Modifier.height(12.dp))
@@ -249,7 +256,12 @@ private fun ChartSection(
             .background(palette.card, KoodoCardShape)
             .padding(16.dp),
     ) {
-        Text(t("Last 30 Days"), color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = if (state.period == StatsPeriod.ALL) t("Last 30 Days") else periodRangeLabel(state, t),
+            color = palette.text,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChartTab.entries.forEach { tab ->
@@ -274,7 +286,12 @@ private fun ChartSection(
             }
         }
         Spacer(Modifier.height(12.dp))
-        ThirtyDayChart(state.snapshot.last30Days, state.chartTab, palette, Modifier.fillMaxWidth().height(220.dp))
+        ThirtyDayChart(
+            state.periodSummary?.points ?: state.snapshot.last30Days,
+            state.chartTab,
+            palette,
+            Modifier.fillMaxWidth().height(220.dp),
+        )
     }
 }
 
@@ -654,5 +671,84 @@ private fun DistributionSection(
             Text(t("Top books"), color = palette.text, fontWeight = FontWeight.Bold)
             BookRankingList(state.ranking)
         }
+    }
+}
+
+private fun periodLabelKey(period: StatsPeriod): String = when (period) {
+    StatsPeriod.DAY -> "Day"
+    StatsPeriod.WEEK -> "Week"
+    StatsPeriod.MONTH -> "Month"
+    StatsPeriod.YEAR -> "Year"
+    StatsPeriod.ALL -> "All"
+}
+
+/** 当前区间的可读标题（图表标题/翻期提示用）。 */
+fun periodRangeLabel(state: StatsUiState, t: (String) -> String): String {
+    if (state.period == StatsPeriod.ALL) return t("All time")
+    val range = state.periodRange ?: return ""
+    return when (state.period) {
+        StatsPeriod.DAY -> range.start.toString()
+        StatsPeriod.WEEK -> "${range.start} ~ ${range.end}"
+        StatsPeriod.MONTH -> "${range.start.year}-${range.start.month.toString().padStart(2, '0')}"
+        StatsPeriod.YEAR -> range.start.year.toString()
+        StatsPeriod.ALL -> t("All time")
+    }
+}
+
+/**
+ * 时间段切换（对照 Reeden）：日/周/月/年/总，左右箭头翻到上一期。
+ * 总览不翻期（没有边界可言）。
+ */
+@Composable
+private fun PeriodSwitcher(
+    state: StatsUiState,
+    palette: StatsPalette,
+    t: (String) -> String,
+    onPeriodSelected: (StatsPeriod) -> Unit,
+    onMovePeriod: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "‹",
+            color = if (state.period == StatsPeriod.ALL) palette.text.copy(alpha = 0.3f) else palette.text,
+            fontSize = 20.sp,
+            modifier = Modifier
+                .clickable(enabled = state.period != StatsPeriod.ALL) { onMovePeriod(-1) }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            StatsPeriod.entries.forEach { period ->
+                val selected = state.period == period
+                Text(
+                    text = t(periodLabelKey(period)),
+                    color = if (selected) palette.text else palette.text.copy(alpha = 0.55f),
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clickable { onPeriodSelected(period) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+        Text(
+            text = "›",
+            color = if (state.period != StatsPeriod.ALL && state.periodOffset < 0) {
+                palette.text
+            } else {
+                palette.text.copy(alpha = 0.3f)
+            },
+            fontSize = 20.sp,
+            modifier = Modifier
+                .clickable(
+                    enabled = state.period != StatsPeriod.ALL && state.periodOffset < 0,
+                ) { onMovePeriod(1) }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }

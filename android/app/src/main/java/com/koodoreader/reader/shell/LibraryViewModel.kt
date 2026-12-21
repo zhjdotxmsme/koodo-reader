@@ -504,6 +504,14 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         _selection.value = _selection.value.toggle(key)
     }
 
+    /** 长按另一本时从锚点扩选到该书（Reeden 的区间多选）。 */
+    fun extendSelectionTo(key: String) {
+        _selection.value = _selection.value.rangeTo(
+            libraryBooks.value.map { it.key },
+            key,
+        )
+    }
+
     fun selectAllVisible() {
         _selection.value = _selection.value.selectAll(libraryBooks.value.map { it.key })
     }

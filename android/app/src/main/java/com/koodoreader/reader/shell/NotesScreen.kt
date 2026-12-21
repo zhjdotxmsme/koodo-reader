@@ -1,6 +1,7 @@
 package com.koodoreader.reader.shell
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -24,6 +26,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.rememberScrollState
 import com.koodoreader.core.dbio.DataExport
 import com.koodoreader.reader.R
 import androidx.compose.runtime.Composable
@@ -35,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import com.koodoreader.core.ui.component.koodoPressScale
@@ -66,11 +70,16 @@ fun NotesScreen(
     var filterIndex by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var exportDialogOpen by remember { mutableStateOf(false) }
+    var sort by remember { mutableStateOf(NotesSort.DEFAULT) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var tagFilter by remember { mutableStateOf<String?>(null) }
+    var editingItem by remember { mutableStateOf<NoteListItem?>(null) }
     val filters = NotesFilter.entries
     val i18n = LocalI18n.current
     val state by viewModel.state.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
     // A finished export becomes a share sheet; the ViewModel only knows about
     // files, not about activities.
@@ -98,11 +107,18 @@ fun NotesScreen(
     }
 
     val selected = filters[filterIndex]
-    val sections = remember(state.items, state.titles, selected, query) {
+    val allTags = remember(state.items) { NotesAggregation.allTags(state.items) }
+    val sections = remember(state.items, state.titles, selected, query, tagFilter, sort) {
         NotesAggregation.group(
-            NotesAggregation.search(
-                NotesAggregation.filter(state.items, selected),
-                query,
+            NotesAggregation.sort(
+                NotesAggregation.search(
+                    NotesAggregation.filterByTag(
+                        NotesAggregation.filter(state.items, selected),
+                        tagFilter,
+                    ),
+                    query,
+                ),
+                sort,
             ),
             state.titles,
         )
@@ -125,6 +141,25 @@ fun NotesScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 modifier = Modifier.weight(1f),
             )
+            // 排序：默认（原顺序）/ 最新在前 / 最早在前。
+            Box {
+                TextButton(onClick = { sortMenuOpen = true }) {
+                    Text(
+                        text = i18n.localization.t(sort.labelKey),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    NotesSort.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(i18n.localization.t(option.labelKey)) },
+                            onClick = { sort = option; sortMenuOpen = false },
+                        )
+                    }
+                }
+            }
             // Export used to live only under Settings → Backup; a reader
             // looking at their notes should be able to share them from here.
             IconButton(onClick = { exportDialogOpen = true }) {
@@ -179,6 +214,33 @@ fun NotesScreen(
                 .padding(bottom = SpaceTokens.md.dp),
         )
 
+        // 标签筛选：只有存在标签时出现，选中一个标签即缩小列表。
+        if (allTags.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = SpaceTokens.SCREEN_HORIZONTAL.dp,
+                        vertical = SpaceTokens.xs.dp,
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp),
+            ) {
+                FilterChip(
+                    selected = tagFilter == null,
+                    onClick = { tagFilter = null },
+                    label = { Text(i18n.localization.t("All tags")) },
+                )
+                allTags.forEach { tag ->
+                    FilterChip(
+                        selected = tagFilter == tag,
+                        onClick = { tagFilter = if (tagFilter == tag) null else tag },
+                        label = { Text(tag) },
+                    )
+                }
+            }
+        }
+
         if (sections.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
@@ -226,6 +288,24 @@ fun NotesScreen(
                                     item = item,
                                     onClick = { onJump(section.bookKey, item.cfi) },
                                     onDelete = { viewModel.delete(item) },
+                                    onEdit = if (item.kind != AnnotationKind.BOOKMARK) {
+                                        { editingItem = item }
+                                    } else {
+                                        null
+                                    },
+                                    onCopy = {
+                                        clipboard.setText(
+                                            AnnotatedString(
+                                                buildString {
+                                                    append(item.displayText)
+                                                    if (item.hasNote && item.selectedText.isNotBlank()) {
+                                                        append("\n\n").append(item.noteText)
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    },
+                                    onShare = { shareNote(context, item) },
                                 )
                             }
                         }
@@ -284,10 +364,81 @@ fun NotesScreen(
             },
         )
     }
+
+    // 编辑笔记：改“想法”正文与标签，高亮原文与位置不动（书签没有这两列）。
+    editingItem?.let { item ->
+        var noteText by remember(item.key) { mutableStateOf(item.noteText) }
+        var tagsText by remember(item.key) { mutableStateOf(item.tags.joinToString(", ")) }
+        AlertDialog(
+            onDismissRequest = { editingItem = null },
+            title = { Text(i18n.localization.t("Edit note")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp)) {
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(i18n.localization.t("Note")) },
+                        minLines = 3,
+                    )
+                    OutlinedTextField(
+                        value = tagsText,
+                        onValueChange = { tagsText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(i18n.localization.t("Tags")) },
+                        supportingText = { Text(i18n.localization.t("Comma separated")) },
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updateNote(
+                            item,
+                            noteText,
+                            tagsText.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                        )
+                        editingItem = null
+                    },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(i18n.localization.t("Save")) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { editingItem = null },
+                    modifier = Modifier.koodoPressScale(),
+                ) { Text(i18n.localization.t("Cancel")) }
+            },
+        )
+    }
+}
+
+/** 分享一条笔记：摘录 + 想法（无摘录时用行内显示文本）。 */
+private fun shareNote(context: android.content.Context, item: NoteListItem) {
+    val text = buildString {
+        if (item.selectedText.isNotBlank()) append(item.selectedText)
+        if (item.hasNote) {
+            if (isNotEmpty()) append("\n\n")
+            append(item.noteText)
+        }
+    }.ifBlank { item.displayText }
+    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(android.content.Intent.createChooser(intent, null))
 }
 
 @Composable
-private fun NoteRow(item: NoteListItem, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun NoteRow(
+    item: NoteListItem,
+    onClick: () -> Unit,
+    onDelete: () -> Unit,
+    onEdit: (() -> Unit)? = null,
+    onCopy: () -> Unit = {},
+    onShare: () -> Unit = {},
+) {
     val i18n = LocalI18n.current
     var menuOpen by remember { mutableStateOf(false) }
     Box {
@@ -337,6 +488,20 @@ private fun NoteRow(item: NoteListItem, onClick: () -> Unit, onDelete: () -> Uni
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(i18n.localization.t("Copy")) },
+                onClick = { menuOpen = false; onCopy() },
+            )
+            DropdownMenuItem(
+                text = { Text(i18n.localization.t("Share")) },
+                onClick = { menuOpen = false; onShare() },
+            )
+            if (onEdit != null) {
+                DropdownMenuItem(
+                    text = { Text(i18n.localization.t("Edit")) },
+                    onClick = { menuOpen = false; onEdit() },
+                )
+            }
             DropdownMenuItem(
                 text = { Text(i18n.localization.t("Delete")) },
                 onClick = { menuOpen = false; onDelete() },

@@ -149,6 +149,8 @@ data class StatsSnapshot(
     val last30Days: List<DayPoint>,
     val heatmap: List<HeatmapCell>,
     val secondsByDay: Map<IsoDay, Long>,
+    /** 每日阅读字数，供时间段汇总（旧调用方可不传）。 */
+    val wordsByDay: Map<IsoDay, Long> = emptyMap(),
 ) {
     companion object {
         val EMPTY = StatsSnapshot(

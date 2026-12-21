@@ -1777,5 +1777,14 @@
   "Model name is set by the platform (e.g. an endpoint id).": "模型名由平台决定（如推理接入点 ID）。",
   "Spine view": "书脊视图",
   "Priority order": "优先顺序",
-  "Tap a field to sort by it; tap the arrow to reverse. Secondary keys are ordered below.": "点字段即按其排序，点箭头反转方向；次要条件在下方调整顺序。"
+  "Tap a field to sort by it; tap the arrow to reverse. Secondary keys are ordered below.": "点字段即按其排序，点箭头反转方向；次要条件在下方调整顺序。",
+  "Default order": "默认顺序",
+  "Newest first": "最新在前",
+  "Oldest first": "最早在前",
+  "Edit note": "编辑笔记",
+  "Comma separated": "用逗号分隔",
+  "Day": "日",
+  "Week": "周",
+  "Month": "月",
+  "All time": "全部时间"
 }

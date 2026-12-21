@@ -932,6 +932,11 @@ fun LibraryScreen(
                                 selectionActive = selection.active,
                                 selected = book.key in selection.selected,
                                 onToggleSelection = { viewModel.toggleSelection(book.key) },
+                                onLongPressSelection = if (selection.active) {
+                                    { viewModel.extendSelectionTo(book.key) }
+                                } else {
+                                    null
+                                },
                                 progressFraction = progressFractions[book.key],
                                 coverOnly = true,
                                 onClick = {
@@ -1010,6 +1015,11 @@ fun LibraryScreen(
                             selectionActive = selection.active,
                             selected = book.key in selection.selected,
                             onToggleSelection = { viewModel.toggleSelection(book.key) },
+                                onLongPressSelection = if (selection.active) {
+                                    { viewModel.extendSelectionTo(book.key) }
+                                } else {
+                                    null
+                                },
                             progressFraction = progressFractions[book.key],
                             coverOnly = shelf.coverOnly,
                             onClick = {
@@ -1095,6 +1105,11 @@ fun LibraryScreen(
                                 selectionActive = selection.active,
                                 selected = book.key in selection.selected,
                                 onToggleSelection = { viewModel.toggleSelection(book.key) },
+                                onLongPressSelection = if (selection.active) {
+                                    { viewModel.extendSelectionTo(book.key) }
+                                } else {
+                                    null
+                                },
                                 progressFraction = progressFractions[book.key],
                                 onClick = {
                                     viewModel.markRecentOpened(book.key)
