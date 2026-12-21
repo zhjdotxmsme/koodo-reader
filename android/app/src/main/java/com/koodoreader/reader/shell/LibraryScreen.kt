@@ -128,6 +128,7 @@ fun LibraryScreen(
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val metadataState by metadataViewModel.state.collectAsStateWithLifecycle()
     val metadataSearchState by metadataViewModel.searchState.collectAsStateWithLifecycle()
+    val metadataDetailState by metadataViewModel.detailState.collectAsStateWithLifecycle()
     val wifiViewModel: WifiTransferViewModel = viewModel()
     val syncViewModel: BackupViewModel = viewModel()
     val syncAuto = syncViewModel.syncAuto
@@ -1060,7 +1061,9 @@ fun LibraryScreen(
             book = metadataBook,
             state = metadataState,
             searchState = metadataSearchState,
+            detailState = metadataDetailState,
             onSearch = metadataViewModel::searchOnline,
+            onFetchDetail = metadataViewModel::fetchDoubanDetail,
             onSave = { draft, coverUrl -> metadataViewModel.save(metadataBook.key, draft, coverUrl) },
             onDismiss = {
                 metadataBookKey = null

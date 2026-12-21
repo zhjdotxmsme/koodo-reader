@@ -34,7 +34,9 @@ fun BookMetadataDialog(
     book: BookEntity,
     state: BookMetadataUiState,
     searchState: BookMetadataSearchUiState,
+    detailState: DoubanDetailUiState,
     onSearch: (String, String, String) -> Unit,
+    onFetchDetail: (String) -> Unit,
     onSave: (BookMetadata, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -62,6 +64,22 @@ fun BookMetadataDialog(
         publisher = item.publisher
         if (item.isbn.isNotBlank()) isbn = item.isbn
         coverUrl = item.coverUrl.takeIf { it.isNotBlank() }
+        // 豆瓣联想没有出版社/简介，选中后按需拉一次详情页补全。
+        if (item.detailUrl.isNotBlank()) onFetchDetail(item.detailUrl)
+    }
+
+    // 详情页解析结果只填空字段——不覆盖已填充或用户已编辑的内容。
+    LaunchedEffect(detailState) {
+        val ready = detailState as? DoubanDetailUiState.Ready ?: return@LaunchedEffect
+        if (ready.detail.publisher.isNotBlank() && publisher.isBlank()) {
+            publisher = ready.detail.publisher
+        }
+        if (ready.detail.description.isNotBlank() && description.isBlank()) {
+            description = ready.detail.description
+        }
+        if (ready.detail.isbn.isNotBlank() && isbn.isBlank()) {
+            isbn = ready.detail.isbn
+        }
     }
 
     AlertDialog(
@@ -183,9 +201,7 @@ private fun MetadataField(
 @Composable
 private fun metadataProviderLabel(source: String): String? = when (source) {
     "douban" -> t("Metadata provider: Douban")
-    "douban_api" -> t("Metadata provider: Douban API")
-    "open_library" -> t("Metadata provider: Open Library")
-    "google_books" -> t("Metadata provider: Google Books")
+    "neodb" -> t("Metadata provider: NeoDB")
     else -> null
 }
 

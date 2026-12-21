@@ -1251,11 +1251,8 @@
   "Unsupported language for word definition, currently only Chinese, Japanese and English are supported": "Unsupported language for word definition, currently only Chinese, Japanese and English are supported",
   "Get metadata": "Get metadata",
   "Metadata source: Douban book search (China)": "Metadata from Douban book search (China; unofficial endpoint)",
-  "Metadata sources chained hint": "Uses ISBN when set (Douban API → Open Library → Google Books, then title search). Results cached for 7 days.",
-  "Metadata provider: Douban API": "Douban API",
+  "Metadata sources chained hint": "Searches Douban and NeoDB in parallel (ISBN queries are answered by NeoDB; covers come from Douban). Tapping a result fetches its detail page to fill missing fields. Results cached for 7 days.",
   "Metadata provider: Douban": "Douban",
-  "Metadata provider: Open Library": "Open Library",
-  "Metadata provider: Google Books": "Google Books",
   "Word not found in dictionary": "Word not found in dictionary",
   "Tap a result to fill the form, then save.": "Tap a result to fill the form, then save.",
   "Recognize title with AI": "Recognize title with AI",
@@ -1722,5 +1719,6 @@
   "Switch to spine view": "Switch to spine view",
   "Regex mode (keeps group references, supports inline case folding)": "Regex mode (keeps group 1 references, supports inline case folding)",
   "Edit chapters": "Edit chapters",
-  "No extractable text on this page (scanned?) — using the original view": "No extractable text on this page (scanned?) — using the original view"
+  "No extractable text on this page (scanned?) — using the original view": "No extractable text on this page (scanned?) — using the original view",
+  "Metadata provider: NeoDB": "NeoDB"
 }

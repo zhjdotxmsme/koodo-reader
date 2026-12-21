@@ -892,11 +892,8 @@
   "Author name": "作者名",
   "Get metadata": "获取元数据",
   "Metadata source: Douban book search (China)": "数据来自豆瓣读书检索（国内，非官方开放接口）",
-  "Metadata sources chained hint": "填写 ISBN 时优先按书号查询（豆瓣 API → Open Library → Google Books），否则按书名；结果缓存 7 天。",
-  "Metadata provider: Douban API": "豆瓣 API",
+  "Metadata sources chained hint": "并行检索豆瓣与 NeoDB（书号查询由 NeoDB 命中，封面来自豆瓣）；点按结果会拉取详情页补全缺失字段。结果缓存 7 天。",
   "Metadata provider: Douban": "豆瓣",
-  "Metadata provider: Open Library": "Open Library",
-  "Metadata provider: Google Books": "Google Books",
   "Word not found in dictionary": "词典中未找到该词",
   "Tap a result to fill the form, then save.": "点选一条结果填入表单，然后保存。",
   "Data source": "数据来源",
@@ -1746,5 +1743,6 @@
   "Switch to spine view": "切换到书脊视图",
   "Regex mode (keeps group references, supports inline case folding)": "正则模式（保留分组引用，支持内联忽略大小写）",
   "Edit chapters": "编辑章节",
-  "No extractable text on this page (scanned?) — using the original view": "本页无可提取文本（可能是扫描版）——已切回原版视图"
+  "No extractable text on this page (scanned?) — using the original view": "本页无可提取文本（可能是扫描版）——已切回原版视图",
+  "Metadata provider: NeoDB": "NeoDB"
 }

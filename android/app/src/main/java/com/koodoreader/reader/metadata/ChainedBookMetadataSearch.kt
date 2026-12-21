@@ -1,24 +1,25 @@
 package com.koodoreader.reader.metadata
 
 import com.koodoreader.feature.translate.HttpTransport
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /**
- * 依次请求公开书目源；单个失败或空结果时继续下一个，合并去重后返回。
+ * 并行请求公开书目源（fan-out）；单源失败或空结果不影响其余源，合并去重后返回。
  *
- * 国内源优先（国外源在国内网络不可达/限流，已移除）：
- *  - 豆瓣联想（subject_suggest，国内可用性实测 200）；
- *  - ISBN 精确查询附带豆瓣详情页解析，补全出版社/简介/ISBN13。
+ * 国内源（国外源在国内网络不可达/限流，已移除）：
+ *  - 豆瓣联想（subject_suggest）：书名命中稳、封面可靠；ISBN 查询实测返回空；
+ *  - NeoDB 目录搜索：ISBN 精确查询直接命中，自带简介/出版社/评分。
+ * 排序豆瓣在前（封面可靠），NeoDB 补 ISBN/简介并兜底 ISBN 死路；
+ * 同一本书（去重键相同）字段互补合并，空字段用后到者补齐。
  */
 object ChainedBookMetadataSearch {
 
     private const val MAX_TOTAL = 12
 
-    private val isbnFirst: List<BookMetadataSearchProvider> = listOf(
+    private val providers: List<BookMetadataSearchProvider> = listOf(
         DoubanBookMetadataProvider,
-    )
-
-    private val titleFirst: List<BookMetadataSearchProvider> = listOf(
-        DoubanBookMetadataProvider,
+        NeoDbBookMetadataProvider,
     )
 
     suspend fun search(
@@ -26,22 +27,34 @@ object ChainedBookMetadataSearch {
         request: MetadataSearchRequest,
     ): List<FetchedBookMetadata> {
         if (!request.hasUsableQuery()) return emptyList()
-        val providers = if (request.normalizedIsbn() != null) isbnFirst else titleFirst
+        val batches = coroutineScope {
+            providers.map { provider ->
+                async {
+                    runCatching { provider.search(transport, request) }
+                        .getOrElse { emptyList() }
+                }
+            }.map { it.await() }
+        }
         val merged = LinkedHashMap<String, FetchedBookMetadata>()
-        for (provider in providers) {
-            val batch = runCatching {
-                provider.search(transport, request)
-            }.getOrElse { emptyList() }
+        for (batch in batches) {
             for (item in batch) {
                 val key = dedupeKey(item)
-                if (!merged.containsKey(key)) {
-                    merged[key] = item
-                }
+                val existing = merged[key]
+                merged[key] = if (existing == null) item else mergeFill(existing, item)
             }
-            if (merged.size >= MAX_TOTAL) break
         }
         return merged.values.take(MAX_TOTAL).toList()
     }
+
+    /** 同一本书字段互补：以 base 为主，base 为空的字段取 extra 的非空值。 */
+    internal fun mergeFill(base: FetchedBookMetadata, extra: FetchedBookMetadata): FetchedBookMetadata =
+        base.copy(
+            author = base.author.ifBlank { extra.author },
+            publisher = base.publisher.ifBlank { extra.publisher },
+            description = base.description.ifBlank { extra.description },
+            coverUrl = base.coverUrl.ifBlank { extra.coverUrl },
+            isbn = base.isbn.ifBlank { extra.isbn },
+        )
 
     internal fun dedupeKey(item: FetchedBookMetadata): String {
         val isbn = item.isbn.trim().lowercase()

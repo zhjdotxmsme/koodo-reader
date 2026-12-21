@@ -8,6 +8,8 @@ data class FetchedBookMetadata(
     val description: String,
     val coverUrl: String = "",
     val isbn: String = "",
-    /** Provider id for UI: douban, open_library, google_books */
+    /** Provider id for UI: douban, neodb */
     val source: String = "",
+    /** 命中条目的详情页地址（选中后按需拉取，补全出版社/简介等空字段）。 */
+    val detailUrl: String = "",
 )

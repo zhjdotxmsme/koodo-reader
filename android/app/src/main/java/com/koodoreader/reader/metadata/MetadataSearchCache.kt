@@ -60,6 +60,7 @@ object MetadataSearchCache {
             coverUrl = obj.stringField("coverUrl").orEmpty(),
             isbn = obj.stringField("isbn").orEmpty(),
             source = obj.stringField("source").orEmpty(),
+            detailUrl = obj.stringField("detailUrl").orEmpty(),
         )
     }
 
@@ -75,7 +76,8 @@ object MetadataSearchCache {
             sb.append(jsonField("description", item.description)).append(',')
             sb.append(jsonField("coverUrl", item.coverUrl)).append(',')
             sb.append(jsonField("isbn", item.isbn)).append(',')
-            sb.append(jsonField("source", item.source))
+            sb.append(jsonField("source", item.source)).append(',')
+            sb.append(jsonField("detailUrl", item.detailUrl))
             sb.append('}')
         }
         sb.append("]}")
