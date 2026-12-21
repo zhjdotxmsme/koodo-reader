@@ -1789,5 +1789,8 @@
   "All time": "全部时间",
   "Search settings": "搜索设置",
   "Pin": "置顶",
-  "Quote card": "引用卡片"
+  "Quote card": "引用卡片",
+  "E-Ink mode": "E-Ink 模式",
+  "Turns off page animations and renders the page on a software layer, for e-ink screens.": "关闭翻页动画并在软件层渲染页面，适合墨水屏。",
+  "Pure black (OLED)": "纯黑（OLED）"
 }

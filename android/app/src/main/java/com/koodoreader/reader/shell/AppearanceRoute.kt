@@ -44,6 +44,8 @@ import com.koodoreader.core.designsystem.ThemeKind
 import com.koodoreader.core.designsystem.ThemeSpec
 import com.koodoreader.core.locale.ZhConvertMode
 import com.koodoreader.reader.zhconvert.ZhConvertBridge
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /**
  * Settings → Appearance (settings page 2026-09-29 spec §3.2).
@@ -167,6 +169,23 @@ fun AppearanceRoute(onBack: () -> Unit) {
                         },
                     )
                 }
+                // OLED：纯黑页面（AMOLED 省电、对比更好）。复用已有的
+                // customBackgroundArgb 覆盖机制，只在显式开启时生效。
+                val featurePrefs = remember { ReaderFeaturePrefs(context) }
+                var customBackground by remember {
+                    mutableStateOf(featurePrefs.load().customBackgroundArgb)
+                }
+                ReaderThemeRow(
+                    label = t("Pure black (OLED)"),
+                    selected = customBackground == OLED_BLACK,
+                    background = Color.Black,
+                    text = Color(0xFFE3E2E6),
+                    onClick = {
+                        val next = if (customBackground == OLED_BLACK) null else OLED_BLACK
+                        featurePrefs.save(featurePrefs.load().copy(customBackgroundArgb = next))
+                        customBackground = next
+                    },
+                )
             }
 
             Spacer(Modifier.height(SpaceTokens.lg.dp))
@@ -340,3 +359,6 @@ private fun ThemeSwatch(background: Color, text: Color) {
         )
     }
 }
+
+/** OLED 纯黑页面背景（ARGB）。 */
+private const val OLED_BLACK: Int = 0xFF000000.toInt()

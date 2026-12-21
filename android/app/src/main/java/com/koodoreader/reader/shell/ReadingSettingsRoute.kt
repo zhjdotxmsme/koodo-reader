@@ -44,6 +44,14 @@ import com.koodoreader.core.designsystem.SpaceTokens
 import com.koodoreader.engine.feature.TextRule
 import com.koodoreader.engine.feature.TextRuleJson
 import com.koodoreader.engine.gesture.TapZoneLayout
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import kotlin.math.roundToInt
+import com.koodoreader.core.ui.theme.KoodoShapes
 
 /**
  * Settings → Reading: font, line height, margin, and the P6 enhancements
@@ -219,6 +227,13 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                 valueRange = ReaderGestureCodec.TAP_EDGE_MIN..ReaderGestureCodec.TAP_EDGE_MAX,
                 steps = 5,
             )
+            // 可视化引导（借鉴 Bunori 的 tap zone guide）：把当前布局和两档
+            // 比例画成缩略图，调参时不用在脑子里换算。
+            TapZonePreview(
+                layout = gesture.tapZoneLayout,
+                forwardFraction = ReaderGestureCodec.clampedTapEdge(gesture),
+                backFraction = backRatio,
+            )
             FeatureSwitch(
                 title = t("Swipe to turn pages"),
                 checked = gesture.swipePageTurn,
@@ -233,6 +248,16 @@ fun ReadingSettingsRoute(onBack: () -> Unit) {
                 title = t("Invert volume turn direction"),
                 checked = gesture.volumeInverted,
                 onChecked = { commitGesture(gesture.copy(volumeInverted = it)) },
+            )
+            FeatureSwitch(
+                title = t("E-Ink mode"),
+                checked = state.eink,
+                onChecked = { commit(state.copy(eink = it)) },
+            )
+            Text(
+                text = t("Turns off page animations and renders the page on a software layer, for e-ink screens."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Spacer(Modifier.height(8.dp))
@@ -609,5 +634,81 @@ private fun FeatureSwitch(
     ) {
         Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Switch(checked = checked, onCheckedChange = onChecked)
+    }
+}
+
+/**
+ * 点按区域缩略图（借鉴 Bunori 的 tap zone guide）：按当前布局与两侧比例
+ * 画出 上一页 / 菜单 / 下一页 三个区域，比例过大时整体压缩。
+ */
+@Composable
+private fun TapZonePreview(
+    layout: TapZoneLayout,
+    forwardFraction: Float,
+    backFraction: Float,
+) {
+    val sum = forwardFraction + backFraction
+    val scale = if (sum > 0.9f) 0.9f / sum else 1f
+    val back = backFraction * scale
+    val forward = forwardFraction * scale
+    val middle = (1f - back - forward).coerceAtLeast(0.1f)
+    val backColor = MaterialTheme.colorScheme.secondaryContainer
+    val menuColor = MaterialTheme.colorScheme.surfaceVariant
+    val nextColor = MaterialTheme.colorScheme.primaryContainer
+    val next = Triple(t("Next page"), forward, nextColor)
+    val menu = Triple(t("Menu"), middle, menuColor)
+    val prev = Triple(t("Previous page"), back, backColor)
+    val zones = when (layout) {
+        TapZoneLayout.EDGES, TapZoneLayout.DESKTOP -> listOf(prev, menu, next)
+        TapZoneLayout.TOP_BOTTOM -> listOf(prev, menu, next)
+        TapZoneLayout.BOTTOM_TOP -> listOf(next, menu, prev)
+    }
+    val horizontal = layout == TapZoneLayout.EDGES || layout == TapZoneLayout.DESKTOP
+    val container = Modifier
+        .fillMaxWidth()
+        .height(96.dp)
+        .clip(KoodoShapes.medium)
+    if (horizontal) {
+        Row(container) {
+            zones.forEach { (label, fraction, color) ->
+                ZoneBox(
+                    label = label,
+                    fraction = fraction,
+                    color = color,
+                    modifier = Modifier
+                        .weight(fraction.coerceAtLeast(0.05f))
+                        .fillMaxHeight(),
+                )
+            }
+        }
+    } else {
+        Column(container) {
+            zones.forEach { (label, fraction, color) ->
+                ZoneBox(
+                    label = label,
+                    fraction = fraction,
+                    color = color,
+                    modifier = Modifier
+                        .weight(fraction.coerceAtLeast(0.05f))
+                        .fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoneBox(
+    label: String,
+    fraction: Float,
+    color: Color,
+    modifier: Modifier,
+) {
+    Box(modifier.background(color), contentAlignment = Alignment.Center) {
+        Text(
+            text = "$label ${(fraction * 100).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            textAlign = TextAlign.Center,
+        )
     }
 }

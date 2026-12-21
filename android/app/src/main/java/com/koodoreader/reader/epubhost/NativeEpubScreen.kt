@@ -90,6 +90,7 @@ import com.koodoreader.core.data.KoodoDatabaseProvider
 import com.koodoreader.core.data.entity.BookmarkEntity
 import com.koodoreader.core.data.entity.NoteEntity
 import com.koodoreader.core.designsystem.CssColor
+import com.koodoreader.core.designsystem.PageTransition
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import com.koodoreader.engine.annotate.HighlightColor
@@ -867,8 +868,16 @@ fun NativeEpubScreen(
             if (!more) break
         }
         if (targetCfi != null) {
-            withContext(Dispatchers.IO) { epub.pageForCfi(targetCfi) }?.let { pg ->
+            val pg = withContext(Dispatchers.IO) { epub.pageForCfi(targetCfi) }
+            if (pg != null) {
                 currentPage = pg.coerceIn(0, (epub.pageCount - 1).coerceAtLeast(0))
+            } else if (initialCfi.isNullOrBlank()) {
+                // CFI 失效（重新分页/重打包后）：按保存的百分比落页。
+                val fraction = book?.key?.let { progressPrefs.fractionOf(it) } ?: 0.0
+                if (fraction > 0.0) {
+                    currentPage = (fraction * epub.pageCount).toInt()
+                        .coerceIn(0, (epub.pageCount - 1).coerceAtLeast(0))
+                }
             }
         }
         expandingEpub = false
@@ -882,9 +891,16 @@ fun NativeEpubScreen(
         progressArmed = false
         val s = session ?: return@LaunchedEffect
         if (s is EpubBookSession && !s.isFullyLoaded) return@LaunchedEffect
-        val target = initialCfi?.takeIf { it.isNotBlank() }
+        val explicitTarget = initialCfi?.takeIf { it.isNotBlank() }
+        val target = explicitTarget
             ?: book?.key?.let { progressPrefs.cfiOf(it) }
-        val pg = withContext(Dispatchers.IO) { s.resumePage(target) } ?: 0
+        // CFI 失效时用保存的百分比兜底（笔记跳转是显式目标，不兜底）。
+        val fallbackFraction = if (explicitTarget == null) {
+            book?.key?.let { progressPrefs.fractionOf(it) } ?: 0.0
+        } else {
+            0.0
+        }
+        val pg = withContext(Dispatchers.IO) { s.resumePage(target, fallbackFraction) }
         currentPage = pg
         progressArmed = true
     }
@@ -908,7 +924,7 @@ fun NativeEpubScreen(
     // pages are never drawn at once — the after-image the acceptance case
     // forbids.
     val turnController = rememberPageTurnController(
-        transition = readerSettings.pageTransition,
+        transition = if (features.eink) PageTransition.NONE else readerSettings.pageTransition,
         onTurn = { forward ->
             val target = if (forward) currentPage + 1 else currentPage - 1
             if (target in 0 until pageCount) {
@@ -2116,6 +2132,17 @@ fun NativeEpubScreen(
                     hasFile = file != null,
                     assetsAvailable = assets.available,
                 ) -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    // E-Ink：WebView 走软件层，避免 GPU 合成的残影/闪烁。
+                    LaunchedEffect(features.eink) {
+                        foliateBridge?.view?.setLayerType(
+                            if (features.eink) {
+                                android.view.View.LAYER_TYPE_SOFTWARE
+                            } else {
+                                android.view.View.LAYER_TYPE_HARDWARE
+                            },
+                            null,
+                        )
+                    }
                     AndroidView(
                         factory = { foliateBridge?.view ?: android.view.View(it) },
                         modifier = Modifier
@@ -2155,7 +2182,7 @@ fun NativeEpubScreen(
                         scrolled = features.scrolled,
                         fontScale = fontScale,
                         layoutOptions = canvasLayoutOptions,
-                        pageTransition = readerSettings.pageTransition,
+                        pageTransition = if (features.eink) PageTransition.NONE else readerSettings.pageTransition,
                         readerPageIsDark = readerPageIsDark,
                         contentInsets = contentInsets,
                         annotationStore = nativeAnnotationStore ?: NoOpAnnotationStore,
@@ -2302,7 +2329,7 @@ fun NativeEpubScreen(
                     // page alive after a second tap — the after-image the
                     // acceptance case forbids.
                     PageTurnHost(
-                        transition = readerSettings.pageTransition,
+                        transition = if (features.eink) PageTransition.NONE else readerSettings.pageTransition,
                         direction = if (currentPage >= previousPage) 1 else -1,
                         hasPrevious = previousPage in 0 until pageCount,
                         turnKey = currentPage,

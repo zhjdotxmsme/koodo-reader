@@ -49,13 +49,18 @@ interface ReaderSession : AutoCloseable {
 }
 
 /**
- * 从已存储的位置 CFI 恢复起始页：无进度、空白或 CFI 不属于本文档时回到第
- * 0 页。翻页写进度（[ReaderProgressPrefs]）/ 打开恢复走这一个入口，纯函数
- * 可 JVM 测。
+ * 从已存储的位置 CFI 恢复起始页。CFI 不属于本文档（换了字号/版本/文件被
+ * 重新打包）时回退到保存的百分比位置 [fallbackFraction]；都没有则第 0 页。
+ * 翻页写进度（[ReaderProgressPrefs]）/ 打开恢复走这一个入口，纯函数可 JVM 测。
  */
-fun ReaderSession.resumePage(storedCfi: String?): Int {
-    if (storedCfi.isNullOrBlank()) return 0
-    return pageForCfi(storedCfi)?.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) ?: 0
+fun ReaderSession.resumePage(storedCfi: String?, fallbackFraction: Double = 0.0): Int {
+    if (pageCount <= 0) return 0
+    val last = (pageCount - 1).coerceAtLeast(0)
+    if (!storedCfi.isNullOrBlank()) {
+        pageForCfi(storedCfi)?.let { return it.coerceIn(0, last) }
+    }
+    if (fallbackFraction <= 0.0) return 0
+    return (fallbackFraction.coerceIn(0.0, 1.0) * pageCount).toInt().coerceIn(0, last)
 }
 
 /**

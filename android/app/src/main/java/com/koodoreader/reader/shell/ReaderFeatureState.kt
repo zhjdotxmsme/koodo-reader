@@ -39,6 +39,8 @@ data class ReaderFeatureState(
     val customBookCssEnabled: Boolean = false,
     /** [ReaderPerformancePolicy.TIER_NORMAL] or [ReaderPerformancePolicy.TIER_LITE]. */
     val perfTier: String = ReaderPerformancePolicy.TIER_NORMAL,
+    /** E-Ink 模式：关闭翻页动画，WebView 走软件层避免残影。 */
+    val eink: Boolean = false,
     /** Uniform inset crop on PDF raster pages (output pixels, 0 = off). */
     val pdfCropMarginPx: Float = 0f,
     /** PDF text reflow (html from getTextContent) instead of bitmap pages. */
@@ -86,6 +88,7 @@ object ReaderFeatureCodec {
     const val KEY_CUSTOM_BOOK_CSS = "customBookCss"
     const val KEY_CUSTOM_BOOK_CSS_ENABLED = "customBookCssEnabled"
     const val KEY_PERF_TIER = "perfTier"
+    const val KEY_EINK = "eink"
     const val KEY_PDF_CROP = "pdfCropMarginPx"
     const val KEY_PDF_REFLOW = "pdfReflow"
     const val KEY_DIM_PAGES_IN_DARK = "dimPagesInDark"
@@ -141,6 +144,7 @@ object ReaderFeatureCodec {
         customBookCssEnabled = boolOf(map[KEY_CUSTOM_BOOK_CSS_ENABLED]),
         perfTier = map[KEY_PERF_TIER]?.takeIf { it.isNotBlank() }
             ?: ReaderPerformancePolicy.TIER_NORMAL,
+        eink = boolOf(map[KEY_EINK]),
         pdfCropMarginPx = floatOf(map[KEY_PDF_CROP], 0f),
         pdfReflow = boolOf(map[KEY_PDF_REFLOW]),
         dimPagesInDark = map[KEY_DIM_PAGES_IN_DARK]?.let { boolOf(it) } ?: true,
@@ -175,6 +179,7 @@ object ReaderFeatureCodec {
         KEY_CUSTOM_BOOK_CSS to state.customBookCss,
         KEY_CUSTOM_BOOK_CSS_ENABLED to state.customBookCssEnabled.toString(),
         KEY_PERF_TIER to state.perfTier,
+        KEY_EINK to state.eink.toString(),
         KEY_PDF_CROP to clampedPdfCrop(state).toString(),
         KEY_PDF_REFLOW to state.pdfReflow.toString(),
         KEY_DIM_PAGES_IN_DARK to state.dimPagesInDark.toString(),

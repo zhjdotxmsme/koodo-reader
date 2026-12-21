@@ -323,4 +323,13 @@ class ReaderFeatureStateTest {
             unknown.annotationPopupStyle,
         )
     }
+
+    @Test
+    fun `eink flag survives a round trip and defaults off`() {
+        val restored = ReaderFeatureCodec.fromMap(
+            ReaderFeatureCodec.toMap(ReaderFeatureState(eink = true)),
+        )
+        assertTrue(restored.eink)
+        assertFalse(ReaderFeatureCodec.fromMap(emptyMap()).eink)
+    }
 }
