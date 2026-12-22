@@ -38,6 +38,67 @@ object FoliateSelectionMenu {
      */
     data class SelectionEdges(val start: Offset, val end: Offset)
 
+    /**
+     * Rich geometry from `selectionGeometry()` in WebView CSS px, plus a
+     * screen-root mapping helper for custom handles and the anchored card.
+     */
+    data class SelectionGeometry(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val startX: Float,
+        val startTop: Float,
+        val endX: Float,
+        val endBottom: Float,
+    )
+
+    data class RootSelectionGeometry(
+        val boundsLeft: Float,
+        val boundsTop: Float,
+        val boundsRight: Float,
+        val boundsBottom: Float,
+        val startDotX: Float,
+        val startLineTop: Float,
+        val endDotX: Float,
+        val endLineBottom: Float,
+    )
+
+    fun parseSelectionGeometry(raw: String): SelectionGeometry? = runCatching {
+        if (raw.isBlank() || raw == "null") return@runCatching null
+        val obj = JSONObject(raw)
+        if (!obj.has("left") || !obj.has("startX") || !obj.has("endX")) return@runCatching null
+        SelectionGeometry(
+            left = obj.optDouble("left").toFloat(),
+            top = obj.optDouble("top").toFloat(),
+            right = obj.optDouble("right").toFloat(),
+            bottom = obj.optDouble("bottom").toFloat(),
+            startX = obj.optDouble("startX").toFloat(),
+            startTop = obj.optDouble("startTop").toFloat(),
+            endX = obj.optDouble("endX").toFloat(),
+            endBottom = obj.optDouble("endBottom").toFloat(),
+        )
+    }.getOrNull()
+
+    fun toRootGeometry(
+        g: SelectionGeometry,
+        boundsLeft: Float,
+        boundsTop: Float,
+        density: Float,
+    ): RootSelectionGeometry {
+        val d = if (density > 0f) density else 1f
+        return RootSelectionGeometry(
+            boundsLeft = boundsLeft + g.left * d,
+            boundsTop = boundsTop + g.top * d,
+            boundsRight = boundsLeft + g.right * d,
+            boundsBottom = boundsTop + g.bottom * d,
+            startDotX = boundsLeft + g.startX * d,
+            startLineTop = boundsTop + g.startTop * d,
+            endDotX = boundsLeft + g.endX * d,
+            endLineBottom = boundsTop + g.endBottom * d,
+        )
+    }
+
     fun parseSelectionEdges(raw: String): SelectionEdges? = runCatching {
         if (raw.isBlank() || raw == "null") return@runCatching null
         val obj = JSONObject(raw)

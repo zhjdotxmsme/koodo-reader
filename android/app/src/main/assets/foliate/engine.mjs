@@ -20,10 +20,20 @@
 
 import { parseRules, applyRulesToHtml } from './text-rules.mjs';
 
-export function selectionPayload(sel, cfi, point) {
-    if (!sel || sel.isCollapsed) return { excerpt: '', cfi: '' };
+export function selectionPayload(sel, cfi, point, extra) {
+    if (!sel || sel.isCollapsed) {
+        const empty = { excerpt: '', cfi: '' };
+        if (extra && extra.phase) empty.phase = extra.phase;
+        if (extra && extra.reason) empty.reason = extra.reason;
+        return empty;
+    }
     const excerpt = String(sel).trim();
-    if (!excerpt) return { excerpt: '', cfi: '' };
+    if (!excerpt) {
+        const empty = { excerpt: '', cfi: '' };
+        if (extra && extra.phase) empty.phase = extra.phase;
+        if (extra && extra.reason) empty.reason = extra.reason;
+        return empty;
+    }
     const out = { excerpt, cfi: String(cfi || '') };
     // Optional anchor for the host's selection dropdown: CSS-pixel coordinates
     // in the top WebView viewport (iframe offset + touch point).
@@ -31,6 +41,8 @@ export function selectionPayload(sel, cfi, point) {
         out.px = point.px;
         out.py = point.py;
     }
+    if (extra && extra.phase) out.phase = extra.phase;
+    if (extra && extra.reason) out.reason = extra.reason;
     return out;
 }
 
@@ -185,102 +197,295 @@ function emitSelection(host, payload) {
     try { host.onEvent('selection', JSON.stringify(payload)); } catch (e) { /* ignore */ }
 }
 
-function attachSelectionReporter(view, host) {
+export const SELECTION_LONG_PRESS_MS = 420;
+export const SELECTION_MOVE_SLOP_PX = 14;
+export const DOUBLE_TAP_INTERVAL_MS = 280;
+export const DOUBLE_TAP_SLOP_PX = 24;
+
+/**
+ * Pure, DOM-free selection gesture state machine.
+ *
+ * Phases emitted to the host:
+ *  - 'start'  (finger down, long-press just selected the word): show highlight
+ *              and handles, keep toolbar hidden;
+ *  - 'update' (drag extending while finger is still down): update selection,
+ *              keep toolbar hidden, and the caller MUST preventDefault touchmove;
+ *  - 'end'    (finger lifted after a non-empty selection, or double-tap word):
+ *              host now shows the Reeden-style toolbar (or dictionary card when
+ *              reason === 'doubleTap').
+ *
+ * Deliberately NOT driven by DOM `selectionchange`: programmatic range updates
+ * during drag would otherwise open a modal menu mid-drag and hand the touch
+ * stream to the OS / OEM share-hub ("中转站").
+ */
+export function createSelectionGestureTracker(deps) {
+    const d = deps || {};
+    const now = d.now || (() => Date.now());
+    const setTimer = d.setTimer || ((fn, ms) => setTimeout(fn, ms));
+    const clearTimerFn = d.clearTimer || ((id) => clearTimeout(id));
+    const toPoint = d.toPoint || ((x, y) => ({ px: x, py: y }));
+    const selectWord = d.selectWord || (() => false);
+    const extendTo = d.extendTo || (() => true);
+    const emit = d.emit || (() => {});
+    const longPressMs = d.longPressMs || SELECTION_LONG_PRESS_MS;
+    const movePx = d.movePx || SELECTION_MOVE_SLOP_PX;
+    const doubleTapMs = d.doubleTapMs || DOUBLE_TAP_INTERVAL_MS;
+    const doubleTapPx = d.doubleTapPx || DOUBLE_TAP_SLOP_PX;
+
+    let timer = null;
+    let sx = 0;
+    let sy = 0;
+    let moved = false;
+    let selecting = false;
+    let lastValid = false;
+    let lastTapTime = 0;
+    let lastTapX = 0;
+    let lastTapY = 0;
+    let gestureId = 0;
+
+    const clearTimer = () => {
+        if (timer !== null) {
+            clearTimerFn(timer);
+            timer = null;
+        }
+    };
+
+    function touchStart(x, y) {
+        clearTimer();
+        gestureId++;
+        sx = x;
+        sy = y;
+        moved = false;
+        selecting = false;
+        lastValid = false;
+        const id = gestureId;
+        timer = setTimer(() => {
+            timer = null;
+            if (id !== gestureId || moved) return;
+            lastValid = !!selectWord(sx, sy);
+            if (lastValid) {
+                selecting = true;
+                emit('start', toPoint(sx, sy), 'longPress');
+            }
+        }, longPressMs);
+    }
+
+    function touchMove(x, y) {
+        const dx = x - sx;
+        const dy = y - sy;
+        if (selecting) {
+            const ok = extendTo(x, y);
+            if (ok) lastValid = true;
+            emit('update', toPoint(x, y), 'extend');
+            return true;
+        }
+        if (!moved && (dx * dx + dy * dy) > (movePx * movePx)) {
+            moved = true;
+            clearTimer();
+            lastTapTime = 0;
+        }
+        return false;
+    }
+
+    function touchEnd(x, y) {
+        clearTimer();
+        gestureId++;
+        const ex = typeof x === 'number' ? x : sx;
+        const ey = typeof y === 'number' ? y : sy;
+        if (selecting) {
+            selecting = false;
+            if (lastValid) emit('end', toPoint(ex, ey), 'longPress');
+            lastTapTime = 0;
+            return { handled: lastValid, doubleTap: false };
+        }
+        const dx = ex - sx;
+        const dy = ey - sy;
+        const cleanTap = !moved && (dx * dx + dy * dy) <= (movePx * movePx);
+        if (!cleanTap) {
+            lastTapTime = 0;
+            return { handled: false, doubleTap: false };
+        }
+        const t = now();
+        if (lastTapTime > 0 && (t - lastTapTime) <= doubleTapMs &&
+            Math.abs(ex - lastTapX) <= doubleTapPx && Math.abs(ey - lastTapY) <= doubleTapPx
+        ) {
+            lastTapTime = 0;
+            lastValid = !!selectWord(ex, ey);
+            if (lastValid) {
+                emit('end', toPoint(ex, ey), 'doubleTap');
+                return { handled: true, doubleTap: true };
+            }
+            return { handled: false, doubleTap: false };
+        }
+        lastTapTime = t;
+        lastTapX = ex;
+        lastTapY = ey;
+        return { handled: false, doubleTap: false, tap: true };
+    }
+
+    function touchCancel() {
+        clearTimer();
+        gestureId++;
+        if (selecting && lastValid) emit('end', toPoint(sx, sy), 'cancel');
+        selecting = false;
+        lastValid = false;
+        lastTapTime = 0;
+    }
+
+    return {
+        touchStart,
+        touchMove,
+        touchEnd,
+        touchCancel,
+        isSelecting: () => selecting,
+    };
+}
+
+/** Merge client rects that belong to the same visual line into one rect. */
+export function mergeLineRects(rects) {
+    const input = (rects || []).filter((r) => r && (r.width > 0 || r.height > 0 || r.right > r.left));
+    const sorted = input.slice().sort((a, b) => (a.top - b.top) || (a.left - b.left));
+    const out = [];
+    for (const r of sorted) {
+        const last = out[out.length - 1];
+        if (last) {
+            const overlapY = Math.min(last.bottom, r.bottom) - Math.max(last.top, r.top);
+            const minH = Math.min(last.bottom - last.top, r.bottom - r.top) || 1;
+            if (overlapY >= minH * 0.5) {
+                last.left = Math.min(last.left, r.left);
+                last.right = Math.max(last.right, r.right);
+                last.top = Math.min(last.top, r.top);
+                last.bottom = Math.max(last.bottom, r.bottom);
+                continue;
+            }
+        }
+        out.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    }
+    return out;
+}
+
+function selectionTintCss(color) {
+    const c = String(color || 'rgba(62, 124, 89, 0.28)');
+    return '::selection { background-color: ' + c + ' !important; color: inherit !important; }' +
+        '::-moz-selection { background-color: ' + c + ' !important; color: inherit !important; }';
+}
+
+function applySelectionTint(doc, color) {
+    if (!doc || typeof doc.createElement !== 'function') return;
+    let el = doc.__koodoSelTintStyle;
+    if (!el || !el.parentNode) {
+        const parent = doc.head || doc.documentElement;
+        if (!parent) return;
+        el = doc.createElement('style');
+        el.setAttribute('data-koodo-selection-tint', '1');
+        parent.appendChild(el);
+        doc.__koodoSelTintStyle = el;
+    }
+    el.textContent = selectionTintCss(color);
+}
+
+function attachSelectionReporter(view, host, getSelectionTint) {
     if (!view || typeof view.addEventListener !== 'function') return;
-    const LONG_MS = 480;
-    const MOVE_PX = 14;
     view.addEventListener('load', (ev) => {
         const detail = (ev && ev.detail) || {};
         const doc = detail.doc;
         if (!doc || !doc.addEventListener) return;
         const index = detail.index;
-        let timer = 0;
-        let sx = 0;
-        let sy = 0;
-        // 长按选中后按住不放继续拖动 = 扩选（原生手感）。anchor 是长按时的
-        // 初始范围，拖动时以它为锚，光标在锚点前则移动起点、在后则移动终点。
-        let dragging = false;
-        let anchor = null;
-        const clear = () => { if (timer) { clearTimeout(timer); timer = 0; } };
-        const reportDoc = () => {
-            const sel = doc.getSelection && doc.getSelection();
-            const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
-            emitSelection(host, selectionPayload(sel, cfiForRange(view, index, range)));
-        };
-        const extendToPoint = (x, y) => {
-            if (!anchor) return;
-            const caret = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(x, y) : null;
-            if (!caret) return;
-            const sel = doc.getSelection();
-            if (!sel) return;
-            const r = doc.createRange();
-            let before = false;
-            try {
-                before = anchor.comparePoint(caret.startContainer, caret.startOffset) < 0;
-            } catch (err) {
-                before = false;
-            }
-            if (before) {
-                r.setStart(caret.startContainer, caret.startOffset);
-                r.setEnd(anchor.endContainer, anchor.endOffset);
-            } else {
-                r.setStart(anchor.startContainer, anchor.startOffset);
-                r.setEnd(caret.startContainer, caret.startOffset);
-            }
-            if (!selectionRangeIsUsable(r)) return;
-            sel.removeAllRanges();
-            sel.addRange(r);
-            const fr = doc.defaultView && doc.defaultView.frameElement &&
+        applySelectionTint(doc, getSelectionTint && getSelectionTint());
+
+        const fr = () => {
+            const f = doc.defaultView && doc.defaultView.frameElement &&
                 doc.defaultView.frameElement.getBoundingClientRect
                 ? doc.defaultView.frameElement.getBoundingClientRect() : null;
-            const point = { px: x + (fr ? fr.left : 0), py: y + (fr ? fr.top : 0) };
-            emitSelection(host, selectionPayload(sel, cfiForRange(view, index, r), point));
+            return f || { left: 0, top: 0 };
         };
+        const toPoint = (x, y) => {
+            const f = fr();
+            return { px: x + f.left, py: y + f.top };
+        };
+        const currentSel = () => (doc.getSelection ? doc.getSelection() : null);
+
+        let anchor = null; // fixed initial word range for the whole long-press drag
+
+        const selectWord = (x, y) => {
+            const r = wordRangeAtPoint(doc, x, y);
+            if (!selectionRangeIsUsable(r)) return false;
+            const sel = currentSel();
+            if (!sel) return false;
+            sel.removeAllRanges();
+            sel.addRange(r);
+            anchor = r.cloneRange ? r.cloneRange() : r;
+            return !sel.isCollapsed && String(sel).trim().length > 0;
+        };
+
+        const extendTo = (x, y) => {
+            if (!anchor) return false;
+            const caret = doc.caretRangeFromPoint ? doc.caretRangeFromPoint(x, y) : null;
+            const sel = currentSel();
+            if (!caret || !sel) return true;
+            const cmp = anchor.comparePoint(caret.startContainer, caret.startOffset);
+            const r = doc.createRange();
+            if (cmp < 0) {
+                r.setStart(caret.startContainer, caret.startOffset);
+                r.setEnd(anchor.endContainer, anchor.endOffset);
+            } else if (cmp > 0) {
+                r.setStart(anchor.startContainer, anchor.startOffset);
+                r.setEnd(caret.startContainer, caret.startOffset);
+            } else {
+                // Pointer inside the initial word: keep the initial selection.
+                return true;
+            }
+            if (!selectionRangeIsUsable(r)) return false;
+            if (!String(r.toString ? r.toString() : '').trim()) return false;
+            sel.removeAllRanges();
+            sel.addRange(r);
+            return true;
+        };
+
+        const tracker = createSelectionGestureTracker({
+            toPoint,
+            selectWord,
+            extendTo,
+            emit: (phase, point, reason) => {
+                const sel = currentSel();
+                const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+                if (!selectionRangeIsUsable(range)) return;
+                emitSelection(
+                    host,
+                    selectionPayload(sel, cfiForRange(view, index, range), point, { phase, reason }),
+                );
+            },
+        });
+
         doc.addEventListener('touchstart', (e) => {
+            if (e.touches && e.touches.length > 1) {
+                tracker.touchCancel();
+                return;
+            }
             const t = e.changedTouches && e.changedTouches[0];
-            if (!t) return;
-            sx = t.clientX;
-            sy = t.clientY;
-            dragging = false;
-            anchor = null;
-            clear();
-            timer = setTimeout(() => {
-                timer = 0;
-                const range = wordRangeAtPoint(doc, sx, sy);
-                if (!range) return;
-                const sel = doc.getSelection();
-                if (!sel) return;
-                sel.removeAllRanges();
-                sel.addRange(range);
-                anchor = range.cloneRange();
-                dragging = true;
-                // Map the iframe-local touch point into the top WebView
-                // viewport so the host can anchor its selection dropdown.
-                const fr = doc.defaultView && doc.defaultView.frameElement &&
-                    doc.defaultView.frameElement.getBoundingClientRect
-                    ? doc.defaultView.frameElement.getBoundingClientRect() : null;
-                const point = { px: sx + (fr ? fr.left : 0), py: sy + (fr ? fr.top : 0) };
-                emitSelection(host, selectionPayload(sel, cfiForRange(view, index, range), point));
-            }, LONG_MS);
+            if (t) tracker.touchStart(t.clientX, t.clientY);
         }, { passive: true });
+
         doc.addEventListener('touchmove', (e) => {
             const t = e.changedTouches && e.changedTouches[0];
             if (!t) return;
-            if (dragging) {
-                extendToPoint(t.clientX, t.clientY);
-                return;
+            if (tracker.touchMove(t.clientX, t.clientY)) {
+                // Non-passive: block native pan and the native text drag that OEM
+                // 中转站 hooks into while extending our selection.
+                try { e.preventDefault(); } catch (err) { /* ignore */ }
             }
-            const dx = t.clientX - sx;
-            const dy = t.clientY - sy;
-            if ((dx * dx + dy * dy) > (MOVE_PX * MOVE_PX)) clear();
+        }, { passive: false });
+
+        doc.addEventListener('touchend', (e) => {
+            const t = e.changedTouches && e.changedTouches[0];
+            tracker.touchEnd(t ? t.clientX : undefined, t ? t.clientY : undefined);
         }, { passive: true });
-        doc.addEventListener('touchend', () => { dragging = false; anchor = null; clear(); }, { passive: true });
-        doc.addEventListener('touchcancel', () => { dragging = false; anchor = null; clear(); }, { passive: true });
-        doc.addEventListener('selectionchange', reportDoc);
+
+        doc.addEventListener('touchcancel', () => tracker.touchCancel(), { passive: true });
+
         doc.addEventListener('contextmenu', (e) => {
-            try { e.preventDefault(); } catch (err) { /* ignore */ }
-            reportDoc();
-        });
+            try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* ignore */ }
+        }, false);
     });
 }
 
@@ -597,7 +802,8 @@ export function createFoliateEngine(options) {
     let textRulesJson = '';
     let lastAppliedTextRulesJson;
     let lastRendererCss = '';
-    attachSelectionReporter(view, host);
+    let selectionTint = 'rgba(62, 124, 89, 0.28)';
+    attachSelectionReporter(view, host, () => selectionTint);
 
     function requireBook() {
         if (!book) throw new Error('document not open');
@@ -737,6 +943,10 @@ export function createFoliateEngine(options) {
                     pageLabel: (detail.pageItem && detail.pageItem.label) || '',
                     locCurrent: detail.location && typeof detail.location.current === 'number' ? detail.location.current : -1,
                     locTotal: detail.location && typeof detail.location.total === 'number' ? detail.location.total : 0,
+                    secPage: (flow === 'paginated' && view.renderer && typeof view.renderer.page === 'number')
+                        ? view.renderer.page + 1 : 0,
+                    secPages: (flow === 'paginated' && view.renderer && typeof view.renderer.pages === 'number')
+                        ? view.renderer.pages : 0,
                 };
                 try { host && host.onEvent('relocate', JSON.stringify(payload)); } catch (e) {}
             });
@@ -890,6 +1100,14 @@ export function createFoliateEngine(options) {
 
     async function setViewSettings(opts) {
         appearance = Object.assign({}, appearance, opts || {});
+        if (opts && typeof opts.selectionColor === 'string' && opts.selectionColor) {
+            selectionTint = opts.selectionColor;
+            const loaded = view && view.renderer && typeof view.renderer.getContents === 'function'
+                ? view.renderer.getContents() : [];
+            for (const item of loaded) {
+                if (item && item.doc) applySelectionTint(item.doc, selectionTint);
+            }
+        }
         flow = opts && opts.scrolled === false ? 'paginated' : 'scrolled';
         maxColumnCount = Math.max(1, Number((opts && opts.maxColumnCount) || 1));
         if (opts && typeof opts.textRulesJson === 'string') {
@@ -1090,6 +1308,48 @@ export function createFoliateEngine(options) {
         };
     }
 
+    /**
+     * Rich selection geometry for the host's custom Reeden-style handles and
+     * anchored toolbar: merged line rects, selection bounds, and handle anchors
+     * (start dot above start line; end dot below end line), all in top-level
+     * WebView CSS px.
+     */
+    function selectionGeometry() {
+        const found = activeSelectionDoc();
+        if (!found) return null;
+        const raw = found.range.getClientRects ? found.range.getClientRects() : [];
+        const fr = frameRectOf(found.doc);
+        const mapped = [];
+        for (let i = 0; i < raw.length; i++) {
+            const r = raw[i];
+            if (r && (r.width > 0 || r.height > 0)) {
+                mapped.push({
+                    left: r.left + fr.left,
+                    top: r.top + fr.top,
+                    right: r.right + fr.left,
+                    bottom: r.bottom + fr.top,
+                });
+            }
+        }
+        const lines = mergeLineRects(mapped);
+        if (!lines.length) return null;
+        const first = lines[0];
+        const last = lines[lines.length - 1];
+        let l = Infinity, t = Infinity, rMax = -Infinity, b = -Infinity;
+        for (const line of lines) {
+            l = Math.min(l, line.left);
+            t = Math.min(t, line.top);
+            rMax = Math.max(rMax, line.right);
+            b = Math.max(b, line.bottom);
+        }
+        return {
+            left: l, top: t, right: rMax, bottom: b,
+            startX: first.left, startTop: first.top,
+            endX: last.right, endBottom: last.bottom,
+            rects: lines,
+        };
+    }
+
     // Drag a selection edge to (x, y) in top-level WebView viewport
     // coordinates. Range.setStart/setEnd collapse when the edge reaches or
     // crosses the other end; keep the live selection unchanged in that case.
@@ -1212,6 +1472,10 @@ export function createFoliateEngine(options) {
         setDisableAuthorCss,
         rendererFlow,
         selectedRange,
+        selectionEdges,
+        selectionGeometry,
+        extendSelection,
+        clearSelection,
         addHighlight,
         removeHighlight,
         reAnchorHighlights,
@@ -1243,6 +1507,7 @@ export const METHODS = [
     'rendererFlow',
     'selectedRange',
     'selectionEdges',
+    'selectionGeometry',
     'extendSelection',
     'clearSelection',
     'addHighlight',

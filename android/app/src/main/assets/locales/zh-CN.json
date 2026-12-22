@@ -1801,5 +1801,9 @@
   "Know it well": "很熟",
   "All caught up": "全部复习完了",
   "Copy page text": "复制本页文本",
-  "Page thumbnails": "页面缩略图"
+  "Page thumbnails": "页面缩略图",
+  "Always-on page info": "常驻页眉页脚与双击查词",
+  "Page header (chapter, battery, time)": "常驻页眉（章节 / 电量 / 时间）",
+  "Page footer (time, page)": "常驻页脚（时间 / 页码）",
+  "Double-tap word to look up": "双击单词直接查词"
 }

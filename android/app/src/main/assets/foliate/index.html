@@ -101,6 +101,15 @@ view.addEventListener('load', (ev) => {
     const doc = ev.detail && ev.detail.doc;
     if (!doc || doc.__koodoFootnote) return;
     doc.__koodoFootnote = true;
+    // Tapping any link, image or table belongs to the book: tell the native host
+    // to cancel its delayed tap-zone action so tapping a link or footnote never
+    // turns the page or pops the reading toolbar.
+    doc.addEventListener('click', (e) => {
+        const t = e.target;
+        if (t && t.closest && (t.closest('a[href]') || t.closest('img, svg image, table'))) {
+            try { host.onEvent('interactiveTap', '{}'); } catch (err) {}
+        }
+    }, true);
     doc.addEventListener('click', (e) => {
         const a = e.target && e.target.closest && e.target.closest('a');
         if (!a) return;
@@ -115,7 +124,22 @@ view.addEventListener('load', (ev) => {
             const el = doc.getElementById(id) || doc.querySelector('[name="' + id + '"]');
             excerpt = el ? String(el.textContent || '').trim().slice(0, 800) : '';
         }
-        try { host.onEvent('footnote', JSON.stringify({ href, excerpt })); } catch (err) {}
+        let left = 0, top = 0, right = 0, bottom = 0;
+        try {
+            const r = a.getBoundingClientRect();
+            const f = a.ownerDocument && a.ownerDocument.defaultView && a.ownerDocument.defaultView.frameElement
+                ? a.ownerDocument.defaultView.frameElement.getBoundingClientRect() : { left: 0, top: 0 };
+            left = r.left + (f.left || 0);
+            top = r.top + (f.top || 0);
+            right = r.right + (f.left || 0);
+            bottom = r.bottom + (f.top || 0);
+        } catch (err) {}
+        try {
+            host.onEvent('footnote', JSON.stringify({
+                href, excerpt, left, top, right, bottom,
+                linkText: String(a.textContent || '').trim(),
+            }));
+        } catch (err) {}
     }, true);
 });
 

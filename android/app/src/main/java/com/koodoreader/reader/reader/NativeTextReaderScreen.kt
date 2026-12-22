@@ -84,6 +84,10 @@ fun NativeTextReaderScreen(
     ttsHighlightBlock: Int? = null,
     /** Reader font key; blank = platform default. */
     fontKey: String = "",
+    /** Reeden-style selection extras from NativeEpubScreen. */
+    doubleTapLookupEnabled: () -> Boolean = { true },
+    rootBoxOriginInRoot: Offset = Offset.Zero,
+    eink: Boolean = false,
 ) {
     val density = LocalDensity.current.density
     val haptics = LocalHapticFeedback.current
@@ -177,15 +181,19 @@ fun NativeTextReaderScreen(
                 ChapterLoaderProgress.chapterBarLabel(loader, viewModel.currentLocation.chapterId)
             }
             control?.currentChapterId = { viewModel.currentLocation.chapterId }
-            onDispose {
-                control?.goPrevious = {}
-                control?.goNext = {}
-                control?.jumpTo = {}
-                control?.chapterLabel = { "" }
-                control?.currentChapterId = { "" }
-                control?.selectionLocation = null
-                control?.selectionText = ""
-            }
+                onDispose {
+                    control?.goPrevious = {}
+                    control?.goNext = {}
+                    control?.jumpTo = {}
+                    control?.chapterLabel = { "" }
+                    control?.currentChapterId = { "" }
+                    control?.selectionLocation = null
+                    control?.selectionText = ""
+                    control?.onSelectionCardVisibilityChange = null
+                    control?.onDoubleTapLookupRequest = null
+                    control?.overlaysOpenProvider = null
+                    control?.onDismissOverlaysRequest = null
+                }
         }
 
         val view = readerView
@@ -317,7 +325,7 @@ fun NativeTextReaderScreen(
                             readerPageIsDark,
                         ),
                         pageImages = pageImages,
-                        onLongPressLine = { line, at ->
+                        onLongPressLine = if (control != null) null else ({ line, at ->
                             control?.selectionText = line.text
                             control?.selectionLocation = TextLocation(
                                 viewModel.currentLocation.chapterId,
@@ -325,7 +333,7 @@ fun NativeTextReaderScreen(
                                 line.end,
                             )
                             onLineSelected(at)
-                        },
+                        }),
                         onPageTurn = { forward ->
                             turnForward = forward
                             // The controller decides whether the turn happens
@@ -337,6 +345,11 @@ fun NativeTextReaderScreen(
                         onToggleChrome = onToggleChrome,
                         typeface = readerTypeface,
                         fallback = fallbackResolver,
+                        control = control,
+                        doubleTapLookupEnabled = doubleTapLookupEnabled,
+                        rootBoxOriginInRoot = rootBoxOriginInRoot,
+                        isDarkPage = readerPageIsDark,
+                        eink = eink,
                     )
                     }
                 )
@@ -358,7 +371,7 @@ fun NativeTextReaderScreen(
                         readerPageIsDark,
                     ),
                     pageImages = pageImages,
-                    onLongPressLine = { line, at ->
+                    onLongPressLine = if (control != null) null else ({ line, at ->
                         control?.selectionText = line.text
                         control?.selectionLocation = TextLocation(
                             viewModel.currentLocation.chapterId,
@@ -366,10 +379,19 @@ fun NativeTextReaderScreen(
                             line.end,
                         )
                         onLineSelected(at)
-                    },
+                    }),
                     onScrollTopPx = onScrollTopPx,
                     typeface = readerTypeface,
                     fallback = fallbackResolver,
+                    control = control,
+                    doubleTapLookupEnabled = doubleTapLookupEnabled,
+                    rootBoxOriginInRoot = rootBoxOriginInRoot,
+                    onToggleChrome = onToggleChrome,
+                    onPageTurn = { forward ->
+                        if (forward) viewModel.goNext() else viewModel.goPrevious()
+                    },
+                    isDarkPage = readerPageIsDark,
+                    eink = eink,
                 )
             }
         }

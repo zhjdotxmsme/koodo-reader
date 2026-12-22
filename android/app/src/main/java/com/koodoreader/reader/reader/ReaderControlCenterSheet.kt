@@ -61,6 +61,9 @@ fun ReaderControlCenterSheet(
     onChromeState: (ReaderChromeUiState) -> Unit,
     headerConfig: HeaderChromeConfig,
     onHeaderConfig: (HeaderChromeConfig) -> Unit,
+    pageInfoSettings: com.koodoreader.reader.shell.ReaderPageInfoSettings =
+        com.koodoreader.reader.shell.ReaderPageInfoSettings(),
+    onPageInfoSettings: (com.koodoreader.reader.shell.ReaderPageInfoSettings) -> Unit = {},
     marginTop: Float = 0f,
     marginRight: Float = 0f,
     marginBottom: Float = 0f,
@@ -157,6 +160,11 @@ fun ReaderControlCenterSheet(
                             onChromeState = onChromeState,
                         )
                         Spacer(Modifier.height(SpaceTokens.lg.dp))
+                        PageInfoBarSection(
+                            settings = pageInfoSettings,
+                            onChange = onPageInfoSettings,
+                        )
+                        Spacer(Modifier.height(SpaceTokens.lg.dp))
                         // P0-5: the configurable header/footer bar.
                         HeaderChromeSection(
                             config = headerConfig,
@@ -166,5 +174,32 @@ fun ReaderControlCenterSheet(
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun PageInfoBarSection(
+    settings: com.koodoreader.reader.shell.ReaderPageInfoSettings,
+    onChange: (com.koodoreader.reader.shell.ReaderPageInfoSettings) -> Unit,
+) {
+    Column {
+        Text(t("Always-on page info"), style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(4.dp))
+        ReaderSettingSwitch(
+            label = t("Page header (chapter, battery, time)"),
+            checked = settings.showHeader,
+            onChange = { onChange(settings.copy(showHeader = it)) },
+        )
+        ReaderSettingSwitch(
+            label = t("Page footer (time, page)"),
+            checked = settings.showFooter,
+            onChange = { onChange(settings.copy(showFooter = it)) },
+        )
+        ReaderSettingSwitch(
+            label = t("Double-tap word to look up"),
+            checked = settings.doubleTapLookup,
+            onChange = { onChange(settings.copy(doubleTapLookup = it)) },
+        )
     }
 }

@@ -117,7 +117,6 @@ import com.koodoreader.reader.reader.FormatChapterLoaders
 import com.koodoreader.reader.reader.IncrementalBookSearch
 import com.koodoreader.reader.reader.LayoutSelection
 import com.koodoreader.reader.reader.NativeHighlightMatcher
-import com.koodoreader.reader.reader.SelectionController
 import com.koodoreader.reader.reader.TextLineRenderer
 import com.koodoreader.reader.reader.NativeTextReaderScreen
 import com.koodoreader.reader.shell.ReaderContentInsetPolicy
@@ -206,8 +205,18 @@ import com.koodoreader.reader.shell.ReaderFirstRunGuide
 import com.koodoreader.reader.shell.rememberReaderFirstRunGuide
 import com.koodoreader.reader.shell.ReaderProgressMath
 import com.koodoreader.reader.shell.ReaderProgressPrefs
-import com.koodoreader.reader.shell.ReaderSelectionBottomSheet
-import com.koodoreader.reader.shell.ReaderSelectionUiPolicy
+import com.koodoreader.reader.shell.ReaderPageInfoPrefs
+import com.koodoreader.reader.shell.ReaderPageInfoBars
+import com.koodoreader.reader.shell.ReaderSelectionCard
+import com.koodoreader.reader.shell.ReaderDictionaryBubble
+import com.koodoreader.reader.shell.ReaderFootnoteBubble
+import com.koodoreader.reader.shell.ReedenSelectionHandle
+import com.koodoreader.reader.shell.SelectionLookupPolicy
+import com.koodoreader.reader.shell.WebViewTapGate
+import com.koodoreader.engine.layout.SelectionGeometry
+import com.koodoreader.engine.layout.SelectionVisuals
+import com.koodoreader.reader.reader.LineSelectionController
+import com.koodoreader.reader.reader.detectReaderTextGestures
 import com.koodoreader.reader.shell.ReaderSystemBars
 import com.koodoreader.reader.shell.ReaderTapKind
 import com.koodoreader.reader.shell.ReaderTapTarget
@@ -418,19 +427,15 @@ fun NativeEpubScreen(
     var selectionCharCount by remember { mutableStateOf(0) }
     var selectionCfi by remember { mutableStateOf("") }
     var showSelectionMenu by remember { mutableStateOf(false) }
-    // 一体化选区卡片：打开菜单时顺手查词，释义直接显示在卡片里。
-    var dictPreviewHeadword by remember { mutableStateOf("") }
-    var dictPreviewText by remember { mutableStateOf("") }
     var selectionAdjusting by remember { mutableStateOf(false) }
-    // 选区两端把手位置（根 Box 坐标），foliate 轨由 JS selectionEdges 提供。
-    var selectionEdges by remember { mutableStateOf<FoliateSelectionMenu.SelectionEdges?>(null) }
+    var foliateSelectionTouchActive by remember { mutableStateOf(false) }
     var foliateViewBounds by remember { mutableStateOf(Rect.Zero) }
     var nativeViewBounds by remember { mutableStateOf(Rect.Zero) }
     var nativePressLocal by remember { mutableStateOf(Offset.Zero) }
     var footnoteText by remember { mutableStateOf<String?>(null) }
     var pendingFootnoteHref by remember { mutableStateOf<String?>(null) }
     // P0-7: a highlight tap from the WebView is queued here; it is resolved
-    // against `bookNotes` in a LaunchedEffect declared after that state exists.
+    // against `bookNotes` in a LaunchedEffect below.
     var pendingAnnotationTap by remember { mutableStateOf<JSONObject?>(null) }
     // P0-7: the open annotation popup (tap an existing highlight band → popup).
     var openAnnotationKey by remember { mutableStateOf<String?>(null) }
@@ -440,6 +445,25 @@ fun NativeEpubScreen(
     var nativeScrollTopPx by remember { mutableStateOf(0f) }
     val showChromeState = remember { mutableStateOf(ReaderPageGestures.CHROME_VISIBLE_ON_OPEN) }
     var showChrome by showChromeState
+
+    // ── Reeden-style persistent header/footer & self-drawn selection state ──
+    val pageInfoPrefs = remember(context) { ReaderPageInfoPrefs(context) }
+    var pageInfoSettings by remember(pageInfoPrefs) { mutableStateOf(pageInfoPrefs.load()) }
+    val tapGate = remember { WebViewTapGate() }
+    var rootBoxOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var rootBoxSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var foliateSecPage by remember { mutableIntStateOf(0) }
+    var foliateSecPages by remember { mutableIntStateOf(0) }
+    var foliateSelGeometry by remember { mutableStateOf<FoliateSelectionMenu.RootSelectionGeometry?>(null) }
+    var foliateGeomRevision by remember { mutableIntStateOf(0) }
+    var doubleTapLookupSeq by remember { mutableIntStateOf(0) }
+    var footnoteBubbleAnchor by remember { mutableStateOf<Rect?>(null) }
+    var footnoteJumpHref by remember { mutableStateOf<String?>(null) }
+    // Callback slots filled via SideEffect once all states/functions exist, so
+    // WebView's touch/event callbacks (created above) can invoke them safely.
+    val webOverlayCheckState = remember { mutableStateOf<() -> Boolean>({ false }) }
+    val dismissOverlaysAction = remember { mutableStateOf<() -> Unit>({}) }
+    val webSingleTapAction = remember { mutableStateOf<(Float, Float) -> Unit>({ _, _ -> }) }
     val foliateBridge = remember(useFoliate, assets.baseUrl, file) {
         if (!useFoliate || file == null || !assets.available) null
         else FoliateHostBridge(
@@ -455,6 +479,8 @@ fun NativeEpubScreen(
                             val pageLabel = payload.optString("pageLabel", "")
                             val locCurrent = payload.optInt("locCurrent", -1)
                             val locTotal = payload.optInt("locTotal", 0)
+                            val secPage = payload.optInt("secPage", 0)
+                            val secPages = payload.optInt("secPages", 0)
                             mainHandler.post {
                                 foliateCfi = cfi
                                 foliateFraction = frac
@@ -462,29 +488,77 @@ fun NativeEpubScreen(
                                 foliatePageLabel = pageLabel
                                 foliateLocCurrent = locCurrent
                                 foliateLocTotal = locTotal
+                                foliateSecPage = secPage
+                                foliateSecPages = secPages
                             }
                         }
                         "annotationTap" -> {
                             // P0-7: WebView-track highlight tap. Queue it; the
                             // LaunchedEffect below resolves it against notes.
-                            pendingAnnotationTap = payload
+                            mainHandler.post {
+                                tapGate.cancelPendingTap()
+                                pendingAnnotationTap = payload
+                            }
                         }
                         "selection" -> {
                             val excerpt = payload.optString("excerpt", "")
                             val cfi = payload.optString("cfi", "")
                             if (!FoliateSelectionMenu.visible(excerpt)) return
+                            val phase = payload.optString("phase", "end")
+                            val reason = payload.optString("reason", "longPress")
                             mainHandler.post {
+                                tapGate.cancelPendingTap()
                                 selectionExcerpt = excerpt
                                 selectionCfi = cfi
-                                showSelectionMenu = true
+                                foliateGeomRevision++
+                                when (phase) {
+                                    // Finger still down: update highlight/handles ONLY.
+                                    "start" -> {
+                                        foliateSelectionTouchActive = true
+                                        showSelectionMenu = false
+                                    }
+                                    "update" -> showSelectionMenu = false
+                                    // Finger lifted (or double-tap word): show card / dictionary.
+                                    else -> {
+                                        foliateSelectionTouchActive = false
+                                        if (reason == "doubleTap") {
+                                            doubleTapLookupSeq++
+                                        } else {
+                                            showSelectionMenu = true
+                                        }
+                                    }
+                                }
                             }
+                        }
+                        "interactiveTap" -> {
+                            mainHandler.post { tapGate.cancelPendingTap() }
                         }
                         "footnote" -> {
                             val excerpt = payload.optString("excerpt", "")
                             val href = payload.optString("href", "")
+                            val l = payload.optDouble("left", Double.NaN)
+                            val t = payload.optDouble("top", Double.NaN)
+                            val r = payload.optDouble("right", Double.NaN)
+                            val b = payload.optDouble("bottom", Double.NaN)
                             mainHandler.post {
+                                tapGate.cancelPendingTap()
+                                val originX = foliateViewBounds.left - rootBoxOriginInRoot.x
+                                val originY = foliateViewBounds.top - rootBoxOriginInRoot.y
+                                val dens = context.resources.displayMetrics.density
+                                footnoteBubbleAnchor = if (l.isFinite() && t.isFinite()) {
+                                    Rect(
+                                        (originX + l * dens).toFloat(),
+                                        (originY + t * dens).toFloat(),
+                                        (originX + (if (r.isFinite()) r else l) * dens).toFloat(),
+                                        (originY + (if (b.isFinite()) b else t) * dens).toFloat(),
+                                    )
+                                } else null
                                 when (val decision = FoliateFootnote.decide(excerpt, href)) {
-                                    is FoliateFootnote.Decision.Show -> footnoteText = decision.text
+                                    is FoliateFootnote.Decision.Show -> {
+                                        footnoteText = decision.text
+                                        footnoteJumpHref = href.takeIf { it.contains('#') || it.endsWith(".xhtml", true) }
+                                        showSelectionMenu = false
+                                    }
                                     is FoliateFootnote.Decision.Navigate -> {
                                         footnoteText = null
                                         pendingFootnoteHref = decision.href
@@ -509,49 +583,75 @@ fun NativeEpubScreen(
             var downX = 0f
             var downY = 0f
             view.setOnTouchListener { v, event ->
+                val dens = v.resources.displayMetrics.density
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downX = event.x
                         downY = event.y
+                        val consume = tapGate.onDown(
+                            x = event.x,
+                            y = event.y,
+                            eventTimeMs = event.eventTime,
+                            selectionOpen = webOverlayCheckState.value(),
+                        )
+                        return@setOnTouchListener consume
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        return@setOnTouchListener tapGate.shouldConsumeMotionEvent()
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        tapGate.cancelPendingTap()
+                        return@setOnTouchListener false
                     }
                     MotionEvent.ACTION_UP -> {
+                        val upX = event.x
+                        val upY = event.y
+                        val wasDismissing = tapGate.shouldConsumeMotionEvent()
                         val gestureCfg = ReaderGestureRuntime.config
-                        val density = v.resources.displayMetrics.density
-                        val tap = ReaderPageGestures.tapAtIfNotDrag(
-                            downX = downX,
-                            downY = downY,
-                            upX = event.x,
-                            upY = event.y,
-                            widthPx = v.width.toFloat(),
-                            heightPx = v.height.toFloat(),
-                            slopPx = ReaderGestureMetrics.tapSlopPx(density),
-                            layout = gestureCfg.tapZoneLayout,
-                            forwardRatio = ReaderGestureCodec.clampedTapEdge(gestureCfg),
-                            backwardRatio = ReaderGestureCodec.clampedTapBack(gestureCfg),
-                            mirrored = v.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL,
-                        )
-                        val swipe = if (tap == null) {
-                            ReaderPageGestures.onHorizontalSwipe(
-                                dx = event.x - downX,
-                                dy = event.y - downY,
-                                minDx = ReaderGestureMetrics.swipeMinPx(density),
-                                enabled = gestureCfg.swipePageTurn,
+                        when (
+                            val decision = tapGate.onUp(
+                                x = upX,
+                                y = upY,
+                                eventTimeMs = event.eventTime,
+                                slopPx = ReaderGestureMetrics.tapSlopPx(dens),
                             )
-                        } else {
-                            null
-                        }
-                        when (tap ?: swipe) {
-                            ReaderPageGesture.TOGGLE_CHROME ->
-                                v.post { showChromeState.value = !showChromeState.value }
-                            ReaderPageGesture.PREV_PAGE -> {
-                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                                v.post { foliateBridge?.prevPage() }
+                        ) {
+                            is WebViewTapGate.UpDecision.ConsumeDismiss -> {
+                                dismissOverlaysAction.value()
+                                return@setOnTouchListener true
                             }
-                            ReaderPageGesture.NEXT_PAGE -> {
-                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                                v.post { foliateBridge?.nextPage() }
+                            is WebViewTapGate.UpDecision.Ignore -> return@setOnTouchListener false
+                            is WebViewTapGate.UpDecision.CheckSwipe -> {
+                                val swipe = ReaderPageGestures.onHorizontalSwipe(
+                                    dx = upX - downX,
+                                    dy = upY - downY,
+                                    minDx = ReaderGestureMetrics.swipeMinPx(dens),
+                                    enabled = gestureCfg.swipePageTurn,
+                                )
+                                when (swipe) {
+                                    ReaderPageGesture.PREV_PAGE -> {
+                                        dismissOverlaysAction.value()
+                                        v?.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                        v.post { foliateBridge?.prevPage() }
+                                    }
+                                    ReaderPageGesture.NEXT_PAGE -> {
+                                        dismissOverlaysAction.value()
+                                        v?.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                        v.post { foliateBridge?.nextPage() }
+                                    }
+                                    else -> Unit
+                                }
+                                return@setOnTouchListener false
                             }
-                            else -> Unit
+                            is WebViewTapGate.UpDecision.ScheduleSingleTap -> {
+                                val token = decision.token
+                                v.postDelayed({
+                                    if (tapGate.tryConsumeTap(token, webOverlayCheckState.value())) {
+                                        webSingleTapAction.value(upX, upY)
+                                    }
+                                }, decision.delayMs)
+                                return@setOnTouchListener false
+                            }
                         }
                     }
                 }
@@ -1214,9 +1314,11 @@ fun NativeEpubScreen(
 
     // ── 双击选词 + 高亮/笔记 ────────────────────────────────────────────────
     var selectedLine: LayoutLine? by remember { mutableStateOf(null) }
-    val selectionController = remember { SelectionController() }
     val selectionMeasurePaint = remember { android.graphics.Paint() }
-    var extendingSelection by remember { mutableStateOf(false) }
+    val lineSel = remember { LineSelectionController() }
+    var lineSelRevision by remember { mutableIntStateOf(0) }
+    var nativeSelectingInProgress by remember { mutableStateOf(false) }
+    var nativeHandleDragging by remember { mutableStateOf(false) }
     var imagePreview by remember { mutableStateOf<LayoutLine?>(null) }
     var footnoteBody by remember { mutableStateOf<String?>(null) }
     var showAi by remember { mutableStateOf(false) }
@@ -1245,6 +1347,7 @@ fun NativeEpubScreen(
     }
     var showDictDialog by remember { mutableStateOf(false) }
     var dictResultText by remember { mutableStateOf("") }
+    var dictLoading by remember { mutableStateOf(false) }
     /** The word the current popup is about, and whether it is in the word list. */
     var dictHeadword by remember { mutableStateOf("") }
     var dictSaved by remember { mutableStateOf(false) }
@@ -1429,13 +1532,12 @@ fun NativeEpubScreen(
      * overlapping highlight instead of offering "Delete".
      */
     fun isSelectionHighlighted(): Boolean {
-        selectedLine?.let { return isAlreadyHighlighted(it) }
         val cfi = currentSelectionCfi()
-        if (cfi.isBlank()) return false
-        val storedCfis = bookNotes.mapNotNull { it.cfi }
-        if (FoliateSelectionMenu.highlighted(cfi, storedCfis)) return true
-        if (!useNativeTextReader) return false
-        return storedCfis.any { stored -> NativeHighlightMatcher.matches(cfi, stored) }
+        if (cfi.isNotBlank()) {
+            val storedCfis = bookNotes.mapNotNull { it.cfi }
+            if (storedCfis.any { NativeHighlightMatcher.matches(cfi, it) }) return true
+        }
+        return selectionCfi.isBlank() && selectedLine?.let { isAlreadyHighlighted(it) } == true
     }
 
     fun highlightCss(color: Long): String = HighlightPalette.readerCss(color, readerPageIsDark)
@@ -1529,6 +1631,12 @@ fun NativeEpubScreen(
         val word = currentSelectionText().trim().takeIf { it.isNotEmpty() } ?: return
         dictHeadword = word
         dictSaved = false
+        dictResultText = ""
+        dictLoading = true
+        // Show the non-modal dictionary bubble right away (selection highlight
+        // stays alive behind it) instead of a modal AlertDialog.
+        showSelectionMenu = false
+        showDictDialog = true
         readerScope.launch {
             val lookup = withContext(Dispatchers.IO) {
                 com.koodoreader.reader.reader.ReaderDictionaryLookup.lookup(dictRepo, word)
@@ -1536,25 +1644,21 @@ fun NativeEpubScreen(
             dictResultText = when (lookup) {
                 com.koodoreader.reader.reader.DictionaryLookupResult.Empty -> ""
                 is com.koodoreader.reader.reader.DictionaryLookupResult.Found ->
-                    "【${lookup.headword}】\n${lookup.definition}"
+                    lookup.definition.trim().ifEmpty { "【${lookup.headword}】" }
                 is com.koodoreader.reader.reader.DictionaryLookupResult.Suggestions ->
-                    buildString {
-                        append(i18nState.localization.t("No dictionary installed")).append('\n')
-                        append(lookup.suggestions.joinToString(" · "))
+                    lookup.suggestions.joinToString(" · ").ifBlank {
+                        i18nState.localization.t("No dictionary installed")
                     }
                 is com.koodoreader.reader.reader.DictionaryLookupResult.NotFound -> {
                     val hasDict = dictRepo.dicts().any { it.enabled }
                     if (hasDict) {
-                        "【$word】\n${i18nState.localization.t("Word not found in dictionary")}"
+                        i18nState.localization.t("Word not found in dictionary")
                     } else {
                         i18nState.localization.t("No dictionary installed")
                     }
                 }
             }
-            if (dictResultText.isNotBlank()) {
-                showDictDialog = true
-            }
-            showSelectionMenu = false
+            dictLoading = false
         }
     }
 
@@ -1564,6 +1668,7 @@ fun NativeEpubScreen(
         val cfi = currentSelectionCfi()
         translateController.show(text, bookKey = bookKey, cfi = cfi)
         showSelectionMenu = false
+        showDictDialog = false
         readerScope.launch { translateController.translate() }
     }
 
@@ -1602,6 +1707,7 @@ fun NativeEpubScreen(
         }
         showNoteDialog = false
         noteText = ""
+        showSelectionMenu = false
     }
 
     /**
@@ -1627,12 +1733,12 @@ fun NativeEpubScreen(
             SelectionMenuAction.TRANSLATE -> startTranslation()
             SelectionMenuAction.NOTE -> {
                 noteText = ""
+                showSelectionMenu = false
                 showNoteDialog = true
             }
-            // 快速高亮：不弹对话框，直接以空想法保存一条标注。
+            // 快速高亮：直接上默认黄色高亮（色点行可选其它颜色）。
             SelectionMenuAction.HIGHLIGHT -> {
-                noteText = ""
-                saveNote()
+                saveHighlight(0)
             }
             SelectionMenuAction.SHARE -> {
                 val text = currentSelectionText().trim()
@@ -1782,55 +1888,121 @@ fun NativeEpubScreen(
         aiBusy = false
     }
 
-    fun selectionOffsetAt(offset: androidx.compose.ui.geometry.Offset): Int? {
-        val s = session ?: return null
-        val layout = s.layoutResult() ?: return null
-        return LayoutSelection.globalOffsetAt(layout, currentPage, offset.x, offset.y, selectionMeasurePaint)
+    val lineMeasure: (LayoutLine, String) -> Float = remember(selectionMeasurePaint) {
+        { line, text ->
+            selectionMeasurePaint.textSize = line.fontSizePx
+            selectionMeasurePaint.measureText(text)
+        }
     }
 
-    /**
-     * The character count of the *current* selection range, computed live from
-     * the layout (the controller only stores offsets, not the text).
-     */
-    fun liveSelectionCharCount(): Int {
-        val sel = selectionController.state
-        val start = minOf(sel.start, sel.end)
-        val end = maxOf(sel.start, sel.end)
-        if (start < 0 || end <= start) return 0
-        val s = session ?: return 0
-        val layout = s.layoutResult() ?: return 0
-        return selectionCharacterCount(LayoutSelection.excerptBetween(layout, currentPage, start, end))
-    }
-
-    fun commitTextSelection() {
-        val sel = selectionController.state
-        val start = minOf(sel.start, sel.end)
-        val end = maxOf(sel.start, sel.end)
-        if (start < 0 || end <= start) return
+    fun syncNativePagedSelection() {
         val s = session ?: return
-        val layout = s.layoutResult() ?: return
-        selectionExcerpt = LayoutSelection.excerptBetween(layout, currentPage, start, end)
-        val line = LayoutSelection.primaryLine(layout, currentPage, start) ?: return
-        if (line.imageSrc != null) return
-        selectedLine = line
-        val local = (start - line.start).coerceIn(0, line.text.length.coerceAtLeast(1))
-        selectionCfi = CfiAddressing.toCfi(
-            LayoutPosition(line.position.spineIndex, line.position.elementIndex, local),
+        val lines = s.pageLines(currentPage)
+        val excerpt = lineSel.excerpt(lines)
+        selectionExcerpt = excerpt
+        lineSelRevision++
+        selectionCharCount = if (nativeSelectingInProgress) excerpt.length else 0
+        val firstLine = lines.firstOrNull { it.imageSrc == null && lineSel.start in it.start until it.end }
+            ?: lines.firstOrNull { it.imageSrc == null }
+        if (firstLine != null && lineSel.hasSelection) {
+            selectedLine = firstLine
+            val local = (lineSel.start - firstLine.start).coerceIn(0, firstLine.text.length)
+            selectionCfi = CfiAddressing.toCfi(
+                LayoutPosition(firstLine.position.spineIndex, firstLine.position.elementIndex, local),
+            )
+        } else {
+            selectionCfi = ""
+        }
+    }
+
+    fun clearActiveSelection() {
+        showSelectionMenu = false
+        showDictDialog = false
+        selectionAdjusting = false
+        nativeSelectingInProgress = false
+        nativeHandleDragging = false
+        selectionCharCount = 0
+        selectionExcerpt = ""
+        selectionCfi = ""
+        selectedLine = null
+        lineSel.clear()
+        lineSelRevision++
+        textReaderControl.selectionText = ""
+        textReaderControl.selectionLocation = null
+        textReaderControl.selectionClearRequest = textReaderControl.selectionClearRequest + 1
+        foliateSelGeometry = null
+        if (useFoliate && foliateBridge != null) {
+            foliateBridge?.clearSelection()
+        }
+    }
+
+    fun closeFloatingOverlays() {
+        clearActiveSelection()
+        footnoteText = null
+        footnoteBody = null
+        footnoteBubbleAnchor = null
+        footnoteJumpHref = null
+    }
+
+    fun handleDoubleTapLookupFlow() {
+        val word = currentSelectionText().trim()
+        if (pageInfoSettings.doubleTapLookup && SelectionLookupPolicy.isLookupTerm(word)) {
+            lookupDictionary()
+        } else {
+            showSelectionMenu = true
+        }
+    }
+
+    // Foliate double-tap from JS (word already selected in DOM): decide directly.
+    LaunchedEffect(doubleTapLookupSeq) {
+        if (doubleTapLookupSeq > 0) handleDoubleTapLookupFlow()
+    }
+
+    // Keep Foliate handle anchors + selection bounds in sync with JS selection.
+    LaunchedEffect(foliateGeomRevision, useFoliate) {
+        if (!useFoliate) return@LaunchedEffect
+        if (selectionExcerpt.isBlank()) {
+            foliateSelGeometry = null
+            return@LaunchedEffect
+        }
+        val cssG = withContext(Dispatchers.IO) {
+            runCatching { foliateBridge?.selectionGeometry() }.getOrNull()
+        }
+        val originLeft = foliateViewBounds.left - rootBoxOriginInRoot.x
+        val originTop = foliateViewBounds.top - rootBoxOriginInRoot.y
+        foliateSelGeometry = cssG?.let {
+            FoliateSelectionMenu.toRootGeometry(it, originLeft, originTop, density)
+        }
+    }
+
+    // Conflated off-main-thread handle dragging for the Foliate track: main
+    // thread never blocks on JS round trips, and stale drag points coalesce.
+    val foliateHandleMoves = remember {
+        kotlinx.coroutines.channels.Channel<FoliateHandleMove>(
+            kotlinx.coroutines.channels.Channel.CONFLATED,
         )
     }
-
-    fun selectAt(offset: androidx.compose.ui.geometry.Offset) {
-        val s = session ?: return
-        val layout = s.layoutResult() ?: return
-        val pos = layout.positionAt(offset.x, offset.y) ?: return
-        val line = s.pageLines(currentPage)
-            .firstOrNull { it.containsY(offset.y) && offset.x in it.x..it.rightPx }
-            ?: layout.lineAt(pos)
-            ?: return
-        if (line.imageSrc != null) return
-        selectionController.start(line.start).moveEnd(line.end).finish()
-        commitTextSelection()
-        showSelectionMenu = true
+    LaunchedEffect(foliateBridge) {
+        val b = foliateBridge ?: return@LaunchedEffect
+        for (move in foliateHandleMoves) {
+            val (r, g) = withContext(Dispatchers.IO) {
+                b.extendSelectionSync(move.xCss, move.yCss, move.startEdge)
+                Pair(b.selectedRange(), b.selectionGeometry())
+            }
+            if (r != null && r.excerpt.isNotBlank()) {
+                selectionExcerpt = r.excerpt
+                selectionCfi = r.cfi
+            }
+            val originLeft = foliateViewBounds.left - rootBoxOriginInRoot.x
+            val originTop = foliateViewBounds.top - rootBoxOriginInRoot.y
+            if (g != null) {
+                foliateSelGeometry = FoliateSelectionMenu.toRootGeometry(g, originLeft, originTop, density)
+            }
+            if (move.isLast) {
+                nativeHandleDragging = false
+                selectionAdjusting = false
+            }
+        }
     }
 
     // 当前页所有图片位图（spineIndex:"src" → Bitmap），一次性解码避免每帧 IO。
@@ -1893,13 +2065,19 @@ fun NativeEpubScreen(
     // one re-layout. The first push after the view is ready stays immediate so
     // opening a book never waits on the debounce.
     var appearanceApplied by remember(bookKey, foliateReady) { mutableStateOf(false) }
-    LaunchedEffect(useFoliate, foliateReady, viewSettings) {
+    val selectionTintCss = remember(fgColor) {
+        val r = (fgColor.red * 255f).toInt().coerceIn(0, 255)
+        val g = (fgColor.green * 255f).toInt().coerceIn(0, 255)
+        val b = (fgColor.blue * 255f).toInt().coerceIn(0, 255)
+        "rgba($r, $g, $b, 0.28)"
+    }
+    LaunchedEffect(useFoliate, foliateReady, viewSettings, selectionTintCss) {
         if (!useFoliate || !foliateReady) return@LaunchedEffect
         val host = foliateBridge ?: return@LaunchedEffect
         if (appearanceApplied) delay(ReaderAppearance.SETTLE_MS)
         val bgArgb = CssColor.parse(viewSettings.bg).toInt()
         withContext(Dispatchers.IO) {
-            runCatching { host.setViewSettings(viewSettings, bgArgb) }
+            runCatching { host.setViewSettings(viewSettings, bgArgb, selectionColor = selectionTintCss) }
         }
         appearanceApplied = true
     }
@@ -1950,16 +2128,177 @@ fun NativeEpubScreen(
     BackHandler { onBack() }
     BackHandler(enabled = showChrome) { showChrome = false }
     BackHandler(enabled = showToc) { showToc = false }
-    BackHandler(enabled = showSelectionMenu) { showSelectionMenu = false }
-    BackHandler(enabled = showSelectionMenu && selectionAdjusting) {
-        selectionAdjusting = false
+    BackHandler(enabled = showSelectionMenu || showDictDialog || selectionAdjusting) {
+        if (selectionAdjusting) selectionAdjusting = false else closeFloatingOverlays()
+    }
+    BackHandler(enabled = footnoteText != null || footnoteBody != null) {
+        footnoteText = null
+        footnoteBody = null
+        footnoteBubbleAnchor = null
+        footnoteJumpHref = null
+    }
+
+    // All floating surfaces closed → drop selection highlight and handles.
+    LaunchedEffect(showSelectionMenu, showDictDialog, nativeSelectingInProgress, showNoteDialog, foliateSelectionTouchActive) {
+        if (!showSelectionMenu && !showDictDialog && !nativeSelectingInProgress && !showNoteDialog && !foliateSelectionTouchActive) {
+            if (lineSel.hasSelection || selectionExcerpt.isNotBlank() || selectionCfi.isNotBlank() ||
+                textReaderControl.selectionText.isNotBlank() || foliateSelGeometry != null
+            ) {
+                clearActiveSelection()
+            }
+        }
+    }
+
+    // Page turn always dismisses selection (old offsets belong to the old page).
+    LaunchedEffect(currentPage) {
+        clearActiveSelection()
+    }
+
+    androidx.compose.runtime.SideEffect {
+        webOverlayCheckState.value = {
+            showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null
+        }
+        dismissOverlaysAction.value = { closeFloatingOverlays() }
+        webSingleTapAction.value = { upX: Float, upY: Float ->
+            if (webOverlayCheckState.value()) {
+                closeFloatingOverlays()
+            } else {
+                val v = foliateBridge?.view
+                val vw = (v?.width ?: 0).toFloat()
+                val vh = (v?.height ?: 0).toFloat()
+                if (vw > 0f && vh > 0f) {
+                    when (
+                        ReaderPageGestures.onTapAt(
+                            x = upX,
+                            y = upY,
+                            widthPx = vw,
+                            heightPx = vh,
+                            config = ReaderGestureRuntime.config,
+                            mirrored = v?.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL,
+                        )
+                    ) {
+                        ReaderPageGesture.TOGGLE_CHROME -> showChrome = !showChrome
+                        ReaderPageGesture.PREV_PAGE -> {
+                            v?.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                            foliateBridge?.prevPage()
+                        }
+                        ReaderPageGesture.NEXT_PAGE -> {
+                            v?.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                            foliateBridge?.nextPage()
+                        }
+                        ReaderPageGesture.SELECT -> Unit
+                    }
+                }
+            }
+        }
+        textReaderControl.onSelectionCardVisibilityChange = { open -> showSelectionMenu = open }
+        textReaderControl.onDoubleTapLookupRequest = { handleDoubleTapLookupFlow() }
+        textReaderControl.overlaysOpenProvider = {
+            showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null
+        }
+        textReaderControl.onDismissOverlaysRequest = { closeFloatingOverlays() }
+    }
+
+    // Precomputed native paged selection visuals (Canvas-local coordinates) so
+    // both the page Canvas draw loop and the overlay handles read one value.
+    val nativePagedLinesForSel = session?.pageLines(currentPage).orEmpty()
+    val nativePagedSelVisuals = if (lineSelRevision >= 0 && lineSel.hasSelection && !useFoliate && !useNativeTextReader) {
+        lineSel.visuals(nativePagedLinesForSel, lineMeasure, rtl = readerLayoutDirection == LayoutDirection.Rtl)
+    } else {
+        null
+    }
+    val selectionTintColor = if (features.eink) Color(0xFFC8C8C8)
+        else Color(0xFF4C9A6C).copy(alpha = if (readerPageIsDark) 0.34f else 0.26f)
+    val currentParagraphModeState by rememberUpdatedState(features.paragraphMode)
+    val nativeSingleTapAction = rememberUpdatedState<(Offset, Float, Float) -> Unit> { offset, viewW, viewH ->
+        fun runTap() {
+            if (openAnnotationKey != null) {
+                openAnnotationKey = null
+                annotationPopupAnchor = null
+                return
+            }
+            if (showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null) {
+                closeFloatingOverlays()
+                return
+            }
+            val s = session
+            val hit = s?.pageLines(currentPage)?.firstOrNull { line ->
+                if (!line.containsY(offset.y)) return@firstOrNull false
+                if (offset.x in line.x..line.rightPx) return@firstOrNull true
+                val tickLeft = com.koodoreader.engine.annotate.SidemarkGeometry
+                    .tickLeftPxOrNull(
+                        lineLeftPx = line.x,
+                        lineRightPx = line.rightPx,
+                        indentPx = line.indentPx,
+                        rtl = readerLayoutDirection == LayoutDirection.Rtl,
+                        pageWidthPx = viewW,
+                    ) ?: return@firstOrNull false
+                offset.x in tickLeft..(tickLeft +
+                    com.koodoreader.engine.annotate.SidemarkGeometry.WIDTH_PX + 6f)
+            }
+            if (hit != null) {
+                annotationOnLine(hit)?.let { note ->
+                    openAnnotationPopup(note)
+                    return
+                }
+                when (val kind = ReaderTapTarget.classify(hit.imageSrc, hit.text, hit.linkHref)) {
+                    is ReaderTapKind.Image -> {
+                        imagePreview = hit
+                        return
+                    }
+                    is ReaderTapKind.Link -> {
+                        handleLink(kind.href)
+                        return
+                    }
+                    is ReaderTapKind.Footnote -> {
+                        val ox = nativeViewBounds.left - rootBoxOriginInRoot.x
+                        val oy = nativeViewBounds.top - rootBoxOriginInRoot.y
+                        footnoteBubbleAnchor = Rect(
+                            hit.x + ox,
+                            hit.y + oy,
+                            hit.rightPx + ox,
+                            hit.y + hit.height + oy,
+                        )
+                        footnoteJumpHref = null
+                        footnoteText = null
+                        footnoteBody = lookupFootnote(kind.number)
+                        return
+                    }
+                    ReaderTapKind.None -> Unit
+                }
+            }
+            when (
+                ReaderPageGestures.onTapAt(
+                    x = offset.x,
+                    y = offset.y,
+                    widthPx = viewW,
+                    heightPx = viewH,
+                    config = ReaderGestureRuntime.config,
+                    mirrored = readerLayoutDirection == LayoutDirection.Rtl,
+                )
+            ) {
+                ReaderPageGesture.PREV_PAGE -> turnController.request(forward = false)
+                ReaderPageGesture.NEXT_PAGE -> turnController.request(forward = true)
+                ReaderPageGesture.TOGGLE_CHROME -> showChrome = !showChrome
+                ReaderPageGesture.SELECT -> Unit
+            }
+        }
+        runTap()
     }
 
     MaterialTheme(colorScheme = readerScheme) {
     // The root paints the reader page colour: the system-bar areas are part of
     // this full-screen window, and leaving them to the window background showed
     // a dark strip above a bright page (the "dark frame").
-    Box(modifier = Modifier.fillMaxSize().background(bgColor)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .onGloballyPositioned { coords ->
+                rootBoxOriginInRoot = coords.boundsInRoot().topLeft
+                rootBoxSizePx = coords.size
+            },
+    ) {
     ReaderSystemBars(
         fullScreen = chromeState.fullScreen,
         chromeVisible = showChrome || showToc,
@@ -2247,6 +2586,9 @@ fun NativeEpubScreen(
                             nativeScrollTopPx = visibleTop
                         },
                         onToggleChrome = { showChrome = !showChrome },
+                        doubleTapLookupEnabled = { pageInfoSettings.doubleTapLookup },
+                        rootBoxOriginInRoot = rootBoxOriginInRoot,
+                        eink = features.eink,
                     )
                     }
                 }
@@ -2416,161 +2758,75 @@ fun NativeEpubScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .onGloballyPositioned { nativeViewBounds = it.boundsInRoot() }
-                            .pointerInput(pageCount, currentPage, extendingSelection) {
-                                if (extendingSelection) {
-                                    detectDragGestures(
-                                        onDrag = { change, _ ->
-                                            selectionOffsetAt(change.position)?.let {
-                                                selectionController.moveEnd(it)
-                                                // Live character count: the
-                                                // user watches the number grow
-                                                // as the handle moves instead of
-                                                // having to release and reopen
-                                                // the sheet to find out.
-                                                selectionCharCount = liveSelectionCharCount()
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            extendingSelection = false
-                                            selectionController.finish()
-                                            commitTextSelection()
-                                            selectionCharCount = 0
-                                            showSelectionMenu = true
-                                        },
-                                        onDragCancel = {
-                                            extendingSelection = false
-                                            selectionController.cancel()
-                                            selectionCharCount = 0
-                                        },
-                                    )
-                                }
-                            }
-                            .pointerInput(pageCount, currentPage, features.paragraphMode, session) {
-                                detectTapGestures(
-                                    onLongPress = { offset ->
-                                        if (ReaderPageGestures.onLongPress() == ReaderPageGesture.SELECT) {
-                                            nativePressLocal = offset
-                                            selectionOffsetAt(offset)?.let { at ->
-                                                selectionController.start(at).moveEnd(at)
-                                                extendingSelection = true
-                                            }
-                                        }
+                            .pointerInput(pageCount, currentPage) {
+                                detectReaderTextGestures(
+                                    tapSlopPx = ReaderGestureMetrics.tapSlopPx(density),
+                                    doubleTapSlopPx = ReaderGestureMetrics.tapSlopPx(density) * 2.5f,
+                                    selectionEnabled = { !currentParagraphModeState },
+                                    hadOverlayOnDown = {
+                                        webOverlayCheckState.value() || openAnnotationKey != null
                                     },
-                                    onDoubleTap = { offset ->
-                                        if (ReaderPageGestures.onDoubleTap() == ReaderPageGesture.SELECT) {
-                                            selectAt(offset)
-                                        }
-                                    },
-                                ) { offset ->
-                                    // P0-7: tapping an existing annotation opens its
-                                    // popup before any page-turn interpretation. A tap
-                                    // on the open popup's own anchor closes it again.
-                                    if (openAnnotationKey != null) {
+                                    onDismissOverlays = {
                                         openAnnotationKey = null
                                         annotationPopupAnchor = null
-                                        return@detectTapGestures
-                                    }
-                                    if (showSelectionMenu) {
-                                        showSelectionMenu = false
-                                        return@detectTapGestures
-                                    }
-                                    // A tap on the highlighted run OR on its
-                                    // page-margin tick (注号) opens the popup.
-                                    val hit = session?.pageLines(currentPage)?.firstOrNull { line ->
-                                        if (!line.containsY(offset.y)) return@firstOrNull false
-                                        if (offset.x in line.x..line.rightPx) return@firstOrNull true
-                                        val tickLeft = com.koodoreader.engine.annotate.SidemarkGeometry
-                                            .tickLeftPxOrNull(
-                                                lineLeftPx = line.x,
-                                                lineRightPx = line.rightPx,
-                                                indentPx = line.indentPx,
-                                                rtl = readerLayoutDirection == LayoutDirection.Rtl,
-                                                pageWidthPx = size.width.toFloat(),
-                                            ) ?: return@firstOrNull false
-                                        offset.x in tickLeft..(tickLeft +
-                                            com.koodoreader.engine.annotate.SidemarkGeometry.WIDTH_PX + 6f)
-                                    }
-                                    if (hit != null) {
-                                        // A tap on a highlighted line opens the
-                                        // annotation popup instead of turning.
-                                        annotationOnLine(hit)?.let { note ->
-                                            openAnnotationPopup(note)
-                                            return@detectTapGestures
+                                        closeFloatingOverlays()
+                                    },
+                                    onLongPressStart = { pos ->
+                                        val lines = session?.pageLines(currentPage).orEmpty()
+                                        if (!lineSel.startLongPressAt(lines, pos.x, pos.y, lineMeasure)) {
+                                            false
+                                        } else {
+                                            nativeSelectingInProgress = true
+                                            showSelectionMenu = false
+                                            showDictDialog = false
+                                            syncNativePagedSelection()
+                                            true
                                         }
-                                        when (
-                                            val kind = ReaderTapTarget.classify(
-                                                hit.imageSrc,
-                                                hit.text,
-                                                hit.linkHref,
-                                            )
-                                        ) {
-                                            is ReaderTapKind.Image -> {
-                                                imagePreview = hit
-                                                return@detectTapGestures
-                                            }
-                                            is ReaderTapKind.Link -> {
-                                                handleLink(kind.href)
-                                                return@detectTapGestures
-                                            }
-                                            is ReaderTapKind.Footnote -> {
-                                                footnoteBody = lookupFootnote(kind.number)
-                                                return@detectTapGestures
-                                            }
-                                            ReaderTapKind.None -> Unit
+                                    },
+                                    onLongPressExtend = { pos ->
+                                        val lines = session?.pageLines(currentPage).orEmpty()
+                                        lineSel.extendLongPressTo(lines, pos.x, pos.y, lineMeasure)
+                                        syncNativePagedSelection()
+                                    },
+                                    onLongPressEnd = {
+                                        nativeSelectingInProgress = false
+                                        syncNativePagedSelection()
+                                        showSelectionMenu = lineSel.hasSelection
+                                    },
+                                    onDoubleTap = { pos ->
+                                        val lines = session?.pageLines(currentPage).orEmpty()
+                                        if (lineSel.startLongPressAt(lines, pos.x, pos.y, lineMeasure)) {
+                                            syncNativePagedSelection()
+                                            handleDoubleTapLookupFlow()
                                         }
-                                    }
-                                    val cfg = ReaderGestureRuntime.config
-                                    when (
-                                        ReaderPageGestures.onTapAt(
-                                            x = offset.x,
-                                            y = offset.y,
-                                            widthPx = size.width.toFloat(),
-                                            heightPx = size.height.toFloat(),
-                                            config = cfg,
-                                            mirrored = readerLayoutDirection == LayoutDirection.Rtl,
-                                        )
-                                    ) {
-                                        ReaderPageGesture.PREV_PAGE ->
-                                            turnController.request(forward = false)
-                                        ReaderPageGesture.NEXT_PAGE ->
-                                            turnController.request(forward = true)
-                                        ReaderPageGesture.TOGGLE_CHROME ->
-                                            showChrome = !showChrome
-                                        ReaderPageGesture.SELECT -> Unit
-                                    }
-                                }
-                            }
-                            .pointerInput(pageCount, currentPage) {
-                                var dx = 0f
-                                var dy = 0f
-                                detectDragGestures(
-                                    onDragStart = { dx = 0f; dy = 0f },
-                                    onDragEnd = {
+                                    },
+                                    onSingleTap = { pos ->
+                                        nativeSingleTapAction.value(pos, size.width.toFloat(), size.height.toFloat())
+                                    },
+                                    onSwipe = { dx, dy ->
                                         when (
                                             ReaderPageGestures.onHorizontalSwipe(
-                                                dx,
-                                                dy,
+                                                dx, dy,
+                                                minDx = ReaderGestureMetrics.swipeMinPx(density),
                                                 enabled = ReaderGestureRuntime.config.swipePageTurn,
                                             )
                                         ) {
-                                            // Same path as a tap: the controller
-                                            // owns prev/next state and queues
-                                            // while an animation runs.
-                                            ReaderPageGesture.PREV_PAGE ->
-                                                turnController.request(forward = false)
-                                            ReaderPageGesture.NEXT_PAGE ->
-                                                turnController.request(forward = true)
+                                            ReaderPageGesture.PREV_PAGE -> turnController.request(forward = false)
+                                            ReaderPageGesture.NEXT_PAGE -> turnController.request(forward = true)
                                             else -> Unit
                                         }
-                                    },
-                                    onDrag = { _, amount ->
-                                        dx += amount.x
-                                        dy += amount.y
                                     },
                                 )
                             },
                     ) {
                         drawRect(color = bgColor)
+                        nativePagedSelVisuals?.rects?.forEach { r ->
+                            drawRect(
+                                color = selectionTintColor,
+                                topLeft = Offset(r.left, r.top),
+                                size = androidx.compose.ui.geometry.Size(r.width, r.height),
+                            )
+                        }
                         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
                         paint.color = fgColor.toArgb()
                         paint.typeface = FontManager.typefaceFor(context, features.fontKey.ifBlank { null })
@@ -2869,27 +3125,6 @@ fun NativeEpubScreen(
         modifier = Modifier.fillMaxSize(),
     )
 
-    // ── 选区把手（foliate 轨）：仅调整模式查询位置；菜单关闭即清把手并
-    // 折叠 WebView 选区，避免残留选中态再次触发 selectionchange 弹菜单。 ──
-    LaunchedEffect(showSelectionMenu, selectionAdjusting, selectionCfi, selectionExcerpt) {
-        if (!ReaderSelectionUiPolicy.showHandles(showSelectionMenu, selectionAdjusting, useFoliate)) {
-            return@LaunchedEffect
-        }
-        val edges = withContext(Dispatchers.IO) { foliateBridge?.selectionEdges() }
-            ?: return@LaunchedEffect
-        selectionEdges = FoliateSelectionMenu.SelectionEdges(
-            start = FoliateSelectionMenu.anchorPx(edges.start, foliateViewBounds.left, foliateViewBounds.top, density),
-            end = FoliateSelectionMenu.anchorPx(edges.end, foliateViewBounds.left, foliateViewBounds.top, density),
-        )
-    }
-    LaunchedEffect(showSelectionMenu) {
-        if (showSelectionMenu) return@LaunchedEffect
-        selectionEdges = null
-        if (useFoliate) {
-            withContext(Dispatchers.IO) { runCatching { foliateBridge?.clearSelection() } }
-        }
-    }
-
     // ── P0-7：注释弹层（纸片/气泡/便签/经典）。点击高亮行 → 取锚点屏幕坐标 →
     // Popup 展示；靠近边缘自动翻转；翻页/滚动时随锚点重算（同一 code path）。 ──
     val openAnnotation = openAnnotationKey?.let { key ->
@@ -2983,81 +3218,260 @@ fun NativeEpubScreen(
         }
     }
 
-    // ── 选中行菜单：底部弹层（BottomSheet），避免顶部 Popup 遮挡正文。 ──
-    // 一体化选区卡片：菜单打开时查一次词，释义随卡片显示（失败静默）。
-    LaunchedEffect(showSelectionMenu, selectionExcerpt) {
-        if (!showSelectionMenu || selectionExcerpt.isBlank()) {
-            dictPreviewHeadword = ""
-            dictPreviewText = ""
-            return@LaunchedEffect
+    // ── 常驻页眉 / 页脚（非菜单态显示，严格在上下边距带内，不拦截触摸） ──
+    val pageHeaderTitle = when {
+        useFoliate -> foliateLabel.ifBlank { book?.name.orEmpty() }
+        useNativeTextReader -> nativeChapterBar.ifBlank { chapterInfo }.ifBlank { book?.name.orEmpty() }
+        else -> chapterInfo.ifBlank { book?.name.orEmpty() }
+    }
+    val infoCurrentPage: Int?
+    val infoTotalPages: Int?
+    val infoFraction: Float
+    val infoPageLabel: String
+    when {
+        useFoliate -> {
+            infoCurrentPage = foliateSecPage.takeIf { it > 0 }
+            infoTotalPages = foliateSecPages.takeIf { it > 0 }
+            infoFraction = foliateFraction.toFloat()
+            infoPageLabel = ""
         }
-        val lookup = withContext(Dispatchers.IO) {
-            com.koodoreader.reader.reader.ReaderDictionaryLookup.lookup(
-                dictRepo,
-                selectionExcerpt.trim(),
+        useNativeTextReader -> {
+            infoCurrentPage = null
+            infoTotalPages = null
+            infoFraction = nativeFraction.toFloat()
+            infoPageLabel = nativePageLabel
+        }
+        else -> {
+            infoCurrentPage = if (pageCount > 0) currentPage + 1 else null
+            infoTotalPages = pageCount.takeIf { it > 0 }
+            infoFraction = if (pageCount > 0) (currentPage + 1).toFloat() / pageCount else 0f
+            infoPageLabel = ""
+        }
+    }
+    ReaderPageInfoBars(
+        settings = pageInfoSettings,
+        chromeVisible = showChrome,
+        chapterTitle = pageHeaderTitle,
+        currentPage = infoCurrentPage,
+        totalPages = infoTotalPages,
+        fraction = infoFraction,
+        pageLabel = infoPageLabel,
+        contentInsets = contentInsets,
+        textColor = fgColor,
+        horizontalPadding = maxOf(14.dp, readerSettings.marginLeft.dp),
+    )
+
+    val cardSurface = if (readerPageIsDark) {
+        androidx.compose.ui.graphics.lerp(readerScheme.background, Color(0xFF2A332C), 0.35f)
+    } else {
+        androidx.compose.ui.graphics.lerp(readerScheme.background, Color(0xFFFCFBF4), 0.65f)
+    }
+    val cardContent = fgColor
+    val handleGreen = if (readerPageIsDark) Color(0xFF67B883) else Color(0xFF3E8E5A)
+    val vpW = if (rootBoxSizePx.width > 0) rootBoxSizePx.width.toFloat()
+        else LocalConfiguration.current.screenWidthDp.dp.value * density
+    val vpH = if (rootBoxSizePx.height > 0) rootBoxSizePx.height.toFloat()
+        else LocalConfiguration.current.screenHeightDp.dp.value * density
+
+    val nativeSelOffsetX = nativeViewBounds.left - rootBoxOriginInRoot.x
+    val nativeSelOffsetY = nativeViewBounds.top - rootBoxOriginInRoot.y
+    val unifiedHandles: FloatArray? = when {
+        useFoliate -> foliateSelGeometry
+            ?.takeIf { selectionExcerpt.isNotBlank() }
+            ?.let { floatArrayOf(it.startDotX, it.startLineTop, it.endDotX, it.endLineBottom) }
+        useNativeTextReader -> null
+        else -> nativePagedSelVisuals?.let {
+            floatArrayOf(
+                it.start.x + nativeSelOffsetX,
+                it.start.lineTop + nativeSelOffsetY,
+                it.end.x + nativeSelOffsetX,
+                it.end.lineBottom + nativeSelOffsetY,
             )
         }
-        when (lookup) {
-            is com.koodoreader.reader.reader.DictionaryLookupResult.Found -> {
-                dictPreviewHeadword = lookup.headword
-                dictPreviewText = lookup.definition.take(400)
-            }
-            is com.koodoreader.reader.reader.DictionaryLookupResult.Suggestions -> {
-                dictPreviewHeadword = ""
-                dictPreviewText = lookup.suggestions.joinToString(" · ")
-            }
-            else -> {
-                dictPreviewHeadword = ""
-                dictPreviewText = ""
-            }
-        }
     }
-    if (ReaderSelectionUiPolicy.showMenu(showSelectionMenu, selectionAdjusting) &&
-        FoliateSelectionMenu.visible(currentSelectionText())
-    ) {
-        val clipboard = LocalClipboardManager.current
-        ReaderSelectionBottomSheet(
-            highlighted = isSelectionHighlighted(),
-            actions = selectionActions,
-            onDismiss = { showSelectionMenu = false },
-            onSaveHighlight = { saveHighlight(it) },
-            onDeleteHighlight = { deleteHighlight() },
-            onAction = { runSelectionAction(it, clipboard) },
-            onAdjustSelection = if (useFoliate) {
-                { selectionAdjusting = true }
-            } else {
-                null
+    if (unifiedHandles != null) {
+        val lastProbe = remember { floatArrayOf(0f, 0f) }
+        ReedenSelectionHandle(
+            anchorX = unifiedHandles[0],
+            lineTop = unifiedHandles[1],
+            lineBottom = unifiedHandles[1],
+            isStartHandle = true,
+            color = handleGreen,
+            onDragStart = {
+                nativeHandleDragging = true
+                selectionAdjusting = true
             },
-            selectedText = selectionExcerpt,
-            dictionaryHeadword = dictPreviewHeadword,
-            dictionaryPreview = dictPreviewText,
+            onDragProbe = { px, py ->
+                lastProbe[0] = px; lastProbe[1] = py
+                if (useFoliate) {
+                    val cssX = (px + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                    val cssY = (py + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = true, isLast = false))
+                } else {
+                    lineSel.dragHandleTo(
+                        true, nativePagedLinesForSel,
+                        px - nativeSelOffsetX, py - nativeSelOffsetY, lineMeasure,
+                    )
+                    syncNativePagedSelection()
+                }
+            },
+            onDragEnd = {
+                if (useFoliate) {
+                    val cssX = (lastProbe[0] + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                    val cssY = (lastProbe[1] + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = true, isLast = true))
+                } else {
+                    nativeHandleDragging = false
+                    selectionAdjusting = false
+                }
+            },
+        )
+        ReedenSelectionHandle(
+            anchorX = unifiedHandles[2],
+            lineTop = unifiedHandles[3],
+            lineBottom = unifiedHandles[3],
+            isStartHandle = false,
+            color = handleGreen,
+            onDragStart = {
+                nativeHandleDragging = true
+                selectionAdjusting = true
+            },
+            onDragProbe = { px, py ->
+                lastProbe[0] = px; lastProbe[1] = py
+                if (useFoliate) {
+                    val cssX = (px + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                    val cssY = (py + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = false, isLast = false))
+                } else {
+                    lineSel.dragHandleTo(
+                        false, nativePagedLinesForSel,
+                        px - nativeSelOffsetX, py - nativeSelOffsetY, lineMeasure,
+                    )
+                    syncNativePagedSelection()
+                }
+            },
+            onDragEnd = {
+                if (useFoliate) {
+                    val cssX = (lastProbe[0] + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                    val cssY = (lastProbe[1] + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = false, isLast = true))
+                } else {
+                    nativeHandleDragging = false
+                    selectionAdjusting = false
+                }
+            },
         )
     }
-    // ── 选区拖动手柄：两端各一，拖动把触点换算回 WebView CSS px 交给
-    // extendSelection；JS 侧 selectionchange 回流后 effects 重查把手位置。 ──
-    if (ReaderSelectionUiPolicy.showHandles(showSelectionMenu, selectionAdjusting, useFoliate)) {
-        selectionEdges?.let { edges ->
-            SelectionDragHandle(
-                anchor = edges.start,
-                startEdge = true,
-                density = density,
-                boundsLeft = foliateViewBounds.left,
-                boundsTop = foliateViewBounds.top,
-            ) { xCss, yCss -> foliateBridge?.extendSelection(xCss, yCss, startEdge = true) }
-            SelectionDragHandle(
-                anchor = edges.end,
-                startEdge = false,
-                density = density,
-                boundsLeft = foliateViewBounds.left,
-                boundsTop = foliateViewBounds.top,
-            ) { xCss, yCss -> foliateBridge?.extendSelection(xCss, yCss, startEdge = false) }
+
+    val cardAnchorRect: Rect? = when {
+        useFoliate -> foliateSelGeometry?.let { Rect(it.boundsLeft, it.boundsTop, it.boundsRight, it.boundsBottom) }
+        useNativeTextReader -> textReaderControl.selectionAnchorRect.takeIf { it != Rect.Zero }
+        else -> nativePagedSelVisuals?.bounds?.let {
+            Rect(
+                it.left + nativeSelOffsetX, it.top + nativeSelOffsetY,
+                it.right + nativeSelOffsetX, it.bottom + nativeSelOffsetY,
+            )
         }
-        TextButton(
-            onClick = { selectionAdjusting = false },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = contentInsets.bottom + SpaceTokens.md.dp),
-        ) { Text(t("Done")) }
+    }
+    val cardArrowX: Float = when {
+        useFoliate -> foliateSelGeometry?.startDotX ?: 0f
+        useNativeTextReader -> textReaderControl.selectionArrowX
+        else -> nativePagedSelVisuals?.start?.x?.plus(nativeSelOffsetX) ?: 0f
+    }
+
+    if (showSelectionMenu && !selectionAdjusting && !nativeHandleDragging &&
+        !nativeSelectingInProgress && cardAnchorRect != null &&
+        FoliateSelectionMenu.visible(currentSelectionText())
+    ) {
+        val anchor = cardAnchorRect
+        val clipboard = LocalClipboardManager.current
+        ReaderSelectionCard(
+            anchorLeft = anchor.left,
+            anchorTop = anchor.top,
+            anchorRight = anchor.right,
+            anchorBottom = anchor.bottom,
+            arrowTargetX = cardArrowX,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+            safeTopPx = contentInsets.topPx.toFloat(),
+            safeBottomPx = contentInsets.bottomPx.toFloat(),
+            highlighted = isSelectionHighlighted(),
+            actions = selectionActions,
+            surfaceColor = cardSurface,
+            contentColor = cardContent,
+            eink = features.eink,
+            onColorHighlight = { saveHighlight(it) },
+            onDeleteHighlight = { deleteHighlight() },
+            onAction = { runSelectionAction(it, clipboard) },
+        )
+    }
+
+    if (showDictDialog) {
+        val anchor = cardAnchorRect ?: Rect(vpW * 0.15f, vpH * 0.3f, vpW * 0.85f, vpH * 0.3f + 30f)
+        ReaderDictionaryBubble(
+            anchorLeft = anchor.left,
+            anchorTop = anchor.top,
+            anchorRight = anchor.right,
+            anchorBottom = anchor.bottom,
+            arrowTargetX = if (cardArrowX > 0f) cardArrowX else (anchor.left + anchor.right) / 2f,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+            safeTopPx = contentInsets.topPx.toFloat(),
+            safeBottomPx = contentInsets.bottomPx.toFloat(),
+            headword = dictHeadword,
+            body = dictResultText,
+            loading = dictLoading,
+            saved = dictSaved,
+            surfaceColor = cardSurface,
+            contentColor = cardContent,
+            eink = features.eink,
+            onSaveWord = {
+                if (!dictSaved && dictHeadword.isNotBlank()) {
+                    dictSaved = true
+                    val entry = dictHeadword
+                    val sentence = currentSelectionText().trim()
+                    readerScope.launch {
+                        withContext(Dispatchers.IO) {
+                            WordBank.add(
+                                db = db,
+                                bookKey = bookKey,
+                                word = entry,
+                                sentence = sentence,
+                            )
+                        }
+                    }
+                }
+            },
+            onTranslate = { startTranslation() },
+            onClose = { clearActiveSelection() },
+        )
+    }
+
+    val footnoteBubbleText = footnoteText ?: footnoteBody
+    if (!footnoteBubbleText.isNullOrBlank()) {
+        val fa = footnoteBubbleAnchor ?: Rect(vpW * 0.2f, vpH * 0.35f, vpW * 0.8f, vpH * 0.35f + 24f)
+        ReaderFootnoteBubble(
+            anchorLeft = fa.left,
+            anchorTop = fa.top,
+            anchorRight = fa.right,
+            anchorBottom = fa.bottom,
+            viewportWidthPx = vpW,
+            viewportHeightPx = vpH,
+            safeTopPx = contentInsets.topPx.toFloat(),
+            safeBottomPx = contentInsets.bottomPx.toFloat(),
+            text = footnoteBubbleText,
+            darkPage = readerPageIsDark,
+            surfaceColor = cardSurface,
+            onJump = if (footnoteText != null && !footnoteJumpHref.isNullOrBlank()) {
+                {
+                    val href = footnoteJumpHref
+                    footnoteText = null
+                    footnoteJumpHref = null
+                    footnoteBubbleAnchor = null
+                    if (!href.isNullOrBlank()) handleLink(href)
+                }
+            } else null,
+        )
     }
 
     } // Box wrapping Scaffold + selection overlay
@@ -3080,48 +3494,6 @@ fun NativeEpubScreen(
                 labels = TranslationPopupLabels.from { key -> i18n.localization.t(key) },
             )
         }
-    }
-
-    // ── 字典对话框 ─────────────────────────────────────────────────────────────
-    if (showDictDialog) {
-        AlertDialog(
-            onDismissRequest = { showDictDialog = false },
-            title = { Text(t("Dictionary")) },
-            text = {
-                Text(
-                    dictResultText,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (dictHeadword.isNotBlank()) {
-                        TextButton(
-                            enabled = !dictSaved,
-                            onClick = {
-                                dictSaved = true
-                                val entry = dictHeadword
-                                val sentence = currentSelectionText().trim()
-                                readerScope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        WordBank.add(
-                                            db = db,
-                                            bookKey = bookKey,
-                                            word = entry,
-                                            sentence = sentence,
-                                        )
-                                    }
-                                }
-                            },
-                            modifier = Modifier.koodoPressScale(),
-                        ) {
-                            Text(t(if (dictSaved) "Saved" else "Save to word list"))
-                        }
-                    }
-                    TextButton(onClick = { showDictDialog = false }, modifier = Modifier.koodoPressScale()) { Text(t("Close")) }
-                }
-            },
-        )
     }
 
     // ── TTS 句级高亮跟随 ─────────────────────────────────────────────────────
@@ -3189,29 +3561,6 @@ fun NativeEpubScreen(
                     translate = { key -> i18nState.localization.t(key) },
                 )
             }
-        }
-    }
-
-    if (FoliateFootnote.showSheet(footnoteText)) {
-        val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
-            onDismissRequest = { footnoteText = null },
-            sheetState = sheetState,
-        ) {
-            Text(
-                text = t("Notes"),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            )
-            Text(
-                text = footnoteText.orEmpty(),
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .verticalScroll(rememberScrollState()),
-            )
-            TextButton(onClick = { footnoteText = null }, modifier = Modifier.koodoPressScale()) { Text(t("Close")) }
         }
     }
 
@@ -3349,16 +3698,6 @@ fun NativeEpubScreen(
             },
             confirmButton = {
                 TextButton(onClick = { imagePreview = null }, modifier = Modifier.koodoPressScale()) { Text(t("Close")) }
-            },
-        )
-    }
-    footnoteBody?.let { body ->
-        AlertDialog(
-            onDismissRequest = { footnoteBody = null },
-            title = { Text(t("Notes")) },
-            text = { Text(body) },
-            confirmButton = {
-                TextButton(onClick = { footnoteBody = null }, modifier = Modifier.koodoPressScale()) { Text(t("Close")) }
             },
         )
     }
@@ -3599,6 +3938,11 @@ fun NativeEpubScreen(
             onChromeState = chromeViewModel::update,
             headerConfig = headerConfig,
             onHeaderConfig = headerViewModel::update,
+            pageInfoSettings = pageInfoSettings,
+            onPageInfoSettings = { next ->
+                pageInfoSettings = next
+                pageInfoPrefs.save(next)
+            },
             marginTop = storedSettings.marginTop,
             marginRight = storedSettings.marginRight,
             marginBottom = storedSettings.marginBottom,
@@ -3877,61 +4221,12 @@ private fun SpeedReadingLayer(
 }
 
 
-/**
- * A draggable handle anchored at one selection edge (root-box coordinates).
- * The stem points up at the edge character and the dot sits below the line —
- * the classic text-selection look. Drags convert the touch point back to
- * WebView CSS px and hand it to `extendSelection`; the JS-side
- * selectionchange then re-reports excerpt/cfi, and the effects in
- * NativeEpubScreen re-query the edge positions.
- */
-@Composable
-private fun SelectionDragHandle(
-    anchor: Offset,
-    startEdge: Boolean,
-    density: Float,
-    boundsLeft: Float,
-    boundsTop: Float,
-    onDragTo: (Float, Float) -> Unit,
-) {
-    // pointerInput(startEdge) outlives recompositions; read fresh values.
-    val currentAnchor by rememberUpdatedState(anchor)
-    val currentBoundsLeft by rememberUpdatedState(boundsLeft)
-    val currentBoundsTop by rememberUpdatedState(boundsTop)
-    val currentDensity by rememberUpdatedState(density)
-    val currentOnDrag by rememberUpdatedState(onDragTo)
-    val color = if (startEdge) Color(0xFF4C8DFF) else Color(0xFF7A5AF8)
-    Box(
-        modifier = Modifier
-            .offset { IntOffset(currentAnchor.x.roundToInt(), currentAnchor.y.roundToInt()) }
-            .size(36.dp)
-            .pointerInput(startEdge) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val rootX = currentAnchor.x + change.position.x
-                    val rootY = currentAnchor.y + change.position.y
-                    currentOnDrag(
-                        (rootX - currentBoundsLeft) / currentDensity,
-                        (rootY - currentBoundsTop) / currentDensity,
-                    )
-                }
-            },
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .size(3.dp, 12.dp)
-                .background(color, RoundedCornerShape(2.dp)),
-        )
-        Box(
-            modifier = Modifier
-                .padding(top = 12.dp)
-                .size(14.dp)
-                .background(color, CircleShape),
-        )
-    }
-}
+private data class FoliateHandleMove(
+    val xCss: Float,
+    val yCss: Float,
+    val startEdge: Boolean,
+    val isLast: Boolean,
+)
 
 /** 离开多久才弹“欢迎回来”回顾卡（6 小时）。 */
 private const val RECAP_MIN_AWAY_MS: Long = 6L * 60 * 60 * 1000

@@ -237,7 +237,7 @@ class FoliateHostBridge(
         )
     }
 
-    fun setViewSettings(snapshot: ReadestViewSettings.Snapshot, bgArgb: Int? = null) {
+    fun setViewSettings(snapshot: ReadestViewSettings.Snapshot, bgArgb: Int? = null, selectionColor: String? = null) {
         if (bgArgb != null) {
             webView.post { webView.setBackgroundColor(bgArgb) }
         }
@@ -270,6 +270,7 @@ class FoliateHostBridge(
             // The WebView track must honour the same page-turn mode as the
             // native track; engine.mjs maps this to foliate's `turn-style`.
             .put("pageTransition", snapshot.pageTransition)
+        if (!selectionColor.isNullOrBlank()) payload.put("selectionColor", selectionColor)
         // The page-turn mode and the scroll/paged flow are the two settings
         // that silently do nothing when they fail to reach the engine, so they
         // are recorded: the reader's own log dump then shows what the engine
@@ -323,6 +324,34 @@ class FoliateHostBridge(
             runJs(method = "selectionEdges", args = emptyList(), timeoutMs = EDGES_TIMEOUT_MS)
         }.getOrNull() ?: return null
         return FoliateSelectionMenu.parseSelectionEdges(raw)
+    }
+
+    /** Rich selection bounds and handle anchors in WebView CSS px (call off the main thread). */
+    fun selectionGeometry(): FoliateSelectionMenu.SelectionGeometry? {
+        val raw = runCatching {
+            runJs(method = "selectionGeometry", args = emptyList(), timeoutMs = EDGES_TIMEOUT_MS)
+        }.getOrNull() ?: return null
+        return FoliateSelectionMenu.parseSelectionGeometry(raw)
+    }
+
+    /**
+     * Drag a selection edge to (x, y) in WebView CSS px, blocking until JS has
+     * applied the range. Must be called from a background thread (IO).
+     */
+    fun extendSelectionSync(xCss: Float, yCss: Float, startEdge: Boolean): Boolean {
+        if (!xCss.isFinite() || !yCss.isFinite()) return false
+        val raw = runCatching {
+            runJs(
+                method = "extendSelection",
+                args = listOf(
+                    xCss.toString(),
+                    yCss.toString(),
+                    JSONObject.quote(if (startEdge) "start" else "end"),
+                ),
+                timeoutMs = EDGES_TIMEOUT_MS,
+            )
+        }.getOrNull() ?: return false
+        return runCatching { JSONObject(raw).optBoolean("ok", false) }.getOrDefault(false)
     }
 
     /**
@@ -407,6 +436,12 @@ class FoliateHostBridge(
         settings.loadWithOverviewMode = true
         isFocusable = true
         isFocusableInTouchMode = true
+        // Consume the OS long-press callback ourselves: WebView's native long
+        // press starts its own selection controller and, on move, native text
+        // drag-and-drop — which is exactly what triggers OEM 中转站 / 传送门.
+        // Our JS tracker (engine.mjs) draws selection instead.
+        isLongClickable = true
+        setOnLongClickListener { true }
     }
 
     private fun runJs(method: String, args: List<String>, timeoutMs: Long = JS_CALL_TIMEOUT_MS): String {

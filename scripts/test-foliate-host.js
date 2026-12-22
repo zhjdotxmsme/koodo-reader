@@ -57,6 +57,7 @@ async function main() {
         createFoliateEngine, dispatch, encodePayload, flattenToc, splitTxtChapters, mdToHtml,
         selectionPayload, appearanceCss, chromeTapAction, parseRules, applyRulesToHtml,
         wordRangeAtPoint, stripAuthorStyles, METHODS,
+        createSelectionGestureTracker, mergeLineRects,
     } =
         await import(pathToFileURL(ENGINE_MJS).href);
 
@@ -981,6 +982,137 @@ async function main() {
     });
     eq('degenerate cell metrics preserve the original width', degenerate.availableWidth, 326);
 
+
+    // ---- Selection gesture tracker (long-press self-drawn, double-tap lookup) ----
+
+    function trackerHarness(opts) {
+        const o = opts || {};
+        let clock = 1000;
+        let nextId = 1;
+        const timers = new Map();
+        const events = [];
+        let extendCalls = 0;
+        const tracker = createSelectionGestureTracker({
+            now: () => clock,
+            setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { at: clock + ms, fn }); return id; },
+            clearTimer: (id) => { timers.delete(id); },
+            selectWord: (x, y) => (o.selectWordOk === false ? false : true),
+            extendTo: () => { extendCalls++; return true; },
+            emit: (phase, point, reason) => { events.push({ phase, point, reason }); },
+        });
+        const advance = (ms) => {
+            const target = clock + ms;
+            for (;;) {
+                let earliest = null;
+                for (const [id, t] of timers) {
+                    if (t.at <= target && (!earliest || t.at < earliest.t.at)) earliest = { id, t };
+                }
+                if (!earliest) break;
+                timers.delete(earliest.id);
+                clock = earliest.t.at;
+                earliest.t.fn();
+            }
+            clock = target;
+        };
+        return { tracker, advance, events, extendCalls: () => extendCalls };
+    }
+
+    {
+        const h = trackerHarness();
+        h.tracker.touchStart(50, 60);
+        h.advance(150);
+        const r = h.tracker.touchEnd(50, 60);
+        eq('short tap does not start selection', h.events.length, 0);
+        eq('short tap reports tap for host delay gate', r.tap, true);
+    }
+
+    {
+        const h = trackerHarness();
+        h.tracker.touchStart(50, 60);
+        h.advance(420);
+        eq('long press emits start immediately (highlight + handles, no menu yet)', h.events.length, 1);
+        eq('long press start phase', h.events[0].phase, 'start');
+        eq('host receives no end/menu before finger release', h.events.filter((e) => e.phase === 'end').length, 0);
+        const m1 = h.tracker.touchMove(90, 60);
+        eq('drag extending consumes touchmove (preventDefault scroll/hub drag)', m1, true);
+        h.tracker.touchMove(130, 60);
+        eq('moving while selecting emits only updates, never end', h.events.filter((e) => e.phase === 'end').length, 0);
+        const endRes = h.tracker.touchEnd(130, 60);
+        eq('touchend after non-empty selection emits exactly one end', h.events.filter((e) => e.phase === 'end').length, 1);
+        eq('touchend result handled', endRes.handled, true);
+        check('extendTo was called during drag', h.extendCalls() === 2);
+    }
+
+    {
+        const h = trackerHarness();
+        h.tracker.touchStart(50, 60);
+        const consumed = h.tracker.touchMove(50, 110); // vertical scroll before 420ms
+        eq('moving before long-press threshold is not consumed (normal scroll)', consumed, false);
+        h.advance(600);
+        h.tracker.touchEnd(50, 110);
+        eq('scrolling never triggers selection', h.events.length, 0);
+    }
+
+    {
+        const h = trackerHarness();
+        h.tracker.touchStart(50, 60);
+        h.advance(50);
+        h.tracker.touchEnd(50, 60);
+        h.advance(100); // 100 ms gap < 280 ms interval
+        h.tracker.touchStart(52, 62);
+        h.advance(30);
+        const res = h.tracker.touchEnd(52, 62);
+        eq('double tap selects word and emits one doubleTap end', h.events.length, 1);
+        eq('double tap reason', h.events[0].reason, 'doubleTap');
+        eq('double tap handled', res.doubleTap, true);
+    }
+
+    {
+        const h = trackerHarness();
+        h.tracker.touchStart(50, 60);
+        h.tracker.touchEnd(50, 60);
+        h.advance(320); // too slow for double tap
+        h.tracker.touchStart(50, 60);
+        h.tracker.touchEnd(50, 60);
+        eq('two slow taps do not trigger double-tap selection', h.events.length, 0);
+    }
+
+    {
+        const h = trackerHarness({ selectWordOk: false });
+        h.tracker.touchStart(5, 5);
+        h.advance(500);
+        h.tracker.touchEnd(5, 5);
+        eq('long press on non-selectable target emits nothing', h.events.length, 0);
+    }
+
+    eq(
+        'selectionPayload keeps legacy shape without extra',
+        JSON.stringify(selectionPayload({ isCollapsed: false, toString: () => '词' }, 'c1')),
+        JSON.stringify({ excerpt: '词', cfi: 'c1' }),
+    );
+    eq(
+        'selectionPayload includes phase and reason when given',
+        JSON.stringify(selectionPayload({ isCollapsed: false, toString: () => '词' }, 'c1', { px: 5, py: 6 }, { phase: 'end', reason: 'doubleTap' })),
+        JSON.stringify({ excerpt: '词', cfi: 'c1', px: 5, py: 6, phase: 'end', reason: 'doubleTap' }),
+    );
+
+    {
+        const merged = mergeLineRects([
+            { left: 10, top: 100, right: 40, bottom: 120 },
+            { left: 40, top: 101, right: 90, bottom: 121 },
+            { left: 10, top: 140, right: 70, bottom: 160 },
+        ]);
+        eq('mergeLineRects merges inline fragments of the same line', merged.length, 2);
+        eq('merged first line spans both fragments', merged[0].right, 90);
+        eq('selectionGeometry is whitelisted and wired on engine', METHODS.includes('selectionGeometry'), true);
+        const hostOut = { results: [], onResult(id, payload, error) { this.results.push({ id, payload, error }); } };
+        await dispatch(engine, 'sel-g', 'selectionGeometry', [], hostOut);
+        await dispatch(engine, 'sel-e', 'selectionEdges', [], hostOut);
+        await dispatch(engine, 'sel-c', 'clearSelection', [], hostOut);
+        eq('selectionGeometry runs without unknown-method error', hostOut.results[0].error, null);
+        eq('selectionEdges runs without unknown-method error (regression fix)', hostOut.results[1].error, null);
+        eq('clearSelection runs without unknown-method error (regression fix)', hostOut.results[2].error, null);
+    }
 
     if (failures.length) {
         console.log(`\n${failures.length} failed, ${passed} passed`);
