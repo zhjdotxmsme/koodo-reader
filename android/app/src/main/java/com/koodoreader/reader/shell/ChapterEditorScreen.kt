@@ -27,12 +27,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.koodoreader.core.importer.BookCover
+import com.koodoreader.core.importer.EpubBook
 import com.koodoreader.core.importer.EpubChapterLoader
 import com.koodoreader.core.importer.EpubSpine
+import com.koodoreader.core.importer.EpubToc
 import com.koodoreader.core.importer.EpubWriter
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +61,6 @@ fun ChapterEditorDialog(
     onDismiss: () -> Unit,
     viewModel: LibraryViewModel,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val resolved = remember(bookKey) {
         ReaderFiles.resolveBookFile(
@@ -80,6 +81,9 @@ fun ChapterEditorDialog(
     var editingText by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
+    var originalAuthor by remember { mutableStateOf<String?>(null) }
+    var originalLanguage by remember { mutableStateOf<String?>(null) }
+    var originalCover by remember { mutableStateOf<BookCover?>(null) }
 
     LaunchedEffect(file) {
         val target = file ?: run {
@@ -89,13 +93,23 @@ fun ChapterEditorDialog(
         }
         runCatching {
             withContext(Dispatchers.IO) {
+                val parsed = EpubBook.parse(target)
+                originalAuthor = parsed.metadata.creator
+                originalCover = parsed.cover
+                originalLanguage = readLanguage(target)
                 EpubSpine.open(target).use { opened ->
                     hrefs = opened.chapters.map { it.href }
                     chapterIds = opened.chapters.mapIndexed { index, chapter ->
                         // Same id scheme EpubChapterLoader uses.
                         "idref:" + chapter.idref.ifBlank { "spine:$index" }
                     }
-                    labels = opened.chapters.map { it.href.substringAfterLast('/') }
+                    val tocByHref = EpubToc.parse(opened)
+                        .filter { it.href.isNotBlank() }
+                        .associateBy { it.href }
+                    labels = opened.chapters.map { chapter ->
+                        tocByHref[chapter.href]?.label
+                            ?: chapter.href.substringAfterLast('/')
+                    }
                 }
             }
         }.onFailure { loadError = it.message ?: it.javaClass.simpleName }
@@ -199,7 +213,15 @@ fun ChapterEditorDialog(
                                                 body = body,
                                             )
                                         }
-                                        EpubWriter.write(tmp, bookName, null, chapters)
+                                        EpubWriter.write(
+                                            tmp,
+                                            title = bookName,
+                                            author = originalAuthor,
+                                            chapters = chapters,
+                                            language = originalLanguage,
+                                            identifier = null,
+                                            cover = originalCover,
+                                        )
                                         val swapped =
                                             tmp.renameTo(target) || run {
                                                 tmp.copyTo(target, overwrite = true)
@@ -227,3 +249,12 @@ fun ChapterEditorDialog(
         }
     }
 }
+
+/** Read the first `dc:language` value from [file], if any. */
+private fun readLanguage(file: File): String? = runCatching {
+    EpubSpine.open(file).use { spine ->
+        val opf = spine.readTextResource(spine.opfHref) ?: return@use null
+        Regex("""<dc:language[^>]*>(.*?)</dc:language>""", RegexOption.IGNORE_CASE)
+            .find(opf)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+}.getOrNull()

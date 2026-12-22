@@ -21,7 +21,7 @@ import java.util.zip.ZipOutputStream
  *     supportedFormats 集合相等，CI 有 check-import-rules.js 守卫）里每一个
  *     格式都必须有归宿——漫画 / PDF / ReaderSessionFactory / CBR(岛)，
  *     不允许有格式"导得进来但打不开"；
- *  2. **路由一致性**：intent 路由对白名单里每个格式都判原生（除 CBR），
+ *  2. **路由一致性**：intent 路由对白名单里每个格式都判原生（CBR 回退到底兜岛），
  *     即外部打开与书架打开走同一条能读的路径；
  *  3. **端到端打开**：对可程序化构造夹具的格式，真实「文件 → 会话 → 分页」
  *     跑通并产出非空页（mobi/azw/azw3 的解析由 engine/mobi 的真实 calibre
@@ -61,13 +61,17 @@ class ReaderSessionFactoryTest {
     }
 
     @Test
-    fun `intent routing sends every importable format native and rejects cbr`() {
+    fun `intent routing sends every importable format native and routes cbr to island`() {
         assertEquals(
-            IntentRoutePolicy.Route.UNSUPPORTED,
+            IntentRoutePolicy.Route.ISLAND,
             IntentRoutePolicy.decide(null, "book.cbr"),
         )
         for (ext in BookRules.BOOK_EXTENSIONS) {
             val route = IntentRoutePolicy.decide(null, "book.$ext")
+            if (ext == "cbr") {
+                assertEquals(IntentRoutePolicy.Route.ISLAND, route)
+                continue
+            }
             assertTrue(
                 route != IntentRoutePolicy.Route.ISLAND,
                 "format $ext would fall to the island but has no island in the native APK",

@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -789,14 +791,18 @@ fun LibraryScreen(
                     )
                 }
             } else if (shelf.viewMode == "spine") {
-                // 书脊视图（D-SHELF-03）：每本书一根竖直书脊，厚度按字数映射
-                //（像真实书架），点击开书。厚度映射书脊的字符数（DB 已有的
-                // totalChars，稳定的每书测量值）。
+                // 书脊视图（D-SHELF-03）：每本书一根竖直书脊，厚度按真实字数比例
+                // 映射，标题竖排，底部带书架隔板线条。
                 val spineWidths = remember(groups) {
-                    groups.flatMap { g -> g.books }.associate { book ->
-                        val chars = book.totalChars ?: 0
-                        book.key to (36 + ((chars % 400_000) / 400_000f * 40f))
-                            .toInt().coerceIn(36, 76)
+                    val allBooks = groups.flatMap { it.books }
+                    val chars = allBooks.map { it.totalChars ?: 0 }
+                    val min = chars.minOrNull()?.toFloat() ?: 0f
+                    val max = chars.maxOrNull()?.toFloat() ?: min
+                    val range = (max - min).coerceAtLeast(1f)
+                    allBooks.associate { book ->
+                        val c = (book.totalChars ?: 0).toFloat()
+                        val width = 28f + ((c - min) / range) * 48f
+                        book.key to width.toInt().coerceIn(28, 76)
                     }
                 }
                 LazyVerticalGrid(
@@ -826,54 +832,14 @@ fun LibraryScreen(
                         }
                         itemsIndexed(group.books, key = { _, book -> book.key }) { _, book ->
                             val width = spineWidths[book.key] ?: 44
-                            val coverPainter = (rememberCoverState(book.cover, book.key, coverVersion)
-                                as? CoverState.Ready)?.painter
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable {
-                                        viewModel.markRecentOpened(book.key)
-                                        onOpenBook(book.key)
-                                    }
-                                    .padding(vertical = 6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(width.dp)
-                                        .height(140.dp)
-                                        .background(
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                                            RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (coverPainter != null) {
-                                        androidx.compose.foundation.Image(
-                                            painter = coverPainter,
-                                            contentDescription = book.name,
-                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Text(
-                                            book.name.orEmpty(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 3,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(4.dp),
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    book.name.orEmpty(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
-                            }
+                            SpineBookItem(
+                                name = book.name.orEmpty(),
+                                widthDp = width.dp,
+                                onClick = {
+                                    viewModel.markRecentOpened(book.key)
+                                    onOpenBook(book.key)
+                                },
+                            )
                         }
                     }
                 }
@@ -2282,6 +2248,57 @@ private fun EmptyLibraryHint(    message: String,
                 }
             }
         }
+    }
+}
+
+/**
+ * A single book rendered as a vertical spine (D-SHELF-03 polish).
+ *
+ * The title is rotated 90° counter-clockwise so it reads bottom-to-top,
+ * matching a real bookshelf. The spine width is already scaled by the
+ * caller to reflect the book's length.
+ */
+@Composable
+private fun SpineBookItem(
+    name: String,
+    widthDp: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            modifier = Modifier
+                .width(widthDp)
+                .height(152.dp)
+                .clip(shape)
+                .border(
+                    width = 0.5.dp,
+                    color = outlineColor,
+                    shape = shape,
+                )
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .width(140.dp)
+                    .graphicsLayer(rotationZ = -90f),
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Box(
+            modifier = Modifier
+                .width(widthDp + 4.dp)
+                .height(2.dp)
+                .background(outlineColor, RoundedCornerShape(1.dp)),
+        )
     }
 }
 

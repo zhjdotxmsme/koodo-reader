@@ -67,7 +67,7 @@ import kotlinx.coroutines.launch
  * Supported documents opened from other apps are imported atomically and opened
  * by book key in the native shell. Native comics use [ComicViewerActivity];
  * unknown formats retain the legacy `__koodoNative.openLocalFile` WebView path.
- * CBR/RAR is rejected before any import.
+ * CBR/RAR is routed to the WebView island instead of imported natively.
  */
 class MainActivity : Activity() {
 
@@ -309,7 +309,8 @@ class MainActivity : Activity() {
 
     /**
      * 漫画 → 原生漫画屏；其余原生支持格式 → 原子导入 + 按书键直达 READER。
-     * CBR/RAR 显式拒绝；只有无法识别的载荷保留旧 WebView 兜底岛。
+     * CBR/RAR 不原生，回退到底兜岛（若当前构建未打包兜底岛则提示）。
+     * 只有无法识别的载荷保留旧 WebView 兜底岛。
      */
     private fun routeIntent(uri: Uri, mimeType: String?) {
         when (

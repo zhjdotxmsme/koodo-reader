@@ -1,6 +1,7 @@
 package com.koodoreader.core.importer
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -19,7 +20,7 @@ class EpubWriterTest {
     lateinit var dir: File
 
     private val chapters = listOf(
-        EpubWriter.Chapter("第一章 起点", "第一段正文。\n第二段正文。"),
+        EpubWriter.Chapter("第一章 起点", "第一段正文。\n\n第二段正文。"),
         EpubWriter.Chapter("第二章 转折", "转折段。"),
     )
 
@@ -51,6 +52,57 @@ class EpubWriterTest {
     }
 
     @Test
+    fun `epub3 nav and ncx are both present`() {
+        ZipFile(write()).use { zip ->
+            assertNotNull(zip.getEntry("OEBPS/nav.xhtml"))
+            assertNotNull(zip.getEntry("OEBPS/toc.ncx"))
+            val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf"))
+                .use { it.readBytes().toString(Charsets.UTF_8) }
+            assertTrue(opf.contains("properties=\"nav\""))
+        }
+    }
+
+    @Test
+    fun `cover is written and declared as cover-image`() {
+        val coverBytes = "fake-cover".toByteArray(Charsets.UTF_8)
+        val out = File(dir, "with-cover.epub")
+        EpubWriter.write(
+            out,
+            title = "Cover Test",
+            author = null,
+            chapters = chapters,
+            cover = BookCover(coverBytes, "png"),
+        )
+        ZipFile(out).use { zip ->
+            val entry = zip.getEntry("OEBPS/cover.png")
+            assertNotNull(entry)
+            assertEquals(coverBytes.size.toLong(), entry!!.size)
+            val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf"))
+                .use { it.readBytes().toString(Charsets.UTF_8) }
+            assertTrue(opf.contains("properties=\"cover-image\""))
+        }
+    }
+
+    @Test
+    fun `language and identifier are preserved`() {
+        val out = File(dir, "meta.epub")
+        EpubWriter.write(
+            out,
+            title = "Meta",
+            author = "A",
+            chapters = chapters,
+            language = "zh-CN",
+            identifier = "urn:isbn:9781234567890",
+        )
+        ZipFile(out).use { zip ->
+            val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf"))
+                .use { it.readBytes().toString(Charsets.UTF_8) }
+            assertTrue(opf.contains("zh-CN"))
+            assertTrue(opf.contains("urn:isbn:9781234567890"))
+        }
+    }
+
+    @Test
     fun `epub spine reopens the written file with the full chapter list`() {
         val spine = EpubSpine.open(write())
         spine.use {
@@ -58,7 +110,7 @@ class EpubWriterTest {
             it.chapters.forEachIndexed { index, chapter ->
                 val html = it.readChapter(index).orEmpty()
                 assertTrue(html.contains(chapters[index].title), "chapter title in ${chapter.href}")
-                assertTrue(html.contains(chapters[index].body.split('\n').first()))
+                assertTrue(html.contains(chapters[index].body.split("\n\n").first()))
             }
         }
     }
@@ -75,7 +127,7 @@ class EpubWriterTest {
                 booksOut,
             )
         }
-                val record = outcome as? ImportOutcome.Success
+        val record = outcome as? ImportOutcome.Success
         assertTrue(record != null, "written epub must import cleanly")
         // record.path is the stored copy; on Windows it is an absolute path.
         val stored = File(record!!.record.path!!)

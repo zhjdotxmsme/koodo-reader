@@ -5,7 +5,7 @@ import org.junit.Test
 
 /**
  * P5-CBZ-5 + P8-F1 路由表测试（卡内验收 [3]：≥8 用例；本套件 14 项覆盖
- * 扩展名 / mime / octet-stream / CBR 拦截 / 未知回退 / 大小写与参数容差）。
+ * 扩展名 / mime / octet-stream / CBR 回退 / 未知回退 / 大小写与参数容差）。
  */
 class IntentRoutePolicyTest {
 
@@ -72,36 +72,36 @@ class IntentRoutePolicyTest {
         )
     }
 
-    // ------------------------------------------------ CBR / RAR 拦截
+    // ------------------------------------------------ CBR / RAR 回退兜底岛
 
     @Test
-    fun `cbr extension is rejected even with a comic mime`() {
+    fun `cbr extension falls back to island even with a comic mime`() {
         assertEquals(
-            IntentRoutePolicy.Route.UNSUPPORTED,
+            IntentRoutePolicy.Route.ISLAND,
             decide("application/vnd.comicbook-rar", "book.cbr"),
         )
     }
 
     @Test
-    fun `cbr mime is rejected without a useful filename`() {
+    fun `cbr mime falls back to island without a useful filename`() {
         assertEquals(
-            IntentRoutePolicy.Route.UNSUPPORTED,
+            IntentRoutePolicy.Route.ISLAND,
             decide("application/x-cbr", "download"),
         )
     }
 
     @Test
-    fun `rar mime is rejected`() {
+    fun `rar mime falls back to island`() {
         assertEquals(
-            IntentRoutePolicy.Route.UNSUPPORTED,
+            IntentRoutePolicy.Route.ISLAND,
             decide("application/x-rar-compressed", "book"),
         )
     }
 
     @Test
-    fun `provider display name rejects cbr behind an opaque content uri`() {
+    fun `provider display name routes cbr to island behind an opaque content uri`() {
         assertEquals(
-            IntentRoutePolicy.Route.UNSUPPORTED,
+            IntentRoutePolicy.Route.ISLAND,
             IntentRoutePolicy.decide(null, "book.cbr", "document-42"),
         )
     }
@@ -121,7 +121,7 @@ class IntentRoutePolicyTest {
     @Test
     fun `missing provider display name falls back to the uri segment`() {
         assertEquals(
-            IntentRoutePolicy.Route.UNSUPPORTED,
+            IntentRoutePolicy.Route.ISLAND,
             IntentRoutePolicy.decide(null, null, "book.cbr"),
         )
         assertEquals(

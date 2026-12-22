@@ -11,7 +11,8 @@ import com.koodoreader.core.importer.BookRules
  *  - PDF / EPUB / TXT / MD / MOBI / AZW(AZW3) / HTML(XHTML/XML) / MHTML /
  *    FB2 / DOCX → [Route.NATIVE_PDF]/[Route.NATIVE_SHELL]（导入管线进 Room +
  *    原生壳 READER，由格式分派到对应 ReaderSession）；
- *  - CBR/RAR → [Route.UNSUPPORTED]（不导入，也不进入旧 WebView）；
+ *  - CBR/RAR → [Route.ISLAND]（不原生，但 WebView 兜底岛可用 `libunrar` wasm 打开；
+ *    若当前构建未打包兜底岛，MainActivity 会给出明确提示）；
  *  - 无法识别 → [Route.ISLAND]（保留旧轨直到最终收口）。
  *
  * 判定顺序（与文件管理器的真实行为一致）：
@@ -42,7 +43,7 @@ object IntentRoutePolicy {
         /** 明确不支持的 CBR/RAR 载荷；不导入，也不投递到旧 WebView。 */
         UNSUPPORTED,
 
-        /** 兜底岛 WebView（仅无法识别的载荷）。 */
+        /** 兜底岛 WebView（CBR/RAR 与无法识别的载荷）。 */
         ISLAND,
     }
 
@@ -58,7 +59,7 @@ object IntentRoutePolicy {
         "application/vnd.comicbook-rar", // 注意：RAR 容器 mime 不代表可原生读 → 见下方拦截
     )
 
-    /** 明确不原生的容器（UnRAR 许可 + .so 16KB 对齐）——即使 mime 看起来像也不走原生。 */
+    /** 明确不原生的容器（UnRAR 许可 + .so 16KB 对齐）——回退到底兜岛渲染。 */
     private val ISLAND_ONLY_EXTS = setOf("cbr")
 
     /** 原生 PDF 屏已就绪（P3），扩展名 + mime 都认。 */
@@ -90,14 +91,14 @@ object IntentRoutePolicy {
         val name = fileName.orEmpty().lowercase()
         val ext = name.substringAfterLast('.', "")
 
-        if (ext in ISLAND_ONLY_EXTS) return Route.UNSUPPORTED
+        if (ext in ISLAND_ONLY_EXTS) return Route.ISLAND
         if (ext in COMIC_EXTS) return Route.NATIVE_COMIC
         if (ext in PDF_EXTS) return Route.NATIVE_PDF
         if (ext in NATIVE_SHELL_EXTS) return Route.NATIVE_SHELL
 
         val mime = mimeType.orEmpty().lowercase().substringBefore(';').trim()
-        // CBR/RAR 容器不是 engine:image 可读的漫画格式，必须显式拒绝。
-        if (mime == "application/x-cbr" || mime.contains("rar")) return Route.UNSUPPORTED
+        // CBR/RAR 容器不是 engine:image 可读的漫画格式，回退到底兜岛渲染。
+        if (mime == "application/x-cbr" || mime.contains("rar")) return Route.ISLAND
         if (mime in NATIVE_COMIC_MIMES) return Route.NATIVE_COMIC
         if (mime in NATIVE_PDF_MIMES) return Route.NATIVE_PDF
         if (mime in NATIVE_SHELL_MIMES) return Route.NATIVE_SHELL

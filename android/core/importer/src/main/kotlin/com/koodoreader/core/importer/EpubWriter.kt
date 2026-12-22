@@ -1,6 +1,11 @@
 package com.koodoreader.core.importer
 
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -11,18 +16,20 @@ import java.util.zip.ZipOutputStream
  *
  *  - `mimetype` — FIRST entry, **STORED (uncompressed)**, as EPUB requires;
  *  - `META-INF/container.xml` → points at the OPF;
- *  - `OEBPS/content.opf` — metadata + manifest (every chapter, the NCX) +
+ *  - `OEBPS/content.opf` — metadata + manifest (cover, nav, every chapter, the NCX) +
  *    a linear spine in chapter order;
+ *  - `OEBPS/nav.xhtml` — EPUB3 navigation document (`properties="nav"`);
  *  - `OEBPS/toc.ncx` — EPUB2 navigation, so the directory works everywhere;
+ *  - `OEBPS/cover.{ext}` — cover image, when one is supplied;
  *  - `OEBPS/chapter-N.xhtml` — one minimal XHTML per chapter, paragraphs split
- *    on newlines, XML-escaped.
+ *    on blank lines, XML-escaped.
  *
  * ## What it does NOT carry
  *
- * Images, stylesheets and fonts of a source book are not copied here: the
- * editor edits *text*, and the output is a clean text-only EPUB (the reader
- * renders it through the same text pipeline as any other book). Cover and
- * metadata are taken from the arguments.
+ * Author CSS, fonts and chapter images of a source book are not copied here:
+ * the editor edits *text*, and the output is a clean text-only EPUB (the reader
+ * renders it through the same text pipeline as any other book). Cover and core
+ * metadata are preserved when supplied.
  *
  * The result re-opens through the normal import pipeline and [EpubSpine] —
  * that round-trip is the acceptance test ([EpubWriterTest]).
@@ -34,26 +41,64 @@ object EpubWriter {
 
     /**
      * Writes [chapters] as a new EPUB to [out] (parents created).
+     *
      * @param author optional creator; omitted from the OPF when null/blank.
+     * @param language optional `dc:language` (e.g. "zh-CN"); defaults to "und".
+     * @param identifier optional stable identifier (ISBN/UUID); a random UUID
+     *   is generated when none is supplied.
+     * @param cover optional cover image; written into the manifest with
+     *   `properties="cover-image"`.
      */
-    fun write(out: File, title: String, author: String?, chapters: List<Chapter>) {
+    fun write(
+        out: File,
+        title: String,
+        author: String?,
+        chapters: List<Chapter>,
+        language: String? = null,
+        identifier: String? = null,
+        cover: BookCover? = null,
+    ) {
         require(chapters.isNotEmpty()) { "an EPUB needs at least one chapter" }
         out.parentFile?.mkdirs()
 
-        fun chapterHref(index: Int) = "chapter-${index + 1}.xhtml"
+        val lang = language?.takeIf { it.isNotBlank() } ?: "und"
+        val uid = identifier?.takeIf { it.isNotBlank() }
+            ?: "urn:uuid:${UUID.randomUUID()}"
+        val modified = utcNow()
 
-        val manifest = chapters.indices.joinToString("\n") { i ->
-            """    <item id="chapter${i + 1}" href="${chapterHref(i)}" media-type="application/xhtml+xml"/>"""
-        }
+        fun chapterHref(index: Int) = "chapter-${index + 1}.xhtml"
+        val coverHref = cover?.let { "cover.${it.extension}" }
+
+        val manifest = buildString {
+            coverHref?.let {
+                appendLine(
+                    """    <item id="cover" href="$it" media-type="${mediaTypeOf(cover.extension)}" properties="cover-image"/>""",
+                )
+            }
+            appendLine("""    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>""")
+            appendLine("""    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>""")
+            chapters.indices.forEach { i ->
+                appendLine(
+                    """    <item id="chapter${i + 1}" href="${chapterHref(i)}" media-type="application/xhtml+xml"/>""",
+                )
+            }
+        }.trimEnd()
+
         val spine = chapters.indices.joinToString("\n") { i ->
             """    <itemref idref="chapter${i + 1}"/>"""
         }
+
         val ncxPoints = chapters.indices.joinToString("\n") { i ->
             """    <navPoint id="nav${i + 1}" playOrder="${i + 1}">
       <navLabel><text>${escape(chapters[i].title)}</text></navLabel>
       <content src="${chapterHref(i)}"/>
     </navPoint>"""
         }
+
+        val navItems = chapters.indices.joinToString("\n") { i ->
+            """        <li><a href="${chapterHref(i)}">${escape(chapters[i].title)}</a></li>"""
+        }
+
         val creatorLine = author?.takeIf { it.isNotBlank() }
             ?.let { "\n    <dc:creator>${escape(it)}</dc:creator>" } ?: ""
 
@@ -65,14 +110,14 @@ object EpubWriter {
 </container>"""
 
         val opf = """<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="und">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="$lang">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="bookid">urn:koodo:${escape(title)}-${chapters.size}</dc:identifier>
+    <dc:identifier id="bookid">${escape(uid)}</dc:identifier>
     <dc:title>${escape(title)}</dc:title>$creatorLine
-    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <dc:language>$lang</dc:language>
+    <meta property="dcterms:modified">$modified</meta>
   </metadata>
   <manifest>
-    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
 $manifest
   </manifest>
   <spine toc="ncx">
@@ -82,12 +127,24 @@ $spine
 
         val ncx = """<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-  <head><meta name="dtb:uid" content="urn:koodo:${escape(title)}-${chapters.size}"/></head>
+  <head><meta name="dtb:uid" content="${escape(uid)}"/></head>
   <docTitle><text>${escape(title)}</text></docTitle>
   <navMap>
 $ncxPoints
   </navMap>
 </ncx>"""
+
+        val nav = """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="$lang">
+<head><title>${escape(title)}</title></head>
+<body>
+  <nav epub:type="toc">
+    <ol>
+$navItems
+    </ol>
+  </nav>
+</body>
+</html>"""
 
         out.parentFile?.mkdirs()
         ZipOutputStream(out.outputStream()).use { zos ->
@@ -116,29 +173,56 @@ $ncxPoints
             zos.write(ncx.toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
+            zos.putNextEntry(ZipEntry("OEBPS/nav.xhtml"))
+            zos.write(nav.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            coverHref?.let {
+                zos.putNextEntry(ZipEntry("OEBPS/$it"))
+                zos.write(cover.bytes)
+                zos.closeEntry()
+            }
+
             chapters.forEachIndexed { i, chapter ->
                 zos.putNextEntry(ZipEntry("OEBPS/${chapterHref(i)}"))
-                zos.write(chapterXhtml(chapter.title, chapter.body).toByteArray(Charsets.UTF_8))
+                zos.write(chapterXhtml(chapter.title, chapter.body, lang).toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
         }
     }
 
-    /** Minimal XHTML for one chapter: the title as an h1, paragraphs from lines. */
-    private fun chapterXhtml(title: String, body: String): String {
-        val paragraphs = body.split('\n')
+    /** Minimal XHTML for one chapter: the title as an h1, paragraphs split on blank lines. */
+    private fun chapterXhtml(title: String, body: String, language: String): String {
+        val paragraphs = body.split(Regex("\n\r?\n"))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n") { "  <p>${escape(it)}</p>" }
             .ifEmpty { "  <p></p>" }
         return """<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="und">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="$language">
 <head><title>${escape(title)}</title></head>
 <body>
   <h1>${escape(title)}</h1>
 $paragraphs
 </body>
 </html>"""
+    }
+
+    /** Media type for a cover extension. */
+    private fun mediaTypeOf(extension: String): String = when (extension.lowercase(Locale.ROOT)) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "svg" -> "image/svg+xml"
+        "webp" -> "image/webp"
+        else -> "image/jpeg"
+    }
+
+    /** Current UTC timestamp in EPUB `dcterms:modified` format. */
+    private fun utcNow(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
     }
 
     /** XML escape for element text and attribute values. */
