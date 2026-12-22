@@ -15,6 +15,8 @@
 //   search(query)            -> JSON string: [{ pageNumber, hits: [{ rects,
 //                                 text }] }]  (shape consumed by
 //                                 engine:pdf PdfSearchEngine.parseHits)
+//   pageText(pageNumber)     -> plain text of one page (search/copy support)
+//   thumbnail(pageNumber, widthPx?) -> base64 PNG at a small width
 //   outline()                -> JSON string: [{ title, pageNumber, children }]
 //                                 (shape consumed by OutlineResolver.resolve)
 //   selectedRect()           -> null (see "Not supported" below)
@@ -292,6 +294,67 @@ export function createPdfEngine(options) {
     }
 
     /**
+     * Extract the plain text of one page (1-based) for copying and
+     * search-result snippets. Lines are grouped by approximate baseline (same
+     * heuristic as reflowHtml, without the HTML wrapper); an image-only
+     * (scanned) page yields an empty string rather than throwing.
+     */
+    async function pageText(pageNumber) {
+        const d = requireDoc();
+        const n = Number(pageNumber);
+        if (!(n >= 1 && n <= d.numPages)) {
+            throw new Error('page out of range: ' + pageNumber);
+        }
+        const page = await d.getPage(n);
+        const content = await page.getTextContent();
+        const items = (content && content.items) || [];
+        const sorted = items
+            .filter((item) => item && String(item.str || '').trim())
+            .slice()
+            .sort((a, b) => {
+                const ya = (a.transform && a.transform[5]) || 0;
+                const yb = (b.transform && b.transform[5]) || 0;
+                if (yb !== ya) return yb - ya;
+                const xa = (a.transform && a.transform[4]) || 0;
+                const xb = (b.transform && b.transform[4]) || 0;
+                return xa - xb;
+            });
+        const lines = [];
+        let currentY = null;
+        let bucket = [];
+        const flush = () => {
+            if (bucket.length) lines.push(bucket.join(' '));
+            bucket = [];
+        };
+        for (const item of sorted) {
+            const str = String(item.str || '').trim();
+            const y = (item.transform && item.transform[5]) || 0;
+            if (currentY === null) {
+                currentY = y;
+                bucket = [str];
+            } else if (Math.abs(y - currentY) <= 2.5) {
+                bucket.push(str);
+            } else {
+                flush();
+                currentY = y;
+                bucket = [str];
+            }
+        }
+        flush();
+        return lines.join('\n');
+    }
+
+    /**
+     * Low-resolution page preview for the thumbnail strip. Delegates to the
+     * same raster path as renderPage (so crop/scale behaviour matches), with
+     * the width clamped to a thumbnail-friendly range.
+     */
+    async function thumbnail(pageNumber, widthPx) {
+        const wanted = Math.max(40, Math.min(320, Number(widthPx) || 120));
+        return renderPage(pageNumber, wanted, 0);
+    }
+
+    /**
      * Resolve the outline tree to `{title, pageNumber, children}` with
      * **1-based** page numbers, resolving pdf.js's `dest` (a name or a raw
      * `[pageRef, ...]` array) through the document proxy — the Kotlin
@@ -363,6 +426,8 @@ export function createPdfEngine(options) {
         open,
         renderPage,
         reflowHtml,
+        pageText,
+        thumbnail,
         search,
         outline,
         selectedRect,
@@ -379,6 +444,8 @@ export const METHODS = [
     'open',
     'renderPage',
     'reflowHtml',
+    'pageText',
+    'thumbnail',
     'search',
     'outline',
     'selectedRect',

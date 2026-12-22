@@ -54,12 +54,17 @@ object TextLineRenderer {
         stretchPx: Float = 0f,
         wordGaps: Int = 0,
         ideographGaps: Int = 0,
+        fallback: com.koodoreader.reader.shell.FontFallbackResolver? = null,
     ) {
         if (text.isEmpty()) return
-        if (letterSpacingPx == 0f && stretchPx == 0f) {
+        if (letterSpacingPx == 0f && stretchPx == 0f && fallback == null) {
             canvas.drawText(text, x, baselineY, paint)
             return
         }
+
+        // One scratch paint for the whole line; only its typeface changes per
+        // character, so per-char fallback costs no allocation.
+        val runPaint = if (fallback != null) Paint(paint) else paint
 
         // How much extra space each gap receives.
         val gapCount = when {
@@ -101,9 +106,12 @@ object TextLineRenderer {
                 }
                 if (isGap) cursor += perGapStretch
             }
+            if (fallback != null) {
+                runPaint.typeface = fallback.resolveChar(text[i], paint.typeface)
+            }
             val ch = text[i].toString()
-            canvas.drawText(ch, cursor, baselineY, paint)
-            cursor += paint.measureText(ch)
+            canvas.drawText(ch, cursor, baselineY, runPaint)
+            cursor += runPaint.measureText(ch)
         }
     }
 

@@ -6,8 +6,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,18 +31,36 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import com.koodoreader.core.designsystem.MotionTokens
 import com.koodoreader.core.designsystem.SizeTokens
 import com.koodoreader.core.designsystem.SpaceTokens
 import com.koodoreader.core.ui.component.koodoPressScale
 import com.koodoreader.core.ui.theme.KoodoMotion
 import com.koodoreader.reader.R
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.delay
 
 object ReaderColorTokens {
     /**
@@ -181,6 +202,84 @@ fun ReaderBottomProgress(
                 Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 actions()
             }
+        }
+    }
+}
+
+/**
+ * Clock + battery status for the reader footer.
+ *
+ * The reader chrome is a Compose overlay (not the page Canvas), so this is a
+ * composable rather than a `View`/`onDraw` implementation: it keeps the
+ * status text crisp at any density and follows the theme automatically.
+ * The battery is read from the sticky `ACTION_BATTERY_CHANGED` broadcast on
+ * the same 30 s tick as the clock, so no receiver has to be registered or
+ * unregistered with the lifecycle.
+ */
+@Composable
+fun ReaderStatusFooter(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val formatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    var clock by remember { mutableStateOf(formatter.format(Date())) }
+    var battery by remember { mutableStateOf(batteryPercent(context)) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            clock = formatter.format(Date())
+            battery = batteryPercent(context)
+            delay(30_000L)
+        }
+    }
+
+    Row(
+        modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(clock, style = MaterialTheme.typography.labelSmall)
+        battery?.let { percent ->
+            BatteryGlyph(percent)
+            Text("$percent%", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+/** Sticky battery broadcast; `null` when the platform does not report it. */
+private fun batteryPercent(context: Context): Int? {
+    val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        ?: return null
+    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+    if (level < 0 || scale <= 0) return null
+    return (level * 100 / scale).coerceIn(0, 100)
+}
+
+/** A 20×10 dp battery outline with a proportional fill. */
+@Composable
+private fun BatteryGlyph(percent: Int, modifier: Modifier = Modifier) {
+    val color = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier.size(width = 20.dp, height = 10.dp)) {
+        val stroke = 1.dp.toPx()
+        val tipWidth = 2.dp.toPx()
+        val bodyWidth = size.width - tipWidth - stroke
+        drawRoundRect(
+            color = color,
+            size = Size(bodyWidth, size.height),
+            cornerRadius = CornerRadius(2.dp.toPx()),
+            style = Stroke(stroke),
+        )
+        drawRect(
+            color = color,
+            topLeft = Offset(bodyWidth + stroke, size.height * 0.3f),
+            size = Size(tipWidth, size.height * 0.4f),
+        )
+        val fillWidth = (bodyWidth - stroke * 3) * (percent / 100f)
+        if (fillWidth > 0f) {
+            drawRect(
+                color = color,
+                topLeft = Offset(stroke * 1.5f, stroke * 1.5f),
+                size = Size(fillWidth, size.height - stroke * 3),
+            )
         }
     }
 }

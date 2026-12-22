@@ -40,6 +40,8 @@ fun TextScrollView(
     onLongPressLine: ((LayoutLine, Offset) -> Unit)? = null,
     /** Reports the first visible line's layout-y on every scroll (P0-7 scroll follow). */
     onScrollTopPx: (Float) -> Unit = {},
+    typeface: android.graphics.Typeface? = null,
+    fallback: com.koodoreader.reader.shell.FontFallbackResolver? = null,
 ) {
     val lines = view.layout.lines
     val density = LocalDensity.current
@@ -98,6 +100,8 @@ fun TextScrollView(
                     sidemarkColor = sidemarkColors[line.blockIndex],
                     rtl = layoutDirection == LayoutDirection.Rtl,
                     pageWidthPx = size.width,
+                    typeface = typeface,
+                    fallback = fallback,
                 )
             }
         }

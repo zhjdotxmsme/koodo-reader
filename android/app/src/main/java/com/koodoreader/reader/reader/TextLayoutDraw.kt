@@ -47,6 +47,8 @@ internal object TextLayoutDraw {
         sidemarkColor: Long? = null,
         rtl: Boolean = false,
         pageWidthPx: Float = scope.size.width,
+        typeface: android.graphics.Typeface? = null,
+        fallback: com.koodoreader.reader.shell.FontFallbackResolver? = null,
     ) {
         val canvas = scope.drawContext.canvas.nativeCanvas
         if (line.imageSrc != null && line.text.isEmpty()) {
@@ -98,6 +100,7 @@ internal object TextLayoutDraw {
         val paint = paintFor(line.fontSizePx).apply {
             color = textColor.toArgb()
             textSize = line.fontSizePx
+            this.typeface = typeface
         }
         // Drawn through the shared renderer so the glyphs land exactly where
         // the engine measured them: the same letter spacing, and the same
@@ -112,6 +115,7 @@ internal object TextLayoutDraw {
             stretchPx = line.justifyStretchPx,
             wordGaps = line.wordGaps,
             ideographGaps = line.ideographGaps,
+            fallback = fallback,
         )
     }
 }

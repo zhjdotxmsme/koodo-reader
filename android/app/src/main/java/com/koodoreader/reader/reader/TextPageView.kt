@@ -41,6 +41,8 @@ fun TextPageView(
     sidemarkColors: Map<Int, Long> = emptyMap(),
     pageImages: Map<String, Bitmap?> = emptyMap(),
     onLongPressLine: ((LayoutLine, Offset) -> Unit)? = null,
+    typeface: android.graphics.Typeface? = null,
+    fallback: com.koodoreader.reader.shell.FontFallbackResolver? = null,
 ) {
     val lines = remember(view.layout, view.page) {
         view.layout.lines.filter { it.page == view.page }
@@ -120,6 +122,8 @@ fun TextPageView(
                 sidemarkColor = sidemarkColors[line.blockIndex],
                 rtl = readerLayoutDirection == LayoutDirection.Rtl,
                 pageWidthPx = size.width,
+                typeface = typeface,
+                fallback = fallback,
             )        }
     }
 }

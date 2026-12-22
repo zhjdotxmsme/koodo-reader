@@ -195,6 +195,7 @@ import com.koodoreader.reader.shell.ReaderChromeRevealStrip
 import com.koodoreader.reader.shell.ReaderChromeViewModel
 import com.koodoreader.reader.shell.ReaderFiles
 import com.koodoreader.reader.shell.ReaderHrefJump
+import com.koodoreader.reader.shell.ReaderStatusFooter
 import com.koodoreader.reader.shell.ReaderPageGesture
 import com.koodoreader.reader.shell.ReaderGestureCodec
 import com.koodoreader.reader.shell.ReaderGestureMetrics
@@ -369,6 +370,9 @@ fun NativeEpubScreen(
     // 30%-alpha yellow over a near-black page is nearly invisible, so the
     // dark-mode tint table is applied instead.
     val readerPageIsDark = readerScheme.background.luminance() < 0.5f
+    // One resolver for both pagination and drawing, so a glyph that falls back
+    // during measurement is drawn with the same typeface.
+    val fontFallback = remember { com.koodoreader.reader.shell.SystemFallbackResolver() }
     DisposableEffect(featurePrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             features = featurePrefs.load()
@@ -378,8 +382,19 @@ fun NativeEpubScreen(
         onDispose { featurePrefs.unregister(listener) }
     }
     val format = book?.format?.lowercase()
-    val useFoliate = ReaderEnginePolicy.useFoliate(format, BuildConfig.READER_ENGINE)
-    val useNativeTextReader = ReaderEnginePolicy.useChapterLoaderCanvas(format, BuildConfig.READER_ENGINE)
+    // A pre-paginated EPUB (picture book / comic) must be rendered by the
+    // WebView track, which implements the author's fixed layout. The reflow
+    // engine can only approximate it, so it is the fallback, not the default.
+    val fixedLayoutEpub = remember(file, format) {
+        val epub = file
+        format == "epub" && epub != null && runCatching {
+            com.koodoreader.core.importer.EpubChapterLoader.layoutKindOf(epub) ==
+                com.koodoreader.core.importer.EpubLayoutKind.FIXED_LAYOUT
+        }.getOrDefault(false)
+    }
+    val useFoliate = ReaderEnginePolicy.useFoliate(format, BuildConfig.READER_ENGINE) || fixedLayoutEpub
+    val useNativeTextReader = !fixedLayoutEpub &&
+        ReaderEnginePolicy.useChapterLoaderCanvas(format, BuildConfig.READER_ENGINE)
     var chapterLoader by remember { mutableStateOf<ChapterLoader?>(null) }
     var nativeInitialLocation by remember { mutableStateOf(TextLocation("", 0)) }
     var nativeCurrentLocation by remember { mutableStateOf(TextLocation("", 0)) }
@@ -649,6 +664,7 @@ fun NativeEpubScreen(
                             AndroidTextMeasurer(
                                 density,
                                 FontManager.typefaceFor(context, features.fontKey.ifBlank { null }),
+                                fontFallback,
                             ),
                         ),
                         // The typography comes from one object, so the four
@@ -1709,8 +1725,21 @@ fun NativeEpubScreen(
             LinkAction.None -> {
                 val s = session ?: return
                 val hrefs = (0 until s.chapterCount).map { s.chapterHref(it) }
-                val idx = ReaderHrefJump.chapterIndex(href, hrefs)
-                if (idx != null) currentPage = s.pageOfChapter(idx) else openUri(href)
+                // Fragment-only hrefs ("#note1") need the chapter we are in.
+                val currentChapter = if (s is PagedDocumentSession) {
+                    s.chapterOf(currentPage)
+                } else {
+                    (0 until s.chapterCount)
+                        .lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
+                }
+                val target = ReaderHrefJump.resolve(href, hrefs, currentChapter)
+                if (target != null) {
+                    currentPage = target.fragment
+                        ?.let { s.pageOfAnchor(target.chapterIndex, it) }
+                        ?: s.pageOfChapter(target.chapterIndex)
+                } else {
+                    openUri(href)
+                }
             }
         }
     }
@@ -2063,6 +2092,7 @@ fun NativeEpubScreen(
                 },
                 label = progressLabel,
                 onClick = { showToc = true },
+                actions = { ReaderStatusFooter() },
             )
         },
     ) { _ ->
@@ -2553,6 +2583,7 @@ fun NativeEpubScreen(
                                 bionic = features.bionic,
                                 sidemarkColors = pageSidemarks,
                                 rtl = readerLayoutDirection == LayoutDirection.Rtl,
+                                fallback = fontFallback,
                             )
                         }
                         if (features.ruler) {
@@ -3197,7 +3228,10 @@ fun NativeEpubScreen(
                     ?.let(TocMappings::fromChapterDescriptors)
                     .orEmpty()
                 else -> session?.let { s ->
-                    TocMappings.fromSessionChapters(s.chapterCount) { s.chapterLabel(it) }
+                    // Native EPUB session: use the book's own multi-level TOC
+                    // (with CFIs) rather than a flat chapter list.
+                    if (s is EpubBookSession) s.tocFlatItems()
+                    else TocMappings.fromSessionChapters(s.chapterCount) { s.chapterLabel(it) }
                 }.orEmpty()
             }
             TocPanel(
@@ -3212,7 +3246,15 @@ fun NativeEpubScreen(
                             }
                         }
                         useNativeTextReader -> textReaderControl.jumpTo(TextLocation(item.id, 0))
-                        else -> session?.let { s -> currentPage = s.pageOfChapter(item.id.toInt()) }
+                        else -> session?.let { s ->
+                            val target = item.cfi?.let { s.pageForCfi(it) }
+                                ?: item.href?.let { href ->
+                                    (0 until s.chapterCount).firstOrNull { s.chapterHref(it) == href }
+                                        ?.let { s.pageOfChapter(it) }
+                                }
+                                ?: item.id.toIntOrNull()?.let { s.pageOfChapter(it) }
+                            if (target != null) currentPage = target
+                        }
                     }
                     showToc = false
                 },
@@ -3626,6 +3668,7 @@ private fun DrawScope.drawLayoutLine(
     bionic: Boolean = false,
     sidemarkColors: Map<Int, Long> = emptyMap(),
     rtl: Boolean = false,
+    fallback: com.koodoreader.reader.shell.FontFallbackResolver? = null,
 ) {
     // 高亮背景色（使用笔记存储的颜色，默认半透明黄）
     if (line.imageSrc == null) {
@@ -3710,6 +3753,7 @@ private fun DrawScope.drawLayoutLine(
             stretchPx = line.justifyStretchPx,
             wordGaps = line.wordGaps,
             ideographGaps = line.ideographGaps,
+            fallback = fallback,
         )
     }
 }

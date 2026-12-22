@@ -28,6 +28,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -41,11 +42,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -213,6 +218,7 @@ fun NativePdfScreen(
     }
 
     var showOutline by remember { mutableStateOf(false) }
+    var showThumbnails by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showOcr by remember { mutableStateOf(false) }
     var showPageMenu by remember { mutableStateOf(false) }
@@ -251,6 +257,7 @@ fun NativePdfScreen(
     BackHandler { onBack() }
     BackHandler(enabled = showChrome) { showChrome = false }
     BackHandler(enabled = showOutline) { showOutline = false }
+    BackHandler(enabled = showThumbnails) { showThumbnails = false }
     // 底部弹层（reflow 选区 / 页面菜单 / 批注）自身已注册更晚的 back 处理，这里兜底。
     BackHandler(enabled = showReflowSelection || showPageMenu || showBookAnnotations) {
         when {
@@ -1153,6 +1160,10 @@ fun NativePdfScreen(
     }
 
     if (showPageMenu) {
+        // Resolve locale strings in the composable scope: the TextButton
+        // onClick lambdas below are not @Composable and cannot call t().
+        val emptyText = t("The text is empty")
+        val copiedText = t("Copied")
         val sheetState = rememberModalBottomSheetState()
         ModalBottomSheet(
             onDismissRequest = { showPageMenu = false },
@@ -1177,6 +1188,33 @@ fun NativePdfScreen(
                 TextButton(
                     onClick = {
                         showPageMenu = false
+                        controller.loadPageText(state.page) { text ->
+                            if (text.isBlank()) {
+                                Toast.makeText(
+                                    context,
+                                    emptyText,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                clipboard.setText(AnnotatedString(text))
+                                Toast.makeText(context, copiedText, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = state.pageCount > 0,
+                    modifier = Modifier.fillMaxWidth().koodoPressScale(),
+                ) { Text(t("Copy page text")) }
+                TextButton(
+                    onClick = {
+                        showPageMenu = false
+                        showThumbnails = true
+                    },
+                    enabled = state.pageCount > 0,
+                    modifier = Modifier.fillMaxWidth().koodoPressScale(),
+                ) { Text(t("Page thumbnails")) }
+                TextButton(
+                    onClick = {
+                        showPageMenu = false
                         controller.exportCurrentPage { file -> shareSnapshot(context, file) }
                     },
                     enabled = state.pageCount > 0 && !state.exporting,
@@ -1197,6 +1235,27 @@ fun NativePdfScreen(
                 onPick = { row ->
                     controller.openOutlineRow(row)
                     showOutline = false
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            )
+        }
+    }
+
+    if (showThumbnails) {
+        ReaderTocPage(
+            title = t("Page thumbnails"),
+            onBack = { showThumbnails = false },
+        ) { padding ->
+            PdfThumbnailStrip(
+                pageCount = state.pageCount,
+                currentPage = state.page,
+                thumbnails = controller.thumbnails,
+                onVisible = { page -> controller.loadThumbnail(page) },
+                onPick = { page ->
+                    controller.goTo(page)
+                    showThumbnails = false
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -1338,6 +1397,76 @@ private fun PasswordPrompt(error: Boolean, onSubmit: (String) -> Unit) {
             TextButton(onClick = { onSubmit(field) }, modifier = Modifier.koodoPressScale()) { Text(t("Enter password")) }
         },
     )
+}
+
+/**
+ * Page thumbnail strip: a 3-column grid of page previews. Thumbnails are
+ * loaded lazily as a page is composed/bound; tapping one jumps to that page.
+ * A page whose preview has not arrived yet shows its page number placeholder.
+ */
+@Composable
+private fun PdfThumbnailStrip(
+    pageCount: Int,
+    currentPage: Int,
+    thumbnails: Map<Int, ImageBitmap>,
+    onVisible: (Int) -> Unit,
+    onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(3),
+        modifier = modifier,
+        contentPadding = PaddingValues(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items((1..pageCount).toList(), key = { it }) { page ->
+            androidx.compose.runtime.LaunchedEffect(page) { onVisible(page) }
+            val isCurrent = page == currentPage
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPick(page) }
+                    .koodoPressScale(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp, max = 190.dp)
+                        .background(
+                            if (isCurrent) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val thumb = thumbnails[page]
+                    if (thumb != null) {
+                        Image(
+                            bitmap = thumb,
+                            contentDescription = "$page",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(4.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "$page",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    text = "$page",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+    }
 }
 
 @Composable

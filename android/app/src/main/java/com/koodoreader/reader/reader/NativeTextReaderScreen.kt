@@ -95,18 +95,19 @@ fun NativeTextReaderScreen(
 
     fun withTtsHighlight(colors: Map<Int, Long>): Map<Int, Long> =
         ttsHighlightBlock?.let { colors + (it to ttsHighlightColor) } ?: colors
-    val measurer = remember(density, fontKey) {
+    val readerTypeface = remember(context, fontKey) {
+        com.koodoreader.reader.shell.FontManager.typefaceFor(
+            context,
+            fontKey.ifBlank { null },
+        )
+    }
+    val fallbackResolver = remember { com.koodoreader.reader.shell.SystemFallbackResolver() }
+    val measurer = remember(density, fontKey, readerTypeface, fallbackResolver) {
         // Prefix memo: shaping probes many prefixes of the same block text;
         // without it every probe re-measures from character 0 (O(n²) for CJK).
         // The typeface is the reader's chosen font (this track used to ignore it).
         com.koodoreader.engine.layout.MemoizingTextMeasurer(
-            AndroidTextMeasurer(
-                density,
-                com.koodoreader.reader.shell.FontManager.typefaceFor(
-                    context,
-                    fontKey.ifBlank { null },
-                ),
-            ),
+            AndroidTextMeasurer(density, readerTypeface, fallbackResolver),
         )
     }
     val viewModel = remember(loader, measurer) {
@@ -291,6 +292,8 @@ fun NativeTextReaderScreen(
                                 // The old page is on its way out: it must not
                                 // turn the page itself.
                                 onPageTurn = { },
+                                typeface = readerTypeface,
+                                fallback = fallbackResolver,
                             )
                         }
                     },
@@ -332,6 +335,8 @@ fun NativeTextReaderScreen(
                             }
                         },
                         onToggleChrome = onToggleChrome,
+                        typeface = readerTypeface,
+                        fallback = fallbackResolver,
                     )
                     }
                 )
@@ -363,6 +368,8 @@ fun NativeTextReaderScreen(
                         onLineSelected(at)
                     },
                     onScrollTopPx = onScrollTopPx,
+                    typeface = readerTypeface,
+                    fallback = fallbackResolver,
                 )
             }
         }

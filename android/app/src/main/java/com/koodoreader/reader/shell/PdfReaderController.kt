@@ -4,6 +4,7 @@ import com.koodoreader.reader.AppLog
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
@@ -92,6 +93,12 @@ class PdfReaderController(
     var state by mutableStateOf(PdfReaderUiState())
         private set
 
+    // Thumbnail previews live in a snapshot map so the strip recomposes as
+    // each preview arrives without copying the whole UI state.
+    private val thumbnailMap = mutableStateMapOf<Int, ImageBitmap>()
+
+    val thumbnails: Map<Int, ImageBitmap> get() = thumbnailMap
+
     /** The engine page loads once per screen; retried only on failure. */
     private var bootstrapped = false
 
@@ -160,6 +167,8 @@ class PdfReaderController(
     fun close() {
         renderJob?.cancel()
         pageCache.clear()
+        thumbnailMap.clear()
+        thumbnailInFlight.clear()
         runCatching { bridge.close() }
     }
 
@@ -377,6 +386,45 @@ class PdfReaderController(
         goTo(hit.pageNumber)
     }
 
+    // ── page text + thumbnails ───────────────────────────────────────────────
+
+    /**
+     * Fetch the plain text of [page] (1-based) for copying / sharing.
+     * Runs the bridge call off the main thread; [onReady] gets the text (empty
+     * for a scanned / image-only page).
+     */
+    fun loadPageText(page: Int = state.page, onReady: (String) -> Unit) {
+        if (state.pageCount <= 0) return
+        val target = page.coerceIn(1, state.pageCount)
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { bridge.pageText(target) }.getOrNull().orEmpty()
+            }
+            onReady(text)
+        }
+    }
+
+    private val thumbnailInFlight = HashSet<Int>()
+
+    /**
+     * Load a small preview of [page] (1-based) for the thumbnail strip. Cached
+     * after the first decode; a failure leaves the thumb missing (the strip
+     * draws a placeholder) rather than surfacing an error.
+     */
+    fun loadThumbnail(page: Int, widthPx: Int = THUMBNAIL_WIDTH_PX) {
+        if (state.pageCount <= 0 || page !in 1..state.pageCount) return
+        if (thumbnailMap.containsKey(page) || !thumbnailInFlight.add(page)) return
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching {
+                    decode(bridge.thumbnail(page, widthPx))
+                }.getOrNull()
+            }
+            thumbnailInFlight.remove(page)
+            if (bitmap != null) thumbnailMap[page] = bitmap
+        }
+    }
+
     // ── snapshot export ──────────────────────────────────────────────────────
 
     /**
@@ -451,5 +499,8 @@ class PdfReaderController(
 
         /** Share exports are 2× the longest page side (print-quality without bloating the share). */
         const val EXPORT_WIDTH_PX = 2048
+
+        /** Thumbnail strip preview width (px). */
+        const val THUMBNAIL_WIDTH_PX = 120
     }
 }

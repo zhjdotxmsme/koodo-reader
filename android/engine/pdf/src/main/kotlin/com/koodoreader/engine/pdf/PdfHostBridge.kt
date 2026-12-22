@@ -51,6 +51,21 @@ interface PdfHostBridge {
     fun reflowHtml(pageNumber: Int, targetWidthPx: Int, fontScale: Float = 1f): String
 
     /**
+     * Plain text of one page (1-based) for copy/share and search snippets.
+     * Returns an empty string for an image-only (scanned) page; throws for a
+     * page outside `1..pageCount`.
+     */
+    fun pageText(pageNumber: Int): String = ""
+
+    /**
+     * Low-resolution preview of one page as encoded PNG bytes, used by the
+     * thumbnail strip. Default degrades to [renderPage] so a bridge that does
+     * not implement thumbnails still works.
+     */
+    fun thumbnail(pageNumber: Int, widthPx: Int = 120): ByteArray =
+        renderPage(pageNumber, widthPx.coerceIn(40, 320), 0)
+
+    /**
      * Run a forward-only text search. Returns the JSON shape consumed by
      * [PdfSearchEngine.parseHits]. Empty string when the document is not
      * open.

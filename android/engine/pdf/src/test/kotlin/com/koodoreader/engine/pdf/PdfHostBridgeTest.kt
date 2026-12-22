@@ -25,8 +25,12 @@ class PdfHostBridgeTest {
             return PdfHostBridge.OpenResult("deadbeef", 250, "1.7", 612f, 792f)
         }
 
-        override fun renderPage(pageNumber: Int, targetWidthPx: Int, cropMarginPx: Int): ByteArray =
-            nextRender
+        var lastRenderWidth: Int = -1
+
+        override fun renderPage(pageNumber: Int, targetWidthPx: Int, cropMarginPx: Int): ByteArray {
+            lastRenderWidth = targetWidthPx
+            return nextRender
+        }
 
         override fun reflowHtml(pageNumber: Int, targetWidthPx: Int, fontScale: Float): String =
             "<html><body>reflow</body></html>"
@@ -102,6 +106,26 @@ class PdfHostBridgeTest {
         )
         assertEquals(2, b.lastHighlights.size)
         assertEquals(5, b.lastHighlights[1].page)
+    }
+
+    @Test
+    fun pageTextDefaultsToEmpty() {
+        val b = FakeBridge()
+        assertEquals("", b.pageText(1))
+    }
+
+    @Test
+    fun thumbnailDefaultsToRenderPageAtClampedWidth() {
+        val b = FakeBridge()
+        val bytes = b.thumbnail(1, 120)
+        assertEquals(4, bytes.size)
+        assertEquals(120, b.lastRenderWidth)
+
+        // Out-of-range widths are clamped to the thumbnail-friendly range.
+        b.thumbnail(1, 5)
+        assertEquals(40, b.lastRenderWidth)
+        b.thumbnail(1, 9999)
+        assertEquals(320, b.lastRenderWidth)
     }
 
     @Test

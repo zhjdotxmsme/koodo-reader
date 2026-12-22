@@ -119,6 +119,17 @@ class PdfJsHostBridge(
 
     }
 
+    override fun pageText(pageNumber: Int): String =
+        runJs(method = "pageText", args = listOf(pageNumber.toString()))
+
+    override fun thumbnail(pageNumber: Int, widthPx: Int): ByteArray {
+        val raw = runJs(
+            method = "thumbnail",
+            args = listOf(pageNumber.toString(), widthPx.coerceIn(40, 320).toString()),
+        )
+        return android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+    }
+
     override fun search(query: String): String =
         runJs(
             method = "search",

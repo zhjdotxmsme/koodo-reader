@@ -19,16 +19,18 @@ import com.koodoreader.engine.layout.TextMeasurer
 class AndroidTextMeasurer(
     private val density: Float,
     fontFamily: android.graphics.Typeface? = null,
+    private val fallback: com.koodoreader.reader.shell.FontFallbackResolver =
+        com.koodoreader.reader.shell.SystemFallbackResolver(),
 ) : TextMeasurer {
 
     private val family: android.graphics.Typeface? = fontFamily
 
     /**
-     * Paint cache keyed by textSize. Measurement only ever READS the paint,
-     * so a shared instance stays deterministic while dropping the per-call
-     * Java + native allocation from the pagination hot path.
+     * Paint cache keyed by textSize + typeface. Measurement only ever READS
+     * the paint, so a shared instance stays deterministic while dropping the
+     * per-call Java + native allocation from the pagination hot path.
      */
-    private val paints = HashMap<Float, Paint>()
+    private val paints = HashMap<Pair<Float, android.graphics.Typeface?>, Paint>()
 
     override fun width(text: String, fontSizePx: Float, letterSpacingPx: Float): Float =
         runWidth(text, fontSizePx, letterSpacingPx)
@@ -53,23 +55,23 @@ class AndroidTextMeasurer(
      */
     private fun runWidth(text: String, fontSizePx: Float, letterSpacingPx: Float): Float {
         if (text.isEmpty()) return 0f
-        val p = paint(fontSizePx)
         var width = 0f
-        if (text.length == 1) {
-            width = p.measureText(text, 0, 1)
-        } else {
-            for (i in text.indices) {
-                width += p.measureText(text, i, i + 1)
-                if (i > 0) width += letterSpacingPx
-            }
+        for (i in text.indices) {
+            // Same fallback decision the renderer makes per character.
+            val typeface = fallback.resolveChar(text[i], family)
+            width += paint(fontSizePx, typeface).measureText(text, i, i + 1)
+            if (i > 0) width += letterSpacingPx
         }
         return width
     }
 
-    /** 缓存的 Paint（textSize 键）。测量期间只读共享实例，行为确定。 */
-    private fun paint(fontSizePx: Float): Paint = paints.getOrPut(fontSizePx) {
+    /** 缓存的 Paint（textSize + typeface 键）。测量期间只读共享实例，行为确定。 */
+    private fun paint(
+        fontSizePx: Float,
+        typeface: android.graphics.Typeface? = family,
+    ): Paint = paints.getOrPut(fontSizePx to typeface) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = family
+            this.typeface = typeface
             textSize = fontSizePx * density
             letterSpacing = 0f
         }

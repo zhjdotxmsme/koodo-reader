@@ -215,6 +215,37 @@ async function main() {
         check('reflowHtml rejects an out-of-range page', threw !== null && /out of range/.test(threw), String(threw));
     }
 
+    console.log('pdfengine: pageText / thumbnail');
+    {
+        const doc = makeDocument();
+        const pdfjs = makePdfjs(doc);
+        const canvas = makeCanvasFactory();
+        const engine = createPdfEngine({
+            pdfjsLib: pdfjs,
+            log: collector().log,
+            createCanvas: canvas.create,
+        });
+        await engine.open('http://127.0.0.1:1/__books__/x.pdf', '');
+        const text = await engine.pageText(1);
+        check('pageText returns the page text', text.indexOf('Hello World') >= 0, text);
+        // Items at different baselines become separate lines, top → bottom.
+        eq('pageText joins baseline groups as lines', text, 'Hello World\nbody text\nhello again');
+        const text2 = await engine.pageText(2);
+        eq('pageText reads the requested page', text2.trim(), 'Second page');
+        let threw = null;
+        try { await engine.pageText(9); } catch (e) { threw = e.message; }
+        check('pageText rejects an out-of-range page', threw !== null && /out of range/.test(threw), String(threw));
+
+        const thumb = await engine.thumbnail(1, 120);
+        eq('thumbnail returns bare base64', thumb, 'QUJD');
+        eq('thumbnail rasterises at the requested width', canvas.sizes[canvas.sizes.length - 1][0], 120);
+        // thumbnail reuses renderPage's aspect handling
+        eq('thumbnail keeps the page aspect ratio', canvas.sizes[canvas.sizes.length - 1][1], 160);
+        const tiny = await engine.thumbnail(2, 10);
+        eq('thumbnail clamps width to the minimum', canvas.sizes[canvas.sizes.length - 1][0], 40);
+        check('thumbnail returns a string', typeof tiny === 'string' && tiny.length > 0);
+    }
+
     console.log('pdfengine: search');
     {
         const doc = makeDocument();
