@@ -17,7 +17,7 @@ class TocViewModelTest {
             ChapterDescriptor("c2", "第二章 后续", 1, 10),
         )
 
-        override fun load(id: String): SpineItem =
+        override fun load(id: String, disableAuthorCss: Boolean) =
             SpineItem(0, "$id.xhtml", blocks = listOf(TextBlock.of("x", elementIndex = 0)))
 
         override fun close() = Unit

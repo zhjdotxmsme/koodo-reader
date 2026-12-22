@@ -25,7 +25,7 @@ class ChmChapterLoader(
             )
         }
 
-    override fun load(id: String): SpineItem {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         val index = document.chapters.indexOfFirst { it.id == id }
         require(index >= 0) { "unknown chapter id: $id" }
         val chapter = document.chapters[index]

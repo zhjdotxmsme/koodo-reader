@@ -46,6 +46,10 @@ dependencies {
     // matching the column the engine paginates for.
     implementation project(':core:designsystem')
 
+    // Coroutines/Flow for the PageEngine position/totalPages streams.
+    // Pure JVM module keeps this dependency Android-free.
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
+
     // Test only.
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

@@ -39,8 +39,20 @@ interface HtmlFlattener {
      * @param spineIndex the spine position (becomes [SpineItem.index])
      * @param href the spine item's href (becomes [SpineItem.href])
      * @param title optional spine title (e.g. from the OPF manifest)
+     * @param css author stylesheet text from outside the document
+     * @param disableAuthorCss if true, ignore [css] and all inline `style`
+     *   attributes; only structural tags (`h1..h6`, `p`, `li`, etc.) keep
+     *   their preset paragraph styles. This lets a hostile or unreadable
+     *   book fall back to plain text without losing headings/lists.
      */
-    fun flatten(html: String, spineIndex: Int = 0, href: String = "", title: String? = null): SpineItem
+    fun flatten(
+        html: String,
+        spineIndex: Int = 0,
+        href: String = "",
+        title: String? = null,
+        css: String = "",
+        disableAuthorCss: Boolean = false,
+    ): SpineItem
 
     companion object {
         /** Shared default instance (stateless — the tokenizer is per-call). */
@@ -53,12 +65,35 @@ interface HtmlFlattener {
  */
 class DefaultHtmlFlattener : HtmlFlattener {
 
-    override fun flatten(html: String, spineIndex: Int, href: String, title: String?): SpineItem =
-        SpineItem(index = spineIndex, href = href, title = title, blocks = blocks(html))
+    override fun flatten(
+        html: String,
+        spineIndex: Int,
+        href: String,
+        title: String?,
+        css: String,
+        disableAuthorCss: Boolean,
+    ): SpineItem =
+        SpineItem(index = spineIndex, href = href, title = title, blocks = blocks(html, css, disableAuthorCss))
 
-    /** Flatten markup to blocks (no spine wrapper). */
-    fun blocks(html: String): List<TextBlock> {
-        val cssRules = com.koodoreader.engine.layout.css.CssParser.parse(extractEmbeddedCss(html))
+    /**
+     * Flatten markup to blocks (no spine wrapper).
+     *
+     * @param css author stylesheet text from outside the document (e.g. the
+     *   OPF manifest's `text/css` items). It is cascaded before the chapter's
+     *   own `<style>` blocks, matching the usual `<link>`-then-`<style>` order.
+     * @param disableAuthorCss see [HtmlFlattener.flatten].
+     */
+    fun blocks(html: String, css: String = "", disableAuthorCss: Boolean = false): List<TextBlock> {
+        val cssRules = if (disableAuthorCss) {
+            emptyList()
+        } else {
+            com.koodoreader.engine.layout.css.CssParser.parse(
+                buildString {
+                    if (css.isNotBlank()) append(css).append('\n')
+                    append(extractEmbeddedCss(html))
+                },
+            )
+        }
         val out = ArrayList<TextBlock>()
         val tokenizer = HtmlTokenizer(html)
 
@@ -188,7 +223,7 @@ class DefaultHtmlFlattener : HtmlFlattener {
                                 tag = name,
                                 id = id,
                                 classes = classNames,
-                                inline = token.attrs["style"],
+                                inline = if (disableAuthorCss) null else token.attrs["style"],
                                 parentTags = tagStack.toList(),
                             )
                             val cascaded = com.koodoreader.engine.layout.css.CssCascade.styleFor(element, cssRules)

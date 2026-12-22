@@ -72,6 +72,8 @@ internal object FormatDetector {
         try {
             ZipInputStream(openStream()).use { zip ->
                 var epub = false
+                var containerXml = false
+                var opfEntry = false
                 var contentTypes = false
                 var wordDocument = false
                 var hasFiles = false
@@ -85,16 +87,24 @@ internal object FormatDetector {
                             val value = zip.readNBytes(128).toString(Charsets.US_ASCII).trim()
                             epub = value == BookFormat.EPUB.mime
                         }
+                        "META-INF/container.xml" -> containerXml = true
                         "[Content_Types].xml" -> contentTypes = true
                         "word/document.xml" -> wordDocument = true
                     }
+                    // Broken packagers omit `mimetype` or put it after other
+                    // entries. The OCF container descriptor and the OPF package
+                    // document are the structural markers of an EPUB.
+                    if (entry.name.endsWith(".opf", ignoreCase = true)) opfEntry = true
                     if (entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT) !in imageExtensions) {
                         imagesOnly = false
                     }
                 }
                 return when {
-                    epub -> BookFormat.EPUB
+                    // DOCX has an unambiguous OOXML marker pair; check it
+                    // before the EPUB structural markers so a stray `.opf`
+                    // entry inside a Word package cannot misclassify it.
                     contentTypes && wordDocument -> BookFormat.DOCX
+                    epub || containerXml || opfEntry -> BookFormat.EPUB
                     hasFiles && imagesOnly -> BookFormat.CBZ
                     else -> null
                 }

@@ -17,7 +17,7 @@ class WebChapterLoader private constructor(
         return listOf(ChapterDescriptor(id = "web:0", title = title, level = 1, charCount = chars))
     }
 
-    override fun load(id: String): SpineItem {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         require(id == "web:0") { "unknown chapter id: $id" }
         return SpineItem(index = 0, href = "web:0", blocks = blocks)
     }

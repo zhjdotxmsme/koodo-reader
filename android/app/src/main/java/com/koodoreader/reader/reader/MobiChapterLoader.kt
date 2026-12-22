@@ -33,12 +33,14 @@ class MobiChapterLoader(
             )
         }
 
-    override fun load(id: String): SpineItem {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         val slice = slices.firstOrNull { it.id == id }
             ?: throw IllegalArgumentException("unknown chapter id: $id")
         val blocks = HtmlFlattener.DEFAULT.flatten(
             html = slice.html,
             spineIndex = slice.order + 1,
+            css = book.stylesheets.joinToString("\n"),
+            disableAuthorCss = disableAuthorCss,
         ).blocks
         return SpineItem(
             index = slice.order,
@@ -54,7 +56,7 @@ class MobiChapterLoader(
         private val headingStart = Regex("""(?is)<h([12])\b[^>]*>""")
 
         private fun buildSlices(book: MobiBook): List<Slice> {
-            val html = book.text
+            val html = book.contentHtml
             val defaultTitle = book.metadata.title?.takeIf { it.isNotBlank() }
                 ?: book.pdbName.ifEmpty { "MOBI" }
             val headingMatches = headingStart.findAll(html).toList()

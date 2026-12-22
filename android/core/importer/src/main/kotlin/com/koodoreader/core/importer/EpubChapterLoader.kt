@@ -16,7 +16,8 @@ enum class EpubLayoutKind {
  */
 class EpubChapterLoader private constructor(
     private val spine: EpubSpine,
-    private val labels: Map<String, String>,
+    /** First TOC entry (label + depth) targeting each chapter href. */
+    private val tocByHref: Map<String, EpubToc.Entry>,
     val layoutKind: EpubLayoutKind,
 ) : ChapterLoader {
 
@@ -35,19 +36,35 @@ class EpubChapterLoader private constructor(
     }
     private val memoLock = Any()
 
+    /**
+     * Author stylesheets declared in the OPF manifest, concatenated in
+     * manifest order. Read lazily once per session: every chapter shares them,
+     * and re-reading CSS from the zip per chapter would defeat the memo.
+     */
+    private val bookCss: String by lazy {
+        spine.manifest.mapNotNull { item ->
+            val isCss = item.mediaType.equals("text/css", ignoreCase = true) ||
+                item.href.endsWith(".css", ignoreCase = true)
+            if (!isCss) return@mapNotNull null
+            spine.readTextResource(item.href)
+        }.joinToString("\n")
+    }
+
     override fun descriptors(): List<ChapterDescriptor> =
         spine.chapters.mapIndexed { order, chapter ->
-            val label = labels[chapter.href.lowercase()] ?: chapter.href.substringAfterLast('/')
+            val tocEntry = tocByHref[chapter.href.lowercase()]
             ChapterDescriptor(
                 id = chapterId(order, chapter.idref),
-                title = label,
-                level = 1,
+                title = tocEntry?.label ?: chapter.href.substringAfterLast('/'),
+                // TOC depth drives the panel's indentation; a chapter without
+                // a TOC entry stays at the top level.
+                level = tocEntry?.level ?: 1,
                 charCount = 0,
             )
         }
 
-    override fun load(id: String): SpineItem = synchronized(memoLock) {
-        loadedChapters.getOrPut(id) {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem = synchronized(memoLock) {
+        loadedChapters.getOrPut(id + "\u0000" + disableAuthorCss) {
             val order = orderOf(id)
             val chapter = spine.chapters[order]
             chapterReads++
@@ -56,11 +73,13 @@ class EpubChapterLoader private constructor(
                 html = html,
                 spineIndex = order + 1,
                 href = chapter.href,
+                css = bookCss,
+                disableAuthorCss = disableAuthorCss,
             ).blocks
             SpineItem(
                 index = order,
                 href = chapter.href,
-                title = labels[chapter.href.lowercase()],
+                title = tocByHref[chapter.href.lowercase()]?.label,
                 blocks = blocks,
             )
         }
@@ -75,25 +94,37 @@ class EpubChapterLoader private constructor(
         fun open(file: File): EpubChapterLoader {
             val spine = EpubSpine.open(file)
             return try {
-                val labels = EpubToc.chapterLabels(spine)
-                val kind = layoutKindOf(spine)
-                if (kind == EpubLayoutKind.FIXED_LAYOUT) {
-                    spine.close()
-                    throw IllegalArgumentException("fixed-layout EPUB is not supported for reflow reading")
+                // First entry per href wins (a chapter repeat keeps its first
+                // TOC label/depth), matching EpubToc.chapterLabels semantics.
+                val tocByHref = LinkedHashMap<String, EpubToc.Entry>()
+                for (entry in EpubToc.parse(spine)) {
+                    if (entry.href.isBlank()) continue
+                    tocByHref.putIfAbsent(entry.href.lowercase(), entry)
                 }
-                EpubChapterLoader(spine, labels, kind)
+                val kind = layoutKindOf(spine)
+                // Fixed-layout books (picture books, comics) are allowed: the
+                // native path renders each spine item's images in order, while
+                // the WebView path honours the author's absolute layout. Only
+                // the latter is true fixed layout, so callers should prefer it
+                // when available (see [layoutKindOf]).
+                EpubChapterLoader(spine, tocByHref, kind)
             } catch (t: Throwable) {
                 spine.close()
                 throw t
             }
         }
 
-        private fun layoutKindOf(spine: EpubSpine): EpubLayoutKind {
-            val opf = spine.readResource(spine.opfHref)?.toString(Charsets.UTF_8).orEmpty()
-            val fixed = opf.contains("rendition:layout", ignoreCase = true) &&
-                opf.contains("pre-paginated", ignoreCase = true)
-            return if (fixed) EpubLayoutKind.FIXED_LAYOUT else EpubLayoutKind.REFLOWABLE
-        }
+        /**
+         * Cheap preflight for engine routing: reads the OPF only and closes
+         * the archive. Used to send fixed-layout EPUBs to the WebView track
+         * (which implements `pre-paginated` rendering) instead of the reflow
+         * engine.
+         */
+        fun layoutKindOf(file: File): EpubLayoutKind =
+            EpubSpine.open(file).use { layoutKindOf(it) }
+
+        private fun layoutKindOf(spine: EpubSpine): EpubLayoutKind =
+            if (spine.isFixedLayout) EpubLayoutKind.FIXED_LAYOUT else EpubLayoutKind.REFLOWABLE
 
         /** Chapters kept flattened (current + neighbours). */
         private const val MEMO_SIZE = 4

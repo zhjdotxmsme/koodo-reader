@@ -114,12 +114,13 @@ object ReaderTypography {
         columnGapPx = settings.columnGap * density,
         fontSizePx = settings.fontSize,
         lineHeightMultiple = settings.lineHeight,
-        // The engine takes one horizontal and one vertical margin, so the
-        // four independent margins are averaged per axis: the engine's page
-        // geometry is symmetric, and the four-way control is the reader's
-        // side of the same numbers.
-        marginHorizontalPx = settings.marginHorizontal * density,
-        marginVerticalPx = settings.marginVertical * density,
+        // The four independent margins reach the engine instead of being
+        // averaged: a reader can set e.g. a larger top margin for the status
+        // bar or a negative left margin for an edge-to-edge page.
+        marginTopPx = settings.marginTop * density,
+        marginRightPx = settings.marginRight * density,
+        marginBottomPx = settings.marginBottom * density,
+        marginLeftPx = settings.marginLeft * density,
         paraSpacingPx = if (settings.paragraphSpacing > 0f) {
             settings.paragraphSpacing * density
         } else {

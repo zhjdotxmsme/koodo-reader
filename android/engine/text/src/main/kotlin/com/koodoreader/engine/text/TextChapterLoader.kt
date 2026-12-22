@@ -25,7 +25,7 @@ class TextChapterLoader(
             )
         }
 
-    override fun load(id: String): SpineItem {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         val span = index.span(id)
         val start = span.byteStart + index.bomLength
         val text = decoder.decodeWindow(source, start, span.byteEnd)

@@ -19,7 +19,7 @@ class DocxChapterLoader(
         )
     }
 
-    override fun load(id: String): SpineItem {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         require(id == "docx:0") { "unknown chapter id: $id" }
         return SpineItem(index = 0, href = "docx:0", blocks = document.blocks)
     }

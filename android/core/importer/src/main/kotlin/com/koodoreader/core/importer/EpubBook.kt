@@ -106,7 +106,11 @@ object EpubBook {
 
     // ---- metadata ----------------------------------------------------------
 
-    private fun metadataOf(opfXml: String) = EpubMetadata(
+    /**
+     * OPF `dc:*` metadata. Shared with [EpubSpine] so the reader and the
+     * bookshelf read the same (entity-decoded, whitespace-collapsed) values.
+     */
+    internal fun metadataOf(opfXml: String) = EpubMetadata(
         title = valueOfElement(opfXml, "dc:title") ?: metaValueOf(opfXml, "dc:title")
             ?: valueOfElement(opfXml, "title"),
         creator = valueOfElement(opfXml, "dc:creator") ?: metaValueOf(opfXml, "dc:creator")

@@ -20,6 +20,8 @@ import java.nio.charset.Charset
 class TextWithOffsets(
     val text: String,
     val offsets: ByteToCharOffsets,
+    /** The decoded byte stream before charset decoding (KF8 FDST flows slice it). */
+    val raw: ByteArray = ByteArray(0),
 )
 
 /**

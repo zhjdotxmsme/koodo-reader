@@ -11,6 +11,7 @@ class NativeTextSession(
     private val loader: ChapterLoader,
     private val measurer: TextMeasurer,
     private val options: PaginatorOptions,
+    private val disableAuthorCss: Boolean = false,
 ) : AutoCloseable {
     lateinit var current: ReaderFrame
         private set
@@ -26,13 +27,17 @@ class NativeTextSession(
         }
         loader.descriptors().firstOrNull { it.id == location.chapterId }
             ?: throw IllegalArgumentException("Unknown chapter: ${location.chapterId}")
-        val chapter = loader.load(location.chapterId)
+        val chapter = loader.load(location.chapterId, disableAuthorCss)
         val document = EpubDocument(listOf(chapter))
         val tokens = LayoutTokens(
             viewportWidthPx = width,
             viewportHeightPx = height,
             marginHorizontalPx = options.marginHorizontalPx,
             marginVerticalPx = options.marginVerticalPx,
+            marginTopPx = options.marginTopPx,
+            marginRightPx = options.marginRightPx,
+            marginBottomPx = options.marginBottomPx,
+            marginLeftPx = options.marginLeftPx,
             columnGapPx = options.columnGapPx,
             fontSizePx = options.fontSizePx,
             lineHeightMultiple = options.lineHeightMultiple,

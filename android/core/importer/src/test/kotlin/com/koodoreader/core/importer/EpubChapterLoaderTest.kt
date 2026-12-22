@@ -44,6 +44,24 @@ class EpubChapterLoaderTest {
     }
 
     @Test
+    fun `external manifest stylesheet is applied to chapters`() {
+        val epub = multiChapterEpub(chapters = 1, css = "p { font-size: 32px; }")
+        EpubChapterLoader.open(epub).use { loader ->
+            val block = loader.load(loader.descriptors().first().id).blocks.first()
+            assertEquals(2f, block.style.fontSizeScale)
+        }
+    }
+
+    @Test
+    fun `fixed layout epub is reported and can be opened`() {
+        val epub = multiChapterEpub(chapters = 1, fixedLayout = true)
+        assertEquals(EpubLayoutKind.FIXED_LAYOUT, EpubChapterLoader.layoutKindOf(epub))
+        EpubChapterLoader.open(epub).use { loader ->
+            assertEquals(EpubLayoutKind.FIXED_LAYOUT, loader.layoutKind)
+        }
+    }
+
+    @Test
     fun `resource path cannot escape package`() {
         assertNull(EpubResourceLoader.resolve("OEBPS/ch1.xhtml", "../../outside.png"))
         assertEquals(
@@ -52,7 +70,11 @@ class EpubChapterLoaderTest {
         )
     }
 
-    private fun multiChapterEpub(chapters: Int): File {
+    private fun multiChapterEpub(
+        chapters: Int,
+        css: String? = null,
+        fixedLayout: Boolean = false,
+    ): File {
         val zip = File(dir, "many.epub")
         ZipOutputStream(zip.outputStream()).use { zos ->
             fun put(entry: String, content: String) {
@@ -71,15 +93,23 @@ class EpubChapterLoaderTest {
                 </container>""",
             )
             val manifest = buildString {
-                append("""<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata/><manifest>""")
+                append("""<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata>""")
+                if (fixedLayout) {
+                    append("""<meta property="rendition:layout">pre-paginated</meta>""")
+                }
+                append("""</metadata><manifest>""")
                 repeat(chapters) { i ->
                     append("""<item id="c$i" href="ch$i.xhtml" media-type="application/xhtml+xml"/>""")
+                }
+                if (css != null) {
+                    append("""<item id="style" href="style.css" media-type="text/css"/>""")
                 }
                 append("</manifest><spine>")
                 repeat(chapters) { i -> append("""<itemref idref="c$i"/>""") }
                 append("</spine></package>")
             }
             put("OEBPS/content.opf", manifest)
+            if (css != null) put("OEBPS/style.css", css)
             repeat(chapters) { i ->
                 put(
                     "OEBPS/ch$i.xhtml",

@@ -40,9 +40,28 @@ data class PaginatorOptions(
     val fontSizePx: Float = DesktopReaderConfig.FONT_SIZE_DEFAULT,
     /** Desktop `lineHeight` multiple (1…2, default 1.5). */
     val lineHeightMultiple: Float = DesktopReaderConfig.LINE_HEIGHT_DEFAULT,
-    /** Desktop `margin` in px (signed, −40…80). Applied on all four sides. */
+    /**
+     * Legacy symmetric horizontal margin in px (signed, −40…80).
+     *
+     * Kept for callers that only have one horizontal value; the four
+     * independent margins below default to this value.
+     */
     val marginHorizontalPx: Float = DesktopReaderConfig.MARGIN_DEFAULT,
+    /**
+     * Legacy symmetric vertical margin in px (signed, −40…80).
+     *
+     * Kept for callers that only have one vertical value; the four
+     * independent margins below default to this value.
+     */
     val marginVerticalPx: Float = DesktopReaderConfig.MARGIN_DEFAULT,
+    /** Top margin in px (signed, −40…80). */
+    val marginTopPx: Float = marginVerticalPx,
+    /** Right margin in px (signed, −40…80). */
+    val marginRightPx: Float = marginHorizontalPx,
+    /** Bottom margin in px (signed, −40…80). */
+    val marginBottomPx: Float = marginVerticalPx,
+    /** Left margin in px (signed, −40…80). */
+    val marginLeftPx: Float = marginHorizontalPx,
     /** Extra gap between paragraphs, in px. 0 keeps the book's own spacing. */
     val paraSpacingPx: Float = 0f,
     /**
@@ -181,7 +200,7 @@ class LayoutEngine(
 
         val columnWidth = tokens.columnWidthPx(options.columnsPerPage)
         val columnHeight = tokens.contentHeightPx
-        val topMargin = tokens.marginVerticalPx
+        val topMargin = tokens.marginTopPx
         val bottom = topMargin + columnHeight
         val EPS = 0.0001f
 

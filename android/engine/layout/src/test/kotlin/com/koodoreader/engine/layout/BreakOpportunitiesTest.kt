@@ -216,4 +216,37 @@ class BreakOpportunitiesTest {
         // Range [3, 5) is "  " (all whitespace) → keep end=5.
         assertEquals(5, trimTrailingWhitespace("abc  ", 3, 5))
     }
+
+    // ── kinsoku (避头尾) ────────────────────────────────────────────────────
+
+    @Test
+    fun `closing punctuation may not start a line`() {
+        // 你|好|，|世|界: the break between 好 and ， would start a line with ，.
+        assertArrayEquals(intArrayOf(1, 3, 4), breakEnds("你好，世界", WordBreak.NORMAL))
+    }
+
+    @Test
+    fun `opening bracket may not end a line`() {
+        // 你|好|（|世|界: the break between （ and 世 would end a line with （.
+        assertArrayEquals(intArrayOf(1, 2, 4), breakEnds("你好（世界", WordBreak.NORMAL))
+    }
+
+    @Test
+    fun `break-all still honours kinsoku`() {
+        val ends = breakEnds("好，", WordBreak.BREAK_ALL)
+        // End=1 would put ，at the line start; only the end-of-text break remains.
+        assertArrayEquals(intArrayOf(2), ends)
+    }
+
+    @Test
+    fun `trailing whitespace does not hide a prohibited line end`() {
+        // The shaper trims the space, so the line would still end with （.
+        assertArrayEquals(intArrayOf(1), breakEnds("好（ 世", WordBreak.NORMAL))
+    }
+
+    @Test
+    fun `surrogate pairs are never split`() {
+        val extB = "\uD840\uDC00" // U+20000, CJK Ext-B
+        assertArrayEquals(intArrayOf(1, 3, 4), breakEnds("a${extB}b", WordBreak.BREAK_ALL))
+    }
 }

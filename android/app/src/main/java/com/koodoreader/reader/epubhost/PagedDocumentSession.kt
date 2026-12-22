@@ -44,6 +44,13 @@ interface ReaderSession : AutoCloseable {
     /** Plain text of chapter [chapterOrder] (0-based), for full-text search. */
     fun chapterText(chapterOrder: Int): String = ""
 
+    /**
+     * Page showing the element with id [anchor] inside [chapterOrder], or
+     * `null` when the format/session cannot resolve anchors (or the id is
+     * unknown). Used by internal `chapter.xhtml#fragment` links.
+     */
+    fun pageOfAnchor(chapterOrder: Int, anchor: String): Int? = null
+
     /** Direct layout result for hit-testing / word selection (null for non-layout sessions). */
     fun layoutResult(): LayoutResult? = null
 }
@@ -152,6 +159,24 @@ class PagedDocumentSession private constructor(
     override fun chapterText(chapterOrder: Int): String =
         spine.getOrNull(chapterOrder)?.blocks?.joinToString("") { it.text } ?: ""
 
+    override fun pageOfAnchor(chapterOrder: Int, anchor: String): Int? {
+        val chapter = spine.getOrNull(chapterOrder) ?: return null
+        val block = chapter.blocks.firstOrNull { it.elementId == anchor } ?: return null
+        // LayoutPosition.spineIndex is 1-based (CFI spine step), chapterOrder is 0-based.
+        val layoutBlock = result.blocks.firstOrNull {
+            it.spineIndex == chapterOrder + 1 && it.elementIndex == block.elementIndex
+        } ?: return null
+        val target = layoutBlock.globalStart
+        return result.pages.indexOfFirst { page ->
+            page.columns.any { column ->
+                column.lines.any { line ->
+                    val b = result.blocks[line.blockIndex]
+                    target in (b.globalStart + line.start)..(b.globalStart + line.end)
+                }
+            }
+        }.takeIf { it >= 0 }
+    }
+
     override fun layoutResult(): LayoutResult = result
 
     override fun close() {}
@@ -215,6 +240,10 @@ class PagedDocumentSession private constructor(
                 lineHeightMultiple = options.lineHeightMultiple,
                 marginHorizontalPx = options.marginHorizontalPx,
                 marginVerticalPx = options.marginVerticalPx,
+                marginTopPx = options.marginTopPx,
+                marginRightPx = options.marginRightPx,
+                marginBottomPx = options.marginBottomPx,
+                marginLeftPx = options.marginLeftPx,
                 columnGapPx = options.columnGapPx,
                 paraSpacingPx = options.paraSpacingPx,
                 // CJK typography: justification, first-line indent and tracking

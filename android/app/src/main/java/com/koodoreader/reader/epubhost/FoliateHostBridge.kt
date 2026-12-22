@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit
 class FoliateHostBridge(
     context: Context,
     private val baseUrl: String,
-    private val eventSink: EventSink = EventSink.NONE,
+    private var eventSink: EventSink = EventSink.NONE,
 ) {
 
     private val webView: WebView = object : WebView(context) {
@@ -53,6 +53,11 @@ class FoliateHostBridge(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
+    }
+
+    /** Replace the event sink after construction. */
+    fun setEventSink(sink: EventSink) {
+        eventSink = sink
     }
 
     data class TocItem(

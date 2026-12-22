@@ -58,6 +58,47 @@ class EpubBookSession private constructor(
 
     override fun chapterText(chapterOrder: Int): String = pagedSession.chapterText(chapterOrder)
 
+    override fun pageOfAnchor(chapterOrder: Int, anchor: String): Int? =
+        pagedSession.pageOfAnchor(chapterOrder, anchor)
+
+    /**
+     * The EPUB's own multi-level directory (EPUB3 NAV / EPUB2 NCX), with
+     * nested `children` and a CFI per entry (chapter start, or the anchor's
+     * element when the id resolves). Empty when the book has no TOC.
+     */
+    fun tocItems(): List<com.koodoreader.core.importer.TocItem> {
+        // Reuse the parser's tree builder without re-opening the archive:
+        // EpubToc reads through the live spine handle.
+        val tree = com.koodoreader.core.importer.EpubToc.parseTree(spine)
+        val locator = com.koodoreader.core.importer.CfiLocator(spine)
+        var nextId = 0
+        fun convert(entries: List<com.koodoreader.core.importer.EpubToc.Entry>):
+            List<com.koodoreader.core.importer.TocItem> = entries.map { entry ->
+            com.koodoreader.core.importer.TocItem(
+                id = "toc-${nextId++}",
+                title = entry.label,
+                level = entry.level,
+                href = entry.href.takeIf { it.isNotBlank() },
+                cfi = locator.locate(entry.href, entry.fragment),
+                children = convert(entry.children),
+            )
+        }
+        return convert(tree)
+    }
+
+    /** Flat pre-order directory, each entry keeping its level. */
+    fun tocFlatItems(): List<com.koodoreader.core.importer.TocItem> {
+        val out = ArrayList<com.koodoreader.core.importer.TocItem>()
+        fun walk(nodes: List<com.koodoreader.core.importer.TocItem>) {
+            for (node in nodes) {
+                out.add(node.copy(children = emptyList()))
+                walk(node.children)
+            }
+        }
+        walk(tocItems())
+        return out
+    }
+
     override fun layoutResult() = pagedSession.layoutResult()
 
     override fun close() {

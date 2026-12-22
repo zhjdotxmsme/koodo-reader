@@ -110,8 +110,15 @@ enum class TextJustify {
 data class LayoutTokens(
     val viewportWidthPx: Float,
     val viewportHeightPx: Float,
+    /** Legacy symmetric horizontal margin; kept for callers that only know one value. */
     val marginHorizontalPx: Float = 0f,
+    /** Legacy symmetric vertical margin; kept for callers that only know one value. */
     val marginVerticalPx: Float = 0f,
+    /** Four independent margins (CSS order: top/right/bottom/left). */
+    val marginTopPx: Float = marginVerticalPx,
+    val marginRightPx: Float = marginHorizontalPx,
+    val marginBottomPx: Float = marginVerticalPx,
+    val marginLeftPx: Float = marginHorizontalPx,
     val fontSizePx: Float = DesktopReaderConfig.FONT_SIZE_DEFAULT,
     val lineHeightMultiple: Float = DesktopReaderConfig.LINE_HEIGHT_DEFAULT,
     val letterSpacingPx: Float = 0f,
@@ -167,8 +174,10 @@ data class LayoutTokens(
         // is what the desktop margin slider's negative range means (CSS margin
         // semantics). The content box itself is clamped to a positive width so
         // the engine can never divide by zero or produce a negative column.
-        require(marginHorizontalPx >= -viewportWidthPx / 2f) { "marginHorizontalPx out of range (was $marginHorizontalPx)" }
-        require(marginVerticalPx >= -viewportHeightPx / 2f) { "marginVerticalPx out of range (was $marginVerticalPx)" }
+        val horizontalSum = marginLeftPx + marginRightPx
+        val verticalSum = marginTopPx + marginBottomPx
+        require(horizontalSum > -viewportWidthPx) { "horizontal margins out of range (sum=$horizontalSum, viewport=$viewportWidthPx)" }
+        require(verticalSum > -viewportHeightPx) { "vertical margins out of range (sum=$verticalSum, viewport=$viewportHeightPx)" }
         // Tracking is signed (negative = tighter); the invariant that must
         // hold is the cell advance — font size + tracking — staying positive,
         // so shaping and column quantisation always have a positive step.
@@ -184,11 +193,11 @@ data class LayoutTokens(
 
     /** Text area inside the margins: the outer bound of a column. */
     val contentWidthPx: Float
-        get() = (viewportWidthPx - 2f * marginHorizontalPx).coerceAtLeast(1f)
+        get() = (viewportWidthPx - marginLeftPx - marginRightPx).coerceAtLeast(1f)
 
     /** Text area height inside the margins: the height of a page/column. */
     val contentHeightPx: Float
-        get() = (viewportHeightPx - 2f * marginVerticalPx).coerceAtLeast(1f)
+        get() = (viewportHeightPx - marginTopPx - marginBottomPx).coerceAtLeast(1f)
 
     /** Width of one column for a [columns]-wide page (CSS `column-count`). */
     fun columnWidthPx(columns: Int): Float {
@@ -227,9 +236,12 @@ data class LayoutTokens(
 
     /** Left edge of column [index] (0-based) on a [columns]-wide page. */
     fun columnLeftPx(index: Int, columns: Int): Float =
-        marginHorizontalPx +
+        marginLeftPx +
             columnInsetPx(columns) +
             index * (columnWidthPx(columns) + columnGapPx)
+
+    /** Top edge of the content box. */
+    val contentTopPx: Float get() = marginTopPx
 
     companion object {
         /**

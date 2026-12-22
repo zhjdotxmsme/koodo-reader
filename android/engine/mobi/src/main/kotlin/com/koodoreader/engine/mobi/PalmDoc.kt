@@ -178,4 +178,52 @@ object PalmDoc {
         while (end > 0 && record.byteAt(end - 1) == 0.toByte()) end--
         return end
     }
+
+    /**
+     * Removes the MOBI trailing entries described by the MOBI header's
+     * `trailingFlags` (offset 240), using the same algorithm as foliate /
+     * mobiunpack.
+     *
+     *  - bits `1..` set = number of trailing entries, each stored as a
+     *    variable-length quantity at the END of the record (the VLQ length
+     *    itself is not included in the value);
+     *  - bit 0 set = one extra multibyte trailing sequence whose length is
+     *    `(lastByte & 0x3) + 1`.
+     *
+     * Returns the input unchanged when `flags == 0` or the recorded lengths
+     * are not plausible (never throws; the parser's `textLength` bound is the
+     * final authority).
+     */
+    fun stripTrailingEntries(record: ByteArray, flags: Int): ByteArray {
+        if (flags == 0 || record.isEmpty()) return record
+        var end = record.size
+        var remaining = Integer.bitCount(flags ushr 1)
+        while (remaining-- > 0) {
+            val length = varLenFromEnd(record, end)
+            if (length <= 0 || length > end) return record.copyOf(end)
+            end -= length
+        }
+        if (flags and 1 != 0 && end > 0) {
+            val length = (record[end - 1].toInt() and 0x3) + 1
+            end = (end - length).coerceAtLeast(0)
+        }
+        return record.copyOf(end)
+    }
+
+    /**
+     * Decodes the VLQ at the end of `record[0..end)` (up to 4 bytes, the same
+     * window foliate's `getVarLenFromEnd` reads): continuation bits are the
+     * high bit; when a byte with the high bit set is seen the accumulator
+     * resets, so the last complete value wins.
+     */
+    private fun varLenFromEnd(record: ByteArray, end: Int): Int {
+        val from = maxOf(0, end - 4)
+        var value = 0
+        for (i in from until end) {
+            val byte = record[i].toInt() and 0xFF
+            if (byte and 0x80 != 0) value = 0
+            value = (value shl 7) or (byte and 0x7F)
+        }
+        return value
+    }
 }

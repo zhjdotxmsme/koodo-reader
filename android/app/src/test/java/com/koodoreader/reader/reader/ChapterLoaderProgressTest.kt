@@ -52,7 +52,7 @@ class ChapterLoaderProgressTest {
     ) : ChapterLoader {
         override fun descriptors(): List<ChapterDescriptor> = descriptors
 
-        override fun load(id: String): SpineItem =
+        override fun load(id: String, disableAuthorCss: Boolean) =
             SpineItem(index = 0, href = "$id.xhtml", blocks = listOf(TextBlock.of("abcd", 0)))
 
         override fun close() = Unit

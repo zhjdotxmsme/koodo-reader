@@ -33,8 +33,8 @@ class TextRulesChapterLoader(
         }.getOrDefault(emptyList())
     }
 
-    override fun load(id: String): SpineItem {
-        val item = inner.load(id)
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
+        val item = inner.load(id, disableAuthorCss)
         if (rules.isEmpty()) return item
         val blocks = item.blocks.map { block ->
             if (block.text.isEmpty()) {

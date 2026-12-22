@@ -43,7 +43,7 @@ class TextReaderViewModelLoaderLifecycleTest {
         override fun descriptors(): List<ChapterDescriptor> =
             listOf(ChapterDescriptor("c1", "One", 1, 5))
 
-        override fun load(id: String): SpineItem =
+        override fun load(id: String, disableAuthorCss: Boolean) =
             SpineItem(index = 0, href = "c1.xhtml", blocks = listOf(TextBlock.of("hello", elementIndex = 0)))
 
         override fun close() {

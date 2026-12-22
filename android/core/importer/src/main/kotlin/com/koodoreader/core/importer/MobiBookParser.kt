@@ -19,7 +19,12 @@ import java.io.File
  *
  * A DRM-protected book is refused with [ParseError.DRM_PROTECTED] rather than
  * being read as garbage: the text records are encrypted, and "decrypting"
- * them would produce a book full of noise.
+ * them would produce a book full of noise. The engine surfaces the explicit
+ * `ENCRYPTED` error code ([com.koodoreader.engine.mobi.DrmProtectedException]).
+ *
+ * KF8 (AZW3) books also expose their CSS flows and embedded fonts through
+ * `ParsedBook.resources` ([ResourceKind.STYLESHEET] / [ResourceKind.FONT]) so
+ * the style layer (module ⑤) can register them without re-parsing.
  */
 object MobiBookParser : BookParser {
 
@@ -49,8 +54,21 @@ object MobiBookParser : BookParser {
                     ),
                     spine = toc.map { it.id },
                     toc = toc,
-                    resources = emptyMap(),
-                    format = BookFormat.MOBI,
+                    // KF8 resources: CSS flows are stylesheets, decoded FONT
+                    // records are fonts. The type map lets the style layer
+                    // tell them apart without re-reading the file.
+                    resources = buildMap {
+                        book.stylesheets.forEachIndexed { i, _ ->
+                            put("style:$i", ResourceKind.STYLESHEET)
+                        }
+                        book.fonts.forEachIndexed { i, _ ->
+                            put("font:$i", ResourceKind.FONT)
+                        }
+                        book.resources.forEach { res ->
+                            put("image:${res.index}", ResourceKind.IMAGE)
+                        }
+                    },
+                    format = if (book.kf8) BookFormat.AZW3 else BookFormat.MOBI,
                     chapterCount = toc.size,
                 ),
             )

@@ -20,7 +20,7 @@ class Fb2ChapterLoader(
         )
     }
 
-    override fun load(id: String): SpineItem {
+    override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         require(id == "fb2:0") { "unknown chapter id: $id" }
         return SpineItem(index = 0, href = "fb2:0", blocks = document.blocks)
     }

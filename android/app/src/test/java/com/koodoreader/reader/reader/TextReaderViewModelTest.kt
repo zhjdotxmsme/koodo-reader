@@ -46,7 +46,7 @@ class TextReaderViewModelTest {
 
         override fun descriptors(): List<ChapterDescriptor> = descriptors
 
-        override fun load(id: String): SpineItem {
+        override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
             loaded += id
             val index = descriptors.indexOfFirst { it.id == id }
             require(index >= 0)

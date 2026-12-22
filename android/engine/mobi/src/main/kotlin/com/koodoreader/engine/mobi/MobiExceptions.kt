@@ -19,9 +19,21 @@ open class KoodoMobiException(message: String, cause: Throwable? = null) :
 class MalformedMobiException(message: String, cause: Throwable? = null) :
     KoodoMobiException(message, cause)
 
-/** `encryptionType != 0` — DRM protected, the text records are encrypted. */
+/**
+ * `encryptionType != 0` — DRM protected, the text records are encrypted.
+ *
+ * The spec requires the parser to surface an explicit `ENCRYPTED` failure
+ * instead of attempting to render garbage; [errorCode] carries that
+ * machine-readable marker and the message starts with it.
+ */
 class DrmProtectedException(val encryptionType: Int) :
-    KoodoMobiException("MobiCapture: DRM protected MOBI (encryptionType=$encryptionType)")
+    KoodoMobiException("ENCRYPTED: DRM protected MOBI (encryptionType=$encryptionType)") {
+    val errorCode: String get() = ERROR_CODE
+
+    companion object {
+        const val ERROR_CODE = "ENCRYPTED"
+    }
+}
 
 /**
  * Known-but-unimplemented compression, i.e. HUFF/CDIC (17480). PalmDOC (2) and

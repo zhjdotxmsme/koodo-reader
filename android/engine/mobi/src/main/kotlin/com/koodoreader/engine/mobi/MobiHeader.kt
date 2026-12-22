@@ -17,7 +17,11 @@ package com.koodoreader.engine.mobi
  * 108 firstImageRecord               112/116 huffRecordOffset / huffRecordCount
  * 128 EXTH flags (bit 0x40 = EXTH present)
  * 168/172 DRM offset / record count
+ * 192/196 KF8 FDST record / flow count
  * 224 KF8 boundary record index
+ * 240 trailing-entry flags
+ * 244 INDX record (NCX index)
+ * 248 KF8 FRAG index     252 KF8 SKEL index     260 KF8 guide index
  * ```
  * The EXTH block starts at `16 + headerLength`.
  */
@@ -51,6 +55,30 @@ data class MobiHeader(
     /** EXTH block window inside record 0, or `null` when absent/truncated. */
     val exthStart: Int?,
     val exthEnd: Int?,
+    /**
+     * Per-text-record trailing-entry flags (offset 240): bit 0 set means a
+     * variable-width multibyte trailing sequence, bits 1+ count the trailing
+     * entries stored after the decompressed payload. Zero for most MOBI6 files.
+     */
+    val trailingFlags: Int = 0,
+    /** KF8 FDST (flow table) record index, relative to [kf8Base]; null when absent. */
+    val fdstRecord: Int? = null,
+    /** Number of flows in the FDST record (including flow 0 = main HTML). */
+    val numFdst: Int = 0,
+    /** KF8 SKEL index record, relative to [kf8Base]; null when absent. */
+    val skelRecord: Int? = null,
+    /** KF8 FRAG index record, relative to [kf8Base]; null when absent. */
+    val fragRecord: Int? = null,
+    /** KF8 guide index record, relative to [kf8Base]; null when absent. */
+    val guideRecord: Int? = null,
+    /** KF8 INDX (NCX) record at offset 244; null when absent. */
+    val indxRecord: Int? = null,
+    /**
+     * Record index of this header inside the PalmDB. Non-zero for the KF8 half
+     * of a hybrid MOBI6/KF8 file: every record index in this header is
+     * relative to this base, exactly as KindleUnpack / foliate read it.
+     */
+    val kf8Base: Int = 0,
 ) {
     val charset: java.nio.charset.Charset
         get() = when (textEncoding) {
@@ -88,7 +116,8 @@ data class MobiHeader(
 
         const val BOUNDARY_MARKER = "BOUNDARY"
 
-        fun read(record0: ByteArray): MobiHeader {
+        /** Parses the MOBI header at the start of a record-0-like record. */
+        fun read(record0: ByteArray, kf8Base: Int = 0): MobiHeader {
             val r = ByteReader(record0)
             if (!r.matches(MAGIC_OFFSET, MAGIC)) {
                 throw MalformedMobiException("MobiCapture: record 0 has no MOBI header")
@@ -114,6 +143,16 @@ data class MobiHeader(
             val drmOffset = if (headerLength >= 172) r.u32AsInt(168) else -1
             val drmCount = if (headerLength >= 176) r.u32AsInt(172) else 0
             val kf8Boundary = if (headerLength >= 228) r.u32AsInt(224) else null
+            // Offsets below are from the MOBI magic (16) and include the 16-byte
+            // PalmDOC prefix already, i.e. record-relative (same convention as
+            // every field above — verified against calibre fixtures).
+            val trailingFlags = if (headerLength >= 228) r.u32AsInt(240) else 0
+            val fdst = if (headerLength >= 184) r.u32AsInt(192) else -1
+            val numFdst = if (headerLength >= 184) r.u32AsInt(196) else 0
+            val frag = if (headerLength >= 240) r.u32AsInt(248) else -1
+            val skel = if (headerLength >= 240) r.u32AsInt(252) else -1
+            val guide = if (headerLength >= 248) r.u32AsInt(260) else -1
+            val indx = if (headerLength >= 232) r.u32AsInt(244) else -1
 
             // EXTH block: right after 16 + headerLength.
             var exthStart: Int? = null
@@ -161,8 +200,19 @@ data class MobiHeader(
                 hasExth = exthStart != null,
                 exthStart = exthStart,
                 exthEnd = exthEnd,
+                trailingFlags = trailingFlags,
+                fdstRecord = fdst.takeIf { it in 1..MAX_RELATIVE_RECORD },
+                numFdst = numFdst.coerceAtLeast(0),
+                skelRecord = skel.takeIf { it in 1..MAX_RELATIVE_RECORD },
+                fragRecord = frag.takeIf { it in 1..MAX_RELATIVE_RECORD },
+                guideRecord = guide.takeIf { it in 1..MAX_RELATIVE_RECORD },
+                indxRecord = indx.takeIf { it in 1..MAX_RELATIVE_RECORD },
+                kf8Base = kf8Base,
             )
         }
+
+        /** Record indices in a KF8 header are relative and `0xFFFFFFFF` means absent. */
+        private const val MAX_RELATIVE_RECORD = 65_535
 
         /** 64 MB of text is already an absurd ebook. */
         const val MAX_TEXT_LENGTH = 64 * 1024 * 1024

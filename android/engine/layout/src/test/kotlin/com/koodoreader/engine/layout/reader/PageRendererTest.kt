@@ -97,7 +97,7 @@ class PageRendererTest {
         override fun descriptors(): List<ChapterDescriptor> =
             listOf(ChapterDescriptor(id = "ch-1", title = null, level = 1, charCount = text.length))
 
-        override fun load(id: String): SpineItem =
+        override fun load(id: String, disableAuthorCss: Boolean): SpineItem =
             SpineItem(index = 0, href = "ch-1.xhtml", blocks = listOf(TextBlock.of(text, elementIndex = 0)))
 
         override fun close() = Unit

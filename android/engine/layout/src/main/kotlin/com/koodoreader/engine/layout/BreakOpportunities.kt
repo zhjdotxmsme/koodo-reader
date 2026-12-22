@@ -48,8 +48,58 @@ fun isIdeograph(ch: Char): Boolean = when {
 }
 
 /**
+ * Characters that may not start a line (行首禁则 / kinsoku shori): closing
+ * brackets and quotes, sentence punctuation, small kana, iteration marks.
+ *
+ * The list is the CJK core of UAX #14's `CL`/`CP`/`EX`/`IS` classes plus the
+ * Japanese small-kana rule; it intentionally does not try to be the full table.
+ */
+fun isLineStartProhibited(ch: Char): Boolean = ch in LINE_START_PROHIBITED
+
+private val LINE_START_PROHIBITED: Set<Char> = setOf(
+    // ASCII / Latin punctuation.
+    ',', '.', '!', '?', ':', ';', ')', ']', '}',
+    // CJK & fullwidth punctuation.
+    '、', '。', '，', '．', '！', '？', '：', '；', '…', '‥', '・', 'ー', '～',
+    '）', '］', '｝', '〉', '》', '」', '』', '】', '〕', '〗', '〙', '〛',
+    '％', '‰', '℃', '°',
+    // Iteration marks.
+    '々', '〻', 'ゝ', 'ゞ', 'ヽ', 'ヾ',
+    // Small kana (Japanese line-start prohibition).
+    'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'っ', 'ゃ', 'ゅ', 'ょ', 'ゎ', 'ゕ', 'ゖ',
+    'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ッ', 'ャ', 'ュ', 'ョ', 'ヮ', 'ヵ', 'ヶ',
+)
+
+/**
+ * Characters that may not end a line (行尾禁则): opening brackets and quotes.
+ */
+fun isLineEndProhibited(ch: Char): Boolean = ch in LINE_END_PROHIBITED
+
+private val LINE_END_PROHIBITED: Set<Char> = setOf(
+    '(', '[', '{', '（', '［', '｛', '〈', '《', '「', '『', '【', '〔', '〖', '〘', '〚',
+)
+
+/**
+ * Whether breaking before `end` would violate kinsoku, looking past trailing
+ * whitespace on the line (the shaper trims it, so `"（ "` still ends with `（`).
+ */
+private fun isProhibitedBreak(text: String, end: Int): Boolean {
+    if (end <= 0 || end >= text.length) return false
+    // Never split a surrogate pair.
+    if (text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) return true
+    if (isLineStartProhibited(text[end])) return true
+    var prev = end - 1
+    while (prev > 0 && isCollapsibleWhitespace(text[prev])) prev--
+    return isLineEndProhibited(text[prev])
+}
+
+/**
  * All indices `e` at which a line **may end** (i.e. break *after* char `e - 1`),
  * in ascending order. `0` is never included: a line must be non-empty.
+ *
+ * Kinsoku (避头尾) is applied in every [WordBreak] mode, including
+ * [WordBreak.BREAK_ALL]: `break-all` relaxes *where* a break may occur but a
+ * browser still refuses to start a line with `。` or end one with `「`.
  */
 fun breakEnds(text: String, wordBreak: WordBreak): IntArray {
     when {
@@ -57,6 +107,8 @@ fun breakEnds(text: String, wordBreak: WordBreak): IntArray {
 
         wordBreak == WordBreak.BREAK_ALL ->
             return IntArray(text.length) { i -> i + 1 }
+                .filter { !isProhibitedBreak(text, it) }
+                .toIntArray()
 
         else -> {
             val out = ArrayList<Int>()
@@ -68,7 +120,7 @@ fun breakEnds(text: String, wordBreak: WordBreak): IntArray {
                         isIdeograph(before) && isIdeograph(text[i]) -> true
                     else -> false
                 }
-                if (breakable) out.add(i)
+                if (breakable && !isProhibitedBreak(text, i)) out.add(i)
             }
             return IntArray(out.size) { i -> out[i] }
         }

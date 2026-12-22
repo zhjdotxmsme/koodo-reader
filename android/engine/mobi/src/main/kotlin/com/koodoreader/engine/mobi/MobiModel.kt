@@ -28,11 +28,20 @@ object ExthType {
     const val SUBJECT = 105
     const val PUBLISHING_DATE = 106
     const val CONTRIBUTOR = 108
+    const val RIGHTS = 109
+    const val SOURCE = 112
+    const val ASIN = 113
     const val KF8_BOUNDARY = 121
+    /** KF8 `fixedLayout` = "true" for print-replica / fixed-page books. */
+    const val FIXED_LAYOUT = 122
+    /** KF8 original page resolution, e.g. "600x800". */
+    const val ORIGINAL_RESOLUTION = 126
     const val COVER_OFFSET = 201
     const val THUMBNAIL_OFFSET = 202
     const val TITLE = 503
     const val LANGUAGE = 524
+    /** "ltr" or "rtl" page progression direction. */
+    const val PAGE_PROGRESSION = 527
 }
 
 /**
@@ -57,8 +66,37 @@ data class MobiMetadata(
     val kf8Boundary: Int? = null,
     /** True when the file is a KF8 container (EXTH 121 and/or a BOUNDARY record). */
     val kf8: Boolean = false,
+    /** EXTH 109 — copyright / rights statement. */
+    val rights: String? = null,
+    /** EXTH 113 — Amazon ASIN (KF8 metadata). */
+    val asin: String? = null,
+    /** EXTH 122 — "true" when the KF8 book declares a fixed layout. */
+    val fixedLayout: Boolean = false,
+    /** EXTH 527 — page progression direction ("ltr" / "rtl"). */
+    val pageProgressionDirection: String? = null,
 ) {
     val author: String? get() = authors.firstOrNull()
+}
+
+/**
+ * One embedded font decoded from a KF8 `FONT` record ([MobiFontDecoder]).
+ *
+ * @param recordIndex PalmDB record index the font lives in.
+ * @param mediaType sniffed font MIME type (`font/ttf`, `font/otf`,
+ *   `font/woff`, `font/woff2`).
+ * @param data decoded font bytes (deobfuscated and, when flagged, inflated).
+ */
+data class MobiFont(
+    val recordIndex: Int,
+    val mediaType: String,
+    val data: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is MobiFont && recordIndex == other.recordIndex &&
+            mediaType == other.mediaType && data.contentEquals(other.data))
+
+    override fun hashCode(): Int =
+        (recordIndex * 31 + mediaType.hashCode()) * 31 + data.contentHashCode()
 }
 
 /**
@@ -113,12 +151,27 @@ data class MobiBook(
      * reading position are directly comparable.
      */
     val toc: List<MobiTocEntry> = emptyList(),
+    /**
+     * KF8 CSS flows from the FDST table (flow 1..n), in document order.
+     * Empty for MOBI6 books (which carry no external stylesheets).
+     */
+    val stylesheets: List<String> = emptyList(),
+    /** Embedded KF8 fonts decoded from `FONT` records. */
+    val fonts: List<MobiFont> = emptyList(),
+    /**
+     * The HTML body used for pagination. For KF8 books this is the HTML flow
+     * set (flow 0..) with CSS flows removed; for MOBI6 it equals [text].
+     * [text] itself always stays the complete decompressed text stream.
+     */
+    val contentHtml: String = text,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || (other is MobiBook && metadata == other.metadata &&
             text == other.text && resources == other.resources &&
             cover.contentEqualsNullable(other.cover) && compression == other.compression &&
-            encoding == other.encoding && pdbName == other.pdbName && kf8 == other.kf8)
+            encoding == other.encoding && pdbName == other.pdbName && kf8 == other.kf8 &&
+            stylesheets == other.stylesheets && fonts == other.fonts &&
+            contentHtml == other.contentHtml)
 
     override fun hashCode(): Int {
         var result = metadata.hashCode()

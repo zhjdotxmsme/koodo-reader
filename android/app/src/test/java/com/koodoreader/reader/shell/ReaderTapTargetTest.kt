@@ -49,4 +49,27 @@ class ReaderTapTargetTest {
         assertEquals(1, ReaderHrefJump.chapterIndex("ch2.xhtml#s1", hrefs))
         assertEquals(null, ReaderHrefJump.chapterIndex("missing.xhtml", hrefs))
     }
+
+    @Test
+    fun `href fragment is preserved for anchor positioning`() {
+        val hrefs = listOf("OEBPS/ch1.xhtml", "OEBPS/ch2.xhtml")
+        assertEquals(
+            ReaderHrefJump.Target(1, "s1"),
+            ReaderHrefJump.resolve("ch2.xhtml#s1", hrefs),
+        )
+        assertEquals(
+            ReaderHrefJump.Target(0, null),
+            ReaderHrefJump.resolve("ch1.xhtml", hrefs),
+        )
+    }
+
+    @Test
+    fun `fragment-only href resolves inside the current chapter`() {
+        val hrefs = listOf("OEBPS/ch1.xhtml", "OEBPS/ch2.xhtml")
+        assertEquals(
+            ReaderHrefJump.Target(1, "note3"),
+            ReaderHrefJump.resolve("#note3", hrefs, currentChapter = 1),
+        )
+        assertEquals(null, ReaderHrefJump.resolve("#note3", hrefs))
+    }
 }

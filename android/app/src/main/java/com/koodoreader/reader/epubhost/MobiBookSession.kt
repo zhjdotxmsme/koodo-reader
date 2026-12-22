@@ -68,9 +68,12 @@ class MobiBookSession private constructor(
         ): MobiBookSession {
             val title = book.metadata.title?.ifEmpty { null }
                 ?: book.pdbName.ifEmpty { "MOBI" }
+            // KF8: `contentHtml` is the HTML flows only (CSS flows live in
+            // `stylesheets` and reach the flattener as external CSS).
             val blocks = HtmlFlattener.DEFAULT.flatten(
-                html = book.text,
+                html = book.contentHtml,
                 spineIndex = 1,
+                css = book.stylesheets.joinToString("\n"),
             ).blocks
             val paged = PagedDocumentSession.create(
                 chapters = listOf(

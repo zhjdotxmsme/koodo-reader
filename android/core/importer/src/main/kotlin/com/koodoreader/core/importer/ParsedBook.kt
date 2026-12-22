@@ -39,6 +39,14 @@ data class TocItem(
     val endOffset: Int = -1,
     /** Page index inside the document (PDF, comics); -1 otherwise. */
     val page: Int = -1,
+    /**
+     * Ordered sub-entries of a multi-level directory (EPUB NAV/NCX nesting).
+     *
+     * [ParsedBook.toc] is the pre-order flat list for panels that render by
+     * [level]; this field preserves the tree for callers that want to collapse
+     * or traverse sections.
+     */
+    val children: List<TocItem> = emptyList(),
 )
 
 /**

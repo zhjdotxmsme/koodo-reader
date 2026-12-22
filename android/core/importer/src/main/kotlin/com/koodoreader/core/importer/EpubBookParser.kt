@@ -29,23 +29,30 @@ object EpubBookParser : BookParser {
         if (!file.isFile) return ParseResult.Failure(ParseError.CORRUPTED)
         return try {
             EpubSpine.open(file).use { spine ->
-                val tocEntries = EpubToc.parse(spine)
+                val tocTree = EpubToc.parseTree(spine)
                 val spineItems = spine.chapters
+                val locator = CfiLocator(spine)
+                var nextId = 0
 
-                // The TOC's hrefs point into the package; the spine's are the
-                // reading order. Both are kept in the same key space (the
-                // OPF-relative path), so a TOC entry can be matched to the
-                // document it belongs to.
-                val labelsByHref = EpubToc.chapterLabels(spine)
-                val toc = tocEntries.mapIndexed { index, entry ->
-                    TocItem(
-                        id = "toc-$index",
-                        title = entry.label,
-                        level = 1,
-                        href = entry.href,
-                        cfi = null,
-                    )
-                }
+                fun toTocItems(entries: List<EpubToc.Entry>): List<TocItem> =
+                    entries.map { entry ->
+                        val children = toTocItems(entry.children)
+                        TocItem(
+                            id = "toc-${nextId++}",
+                            title = entry.label,
+                            level = entry.level,
+                            href = entry.href.takeIf { it.isNotBlank() },
+                            // TOC lookups never need to know the fragment
+                            // for chapter starts; anchors get an element CFI
+                            // when the flattener finds the id, else chapter.
+                            cfi = locator.locate(entry.href, entry.fragment),
+                            children = children,
+                        )
+                    }
+
+                val tocTreeItems = toTocItems(tocTree)
+                // Pre-order flat list: panels render indentation from `level`.
+                val toc = buildList { flattenToc(tocTreeItems, this) }
 
                 // One read, one decode: the OPF feeds both the metadata and the
                 // resource map. Comments are stripped before the regex scan —
@@ -71,6 +78,14 @@ object EpubBookParser : BookParser {
             ParseResult.Failure(ParseError.CORRUPTED)
         } catch (e: Exception) {
             ParseResult.Failure(ParseError.CORRUPTED)
+        }
+    }
+
+    /** Pre-order flatten: each node is followed by its subtree. */
+    private fun flattenToc(nodes: List<TocItem>, out: MutableList<TocItem>) {
+        for (node in nodes) {
+            out.add(node.copy(children = emptyList()))
+            flattenToc(node.children, out)
         }
     }
 

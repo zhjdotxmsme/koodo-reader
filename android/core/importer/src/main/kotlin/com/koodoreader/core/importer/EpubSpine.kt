@@ -11,6 +11,13 @@ import java.io.File
  * READER needs the actual reading order: OPF manifest + spine, so each chapter
  * can be flattened (D0 `HtmlFlattener`) and paginated (`engine/layout`).
  *
+ * The parsed package is exposed as a whole:
+ *  - [manifest] — every resource the OPF declares (id, zip-absolute href,
+ *    media type, `properties` tokens), which is what the style/font layers
+ *    (module ⑤) and the TOC resolver look up;
+ *  - [metadata] — `dc:title` / `dc:creator` / …;
+ *  - [chapters] — the linear reading order.
+ *
  * Lifecycle: [open] holds ONE ZipArchive for the whole reading session
  * (R1 facade) — [readChapter] / [readResource] reuse it; [close] when the
  * book screen goes away.
@@ -27,6 +34,15 @@ class EpubSpine private constructor(
     val opfHref: String,
     /** The reading order, linearized exactly as the OPF `spine` declares. */
     val items: List<SpineItem>,
+    /** Every OPF manifest item, in manifest order, with zip-absolute hrefs. */
+    val manifest: List<ManifestItem>,
+    /** OPF `dc:*` metadata. */
+    val metadata: EpubMetadata,
+    /**
+     * The `rendition:layout` property (`pre-paginated` / `reflowable`), or
+     * null when the package does not declare one.
+     */
+    val renditionLayout: String?,
 ) : AutoCloseable {
 
     /** One readable chapter of the spine. [href] is absolute inside the zip. */
@@ -38,8 +54,32 @@ class EpubSpine private constructor(
         val isLinear: Boolean,
     )
 
+    /**
+     * One OPF manifest resource. [href] is zip-absolute (the same key space as
+     * [SpineItem.href]), so a manifest item can be matched to a spine item
+     * directly.
+     */
+    data class ManifestItem(
+        val id: String,
+        val href: String,
+        val mediaType: String,
+        val properties: Set<String> = emptySet(),
+    )
+
     /** Chapters, in reading order (linear="no" items are skipped, per spec). */
     val chapters: List<SpineItem> = items.filter { it.isLinear }
+
+    /** True for fixed-layout (`pre-paginated`) books: picture books / comics. */
+    val isFixedLayout: Boolean
+        get() = renditionLayout.equals("pre-paginated", ignoreCase = true)
+
+    /** The manifest item with `properties="nav"` (EPUB3 navigation document). */
+    val navItem: ManifestItem?
+        get() = manifest.firstOrNull { "nav" in it.properties }
+
+    /** The NCX manifest item (`application/x-dtbncx+xml`), if any. */
+    val ncxItem: ManifestItem?
+        get() = manifest.firstOrNull { it.mediaType.equals("application/x-dtbncx+xml", ignoreCase = true) }
 
     /** Decode an entry's bytes as container XML (BOM / prolog charset aware). */
     fun readChapter(index: Int): String? =
@@ -66,6 +106,44 @@ class EpubSpine private constructor(
     fun resolve(href: String): String = normalizePath(
         EpubBook.resolvePath(opfHref, decodeHref(href)),
     )
+
+    /**
+     * Resolve a reference written inside [documentHref] (e.g. a TOC entry in
+     * `OEBPS/toc.xhtml`: `text/ch1.xhtml#sec2`, or `../Text/part1.xhtml`).
+     *
+     * Returns the zip-absolute path (fragment and query stripped, percent
+     * escapes decoded), or null for an external URL, a blank reference, or a
+     * path that escapes the package root. A fragment-only reference resolves
+     * to [documentHref] itself.
+     */
+    fun resolveRelative(documentHref: String, href: String): String? {
+        val raw = href.trim()
+        if (raw.isEmpty()) return null
+        // External schemes (http:, https:, mailto:, data:, …) are not package
+        // paths. A Windows drive-like `C:` is not a valid EPUB href either.
+        if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(raw)) return null
+        val withoutFragment = raw.substringBefore('#').substringBefore('?').trim()
+        val decoded = decodeHref(withoutFragment)
+        if (decoded.isEmpty()) return normalizePath(documentHref)
+        if (decoded.startsWith("//")) return null
+        val baseDir = documentHref.substringBeforeLast('/', "")
+        val combined = if (decoded.startsWith("/")) {
+            decoded.removePrefix("/")
+        } else if (baseDir.isEmpty()) {
+            decoded
+        } else {
+            "$baseDir/$decoded"
+        }
+        val segments = ArrayList<String>()
+        for (seg in combined.split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (segments.isEmpty()) return null else segments.removeAt(segments.lastIndex)
+                else -> segments.add(seg)
+            }
+        }
+        return normalizePath(segments.joinToString("/"))
+    }
 
     override fun close() {
         archive.close()
@@ -96,7 +174,7 @@ class EpubSpine private constructor(
 
         private fun fromArchive(archive: ZipArchive, file: File): EpubSpine {
             val container = archive.entry("META-INF/container.xml")
-                ?.let { archive.readBytes(it.name)?.toString(Charsets.UTF_8) }
+                ?.let { archive.readBytes(it.name)?.let(EpubSpine::decodeXml) }
             val opfHref = container
                 ?.let { firstAttribute(it, "rootfile", "full-path") }
                 ?.takeIf { it.isNotEmpty() }
@@ -106,20 +184,44 @@ class EpubSpine private constructor(
                     "EPUB without an OPF package document: ${file.path}",
                 )
 
-            val opfXml = archive.entry(opfHref)
-                ?.let { archive.readBytes(it.name)?.toString(Charsets.UTF_8) }
+            val opfRaw = archive.entry(opfHref)
+                ?.let { archive.readBytes(it.name)?.let(EpubSpine::decodeXml) }
                 ?: throw IllegalArgumentException("OPF entry unreadable: $opfHref")
+            // Commented-out markup must not become a manifest item / spine item.
+            val opfXml = stripXmlComments(opfRaw)
 
-            // manifest: id → (href, media-type). `\b` keeps `<itemref` from
-            // matching `<item`; the match spans the WHOLE opening tag so
-            // tagAttrs sees the attributes.
-            data class ManifestEntry(val href: String, val mediaType: String, val properties: String?)
-            val manifest = HashMap<String, ManifestEntry>()
+            // manifest: id → (href, media-type, properties). `\b` keeps
+            // `<itemref` from matching `<item`; the match spans the WHOLE
+            // opening tag so tagAttrs sees the attributes.
+            data class ManifestEntry(
+                val id: String,
+                val href: String,
+                val mediaType: String,
+                val properties: String?,
+            )
+            val manifestById = LinkedHashMap<String, ManifestEntry>()
+            val manifest = ArrayList<ManifestItem>()
             for (m in Regex("""<item\b[^>]*>""").findAll(opfXml)) {
                 val attrs = tagAttrs(m.value)
                 val id = attrs["id"] ?: continue
                 val href = attrs["href"] ?: continue
-                manifest[id] = ManifestEntry(href, attrs["media-type"] ?: "", attrs["properties"])
+                val mediaType = attrs["media-type"] ?: ""
+                val properties = attrs["properties"]
+                val entry = ManifestEntry(id, href, mediaType, properties)
+                manifestById[id] = entry
+                manifest.add(
+                    ManifestItem(
+                        id = id,
+                        href = normalizePath(EpubBook.resolvePath(opfHref, decodeHref(href))),
+                        mediaType = mediaType,
+                        properties = properties
+                            ?.lowercase()
+                            ?.split(Regex("\\s+"))
+                            ?.filter { it.isNotEmpty() }
+                            ?.toSet()
+                            ?: emptySet(),
+                    ),
+                )
             }
 
             // spine: linear reading order (linear="no" entries skipped — they
@@ -132,7 +234,7 @@ class EpubSpine private constructor(
             for (m in Regex("""<itemref\b[^>]*>""").findAll(spineBlock)) {
                 val attrs = tagAttrs(m.value)
                 val idref = attrs["idref"] ?: continue
-                val entry = manifest[idref] ?: continue // dangling idref: skip
+                val entry = manifestById[idref] ?: continue // dangling idref: skip
                 val linear = attrs["linear"]?.lowercase() != "no"
                 val href = normalizePath(
                     EpubBook.resolvePath(opfHref, decodeHref(entry.href)),
@@ -150,8 +252,37 @@ class EpubSpine private constructor(
             if (items.isEmpty()) {
                 throw IllegalArgumentException("EPUB spine has no readable items: ${file.path}")
             }
-            return EpubSpine(file, archive, opfHref, items)
+            return EpubSpine(
+                file = file,
+                archive = archive,
+                opfHref = opfHref,
+                items = items,
+                manifest = manifest,
+                metadata = EpubBook.metadataOf(opfXml),
+                renditionLayout = renditionLayoutOf(opfXml),
+            )
         }
+
+        /**
+         * The `rendition:layout` package property. EPUB3 puts it in a
+         * `<meta property="rendition:layout">pre-paginated</meta>` element;
+         * legacy tooling emits `<meta name="rendition:layout" content="…"/>`.
+         */
+        private fun renditionLayoutOf(opfXml: String): String? {
+            Regex(
+                """<meta\b[^>]*property\s*=\s*["']rendition:layout["'][^>]*>\s*([^<]+?)\s*</meta>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            ).find(opfXml)?.let { return it.groupValues[1].trim().lowercase() }
+            Regex("""<meta\b[^>]*name\s*=\s*["']rendition:layout["'][^>]*>""", RegexOption.IGNORE_CASE)
+                .find(opfXml)?.let { m ->
+                    tagAttrs(m.value)["content"]?.trim()?.takeIf { it.isNotEmpty() }
+                        ?.let { return it.lowercase() }
+                }
+            return null
+        }
+
+        private fun stripXmlComments(xml: String): String =
+            xml.replace(Regex("(?s)<!--.*?-->"), "")
 
         /**
          * The `<spine>…</spine>` block: from the opening tag to the FIRST
@@ -178,8 +309,9 @@ class EpubSpine private constructor(
 
         private fun firstAttribute(xml: String, tag: String, attrName: String): String? {
             val m = Regex("""<$tag(?=[\s/>])""").find(xml) ?: return null
-            return tagAttrs(xml.substring(m.range.first, xml.indexOf('>', m.range.first) + 1)
-                .ifEmpty { xml.substring(m.range.first) })[attrName]
+            val end = xml.indexOf('>', m.range.first)
+            if (end < 0) return null
+            return tagAttrs(xml.substring(m.range.first, end + 1))[attrName]
         }
 
         /**
@@ -221,7 +353,7 @@ class EpubSpine private constructor(
          * and re-assembles multi-byte UTF-8 sequences (中文文件名)；`+` is NOT
          * a space here (that's form encoding, not IRI percent-encoding).
          */
-        private fun decodeHref(href: String): String {
+        internal fun decodeHref(href: String): String {
             if (!href.contains('%')) return href
             val bytes = ByteArray(href.length)
             var n = 0

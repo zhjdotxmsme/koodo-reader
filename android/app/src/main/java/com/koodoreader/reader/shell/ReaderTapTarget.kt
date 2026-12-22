@@ -37,12 +37,35 @@ object ReaderTapTarget {
 
 /** Resolve a relative chapter href against the session's spine hrefs. */
 object ReaderHrefJump {
-    fun chapterIndex(href: String, chapterHrefs: List<String>): Int? {
+
+    /**
+     * A resolved in-book link: the chapter to open plus the optional
+     * `#fragment` anchor inside it (`null` when the href has no fragment).
+     */
+    data class Target(val chapterIndex: Int, val fragment: String?)
+
+    /**
+     * Resolve [href] to a spine chapter and keep its fragment instead of
+     * discarding it. Fragment-only hrefs (`#note1`) resolve to
+     * [currentChapter] when the caller knows it.
+     */
+    fun resolve(
+        href: String,
+        chapterHrefs: List<String>,
+        currentChapter: Int? = null,
+    ): Target? {
         val path = href.substringBefore('#').substringAfterLast('/')
-        if (path.isBlank()) return null
+        val fragment = href.substringAfter('#', "").takeIf { it.isNotBlank() }
+        if (path.isBlank()) {
+            return currentChapter?.let { Target(it, fragment) }
+        }
         val idx = chapterHrefs.indexOfFirst {
             it.substringAfterLast('/').equals(path, ignoreCase = true)
         }
-        return idx.takeIf { it >= 0 }
+        return if (idx >= 0) Target(idx, fragment) else null
     }
+
+    /** Chapter-only view of [resolve], kept for existing callers. */
+    fun chapterIndex(href: String, chapterHrefs: List<String>): Int? =
+        resolve(href, chapterHrefs)?.chapterIndex
 }

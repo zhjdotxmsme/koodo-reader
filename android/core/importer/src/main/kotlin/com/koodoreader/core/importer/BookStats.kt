@@ -81,7 +81,9 @@ object BookStats {
             // MobiBook carries the concatenated text but no section list, so the
             // chapter count comes from the same heading scan plain text uses. A
             // low estimate is the safe direction: it never overstates progress.
-            val visible = stripMarkup(book.text)
+            // KF8: `contentHtml` is the HTML-only reading content (CSS flows
+            // are excluded); for MOBI6 it equals `text`.
+            val visible = stripMarkup(book.contentHtml)
             Stats(countVisibleChars(visible), countTextChapters(visible))
         }
     }.getOrElse { Stats.UNKNOWN }
