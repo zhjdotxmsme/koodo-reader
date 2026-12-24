@@ -97,9 +97,10 @@ internal object TextLayoutDraw {
                 }
             }
         }
-        val paint = paintFor(line.fontSizePx).apply {
+        val textSizePx = line.fontSizePx * scope.density
+        val paint = paintFor(textSizePx).apply {
             color = textColor.toArgb()
-            textSize = line.fontSizePx
+            textSize = textSizePx
             this.typeface = typeface
         }
         // Drawn through the shared renderer so the glyphs land exactly where

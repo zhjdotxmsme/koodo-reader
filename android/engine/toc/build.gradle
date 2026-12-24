@@ -25,6 +25,7 @@ kotlin {
 }
 
 dependencies {
+    implementation project(':core:common')
     // CFI parsing, serialization, and operations — the only address format
     // shared with the desktop app (ADR-002).
     implementation project(':engine:cfi')

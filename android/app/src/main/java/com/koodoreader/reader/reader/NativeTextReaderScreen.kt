@@ -44,6 +44,9 @@ import com.koodoreader.engine.layout.reader.PageRenderMode
 import com.koodoreader.engine.layout.reader.ReaderView
 import com.koodoreader.engine.layout.reader.TextLocation
 import com.koodoreader.reader.epubhost.AndroidTextMeasurer
+import com.koodoreader.reader.font.RareFontPackStore
+import com.koodoreader.reader.font.RareFontTypefaceChain
+import com.koodoreader.engine.font.RarePackIndex
 
 /**
  * Compose host for [TextReaderViewModel]: paged or scrolled native text from a [ChapterLoader].
@@ -106,12 +109,50 @@ fun NativeTextReaderScreen(
         )
     }
     val fallbackResolver = remember { com.koodoreader.reader.shell.SystemFallbackResolver() }
-    val measurer = remember(density, fontKey, readerTypeface, fallbackResolver) {
-        // Prefix memo: shaping probes many prefixes of the same block text;
-        // without it every probe re-measures from character 0 (O(n²) for CJK).
-        // The typeface is the reader's chosen font (this track used to ignore it).
+
+    // P1 rare-font slices: scan current chapter for rare-Han code points, download missing
+    // slices on demand (diffed against base chain via Paint.hasGlyph) and mount installed
+    // slices into one CustomFallbackBuilder Typeface chain for measure and draw.
+    val rareStore = remember { RareFontPackStore.get(context) }
+    val rareState by rareStore.state.collectAsState()
+    var chapterIdForRare by remember { mutableStateOf(initialLocation.chapterId) }
+    var chapterRareCps by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+    LaunchedEffect(loader, chapterIdForRare, rareState.enabled, rareState.autoDownload, rareState.wifiOnly, rareState.baseUrl, readerTypeface) {
+        val chId = chapterIdForRare
+        if (chId.isBlank()) return@LaunchedEffect
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                val desc = loader.descriptors().firstOrNull { it.id == chId }
+                if (desc == null) null else loader.load(chId, false).blocks.joinToString(" ") { b -> b.text }
+            }.getOrNull()
+        } ?: return@LaunchedEffect
+        val cps = RarePackIndex.extractRareHanCodePoints(text)
+        chapterRareCps = cps
+        if (cps.isNotEmpty() && rareState.enabled) {
+            rareStore.ensureSlicesForCodePoints(cps, readerTypeface, limit = 60)
+        }
+    }
+
+    val rareSlices = remember(chapterRareCps, rareState.version, rareState.enabled) {
+        if (!rareState.enabled || chapterRareCps.isEmpty()) emptyList()
+        else rareStore.activeInstalledSlicesForCodePoints(chapterRareCps, readerTypeface, limit = 60)
+    }
+    val chainTypeface = remember(readerTypeface, rareSlices) {
+        if (rareSlices.isEmpty()) readerTypeface
+        else RareFontTypefaceChain.build(
+            context = context,
+            primaryTypeface = readerTypeface,
+            fontKey = fontKey.ifBlank { null },
+            genericRole = "serif",
+            activeSlices = rareSlices,
+            sliceFileProvider = { s -> rareStore.sliceFile(s) },
+        )
+    }
+
+    val measurer = remember(density, fontKey, chainTypeface, fallbackResolver) {
         com.koodoreader.engine.layout.MemoizingTextMeasurer(
-            AndroidTextMeasurer(density, readerTypeface, fallbackResolver),
+            AndroidTextMeasurer(density, chainTypeface, fallbackResolver),
         )
     }
     val viewModel = remember(loader, measurer) {
@@ -120,6 +161,9 @@ fun NativeTextReaderScreen(
     // Published by the view model after each layout (background pagination):
     // the single source the screen renders from — no manual re-reads.
     val readerView by viewModel.readerViews.collectAsState()
+
+    val resumeHolder = remember { arrayOf(initialLocation) }
+    val openedOnce = remember { booleanArrayOf(false) }
 
     BoxWithConstraints(
         modifier
@@ -145,20 +189,21 @@ fun NativeTextReaderScreen(
         // band under the last line.
         val widthPx = constraints.maxWidth.toFloat()
         val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        LaunchedEffect(widthPx, heightPx, initialLocation, scrolled, fontScale, layoutOptions) {
+        LaunchedEffect(widthPx, heightPx, initialLocation, scrolled, fontScale, layoutOptions, viewModel) {
             if (widthPx <= 0f || heightPx <= 0f) return@LaunchedEffect
-            // Inputs only — the single open below is the one layout (the old
-            // code opened up to three times here: setViewport internally, then
-            // open(), then setFontScale again).
             viewModel.setViewport(widthPx, heightPx)
             viewModel.setLayoutOptions(layoutOptions)
             viewModel.setRenderMode(if (scrolled) PageRenderMode.SCROLL else PageRenderMode.PAGED)
             viewModel.setFontScale(fontScale)
-            viewModel.openAsync(initialLocation)
+            val targetLoc = if (openedOnce[0] && resumeHolder[0].chapterId.isNotEmpty()) resumeHolder[0] else initialLocation
+            openedOnce[0] = true
+            viewModel.openAsync(targetLoc)
         }
         // One callback per published layout (open, turn, chapter cross).
         LaunchedEffect(readerView) {
             val view = readerView ?: return@LaunchedEffect
+            chapterIdForRare = viewModel.currentLocation.chapterId
+            resumeHolder[0] = viewModel.currentLocation
             onLocationChanged(viewModel.currentLocation, viewModel.currentFrame)
             // Idle after a layout: warm the neighbouring chapters' cache.
             if (view.mode == PageRenderMode.PAGED) viewModel.prefetchNeighbors()
@@ -300,7 +345,7 @@ fun NativeTextReaderScreen(
                                 // The old page is on its way out: it must not
                                 // turn the page itself.
                                 onPageTurn = { },
-                                typeface = readerTypeface,
+                                typeface = chainTypeface,
                                 fallback = fallbackResolver,
                             )
                         }
@@ -343,7 +388,7 @@ fun NativeTextReaderScreen(
                             }
                         },
                         onToggleChrome = onToggleChrome,
-                        typeface = readerTypeface,
+                        typeface = chainTypeface,
                         fallback = fallbackResolver,
                         control = control,
                         doubleTapLookupEnabled = doubleTapLookupEnabled,
@@ -381,7 +426,7 @@ fun NativeTextReaderScreen(
                         onLineSelected(at)
                     }),
                     onScrollTopPx = onScrollTopPx,
-                    typeface = readerTypeface,
+                    typeface = chainTypeface,
                     fallback = fallbackResolver,
                     control = control,
                     doubleTapLookupEnabled = doubleTapLookupEnabled,

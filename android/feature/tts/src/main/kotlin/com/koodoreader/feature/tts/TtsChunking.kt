@@ -81,9 +81,13 @@ object TtsChunking {
         val out = ArrayList<String>()
         var remaining = paragraph
         while (remaining.length > maxChars) {
-            val window = remaining.substring(0, maxChars)
+            val safeMaxEnd = com.koodoreader.core.common.Utf16Clusters.snapToClusterStart(remaining, maxChars)
+                .let { if (it <= 0) com.koodoreader.core.common.Utf16Clusters.nextClusterEnd(remaining, 0) else it }
+            val window = remaining.substring(0, safeMaxEnd)
             val cut = window.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
-            val take = if (cut >= maxChars / 2) cut + 1 else maxChars
+            var take = if (cut >= safeMaxEnd / 2) cut + 1 else safeMaxEnd
+            take = com.koodoreader.core.common.Utf16Clusters.snapToClusterStart(remaining, take)
+            if (take <= 0) take = com.koodoreader.core.common.Utf16Clusters.nextClusterEnd(remaining, 0)
             out += remaining.substring(0, take)
             remaining = remaining.substring(take)
         }

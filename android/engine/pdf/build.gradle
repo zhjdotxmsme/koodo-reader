@@ -45,6 +45,7 @@ kotlin {
 }
 
 dependencies {
+    implementation project(':core:common')
     // No runtime dependencies at all: the engine is deliberately
     // dependency-free so it stays portable and cheap to verify. CFI
     // compatibility for PDF annotations uses a custom page-step grammar

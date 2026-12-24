@@ -35,6 +35,7 @@ kotlin {
 }
 
 dependencies {
+    implementation project(':core:common')
     // Positions are engine/cfi CFIs only: parse / canonicalize / collapse /
     // compare are all reused from the golden-vector-tested CFI core.
     implementation project(':engine:cfi')

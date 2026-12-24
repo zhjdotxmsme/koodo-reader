@@ -31,7 +31,7 @@ object QuoteCardText {
         val quote = rawQuote.trim().replace(Regex("\\s+"), " ")
         if (quote.isEmpty()) return null
         val clipped = if (quote.length > MAX_QUOTE_CHARS) {
-            quote.take(MAX_QUOTE_CHARS - 1).trimEnd() + "…"
+            com.koodoreader.core.common.Utf16Clusters.takeSafe(quote, MAX_QUOTE_CHARS - 1).trimEnd() + "…"
         } else {
             quote
         }
@@ -95,9 +95,11 @@ object QuoteCardRenderer {
         val out = ArrayList<String>()
         var rest = text
         while (rest.isNotEmpty()) {
-            val count = paint.breakText(rest, true, maxWidth, null).coerceAtLeast(1)
-            out += rest.take(count).trimEnd()
-            rest = rest.drop(count).trimStart()
+            val rawCount = paint.breakText(rest, true, maxWidth, null).coerceAtLeast(1)
+            var count = com.koodoreader.core.common.Utf16Clusters.snapToClusterStart(rest, minOf(rawCount, rest.length))
+            if (count <= 0) count = com.koodoreader.core.common.Utf16Clusters.nextClusterEnd(rest, 0)
+            out += rest.substring(0, count).trimEnd()
+            rest = rest.substring(count).trimStart()
         }
         return out.ifEmpty { listOf(text) }
     }

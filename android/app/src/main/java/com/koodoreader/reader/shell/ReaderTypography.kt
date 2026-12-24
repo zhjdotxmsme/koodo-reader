@@ -141,7 +141,7 @@ object ReaderTypography {
     fun paginatorOptions(
         density: Float,
         fontScale: Float = 1f,
-        /** Body font size in **sp** — the engine multiplies by density itself. */
+        /** Body font size in **sp** — the TextMeasurer and canvas painter each multiply by density once. */
         fontSizePx: Float = 17f,
         lineHeightMultiple: Float = 1.6f,
         /** Horizontal page margin in **dp**. */

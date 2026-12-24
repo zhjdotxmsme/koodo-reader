@@ -255,6 +255,7 @@ class PagedDocumentSession private constructor(
                 letterSpacingPx = options.letterSpacingPx,
                 textJustify = options.textJustify,
                 quantizeColumnToCells = options.quantizeColumnToCells,
+                emSizePx = measurer.emAdvancePx(options.fontSizePx),
             )
             val result = LayoutEngine(measurer, options).layout(document, tokens)
             // P9-anr (round-3): 预计算 chapterStartPages（monotonic）

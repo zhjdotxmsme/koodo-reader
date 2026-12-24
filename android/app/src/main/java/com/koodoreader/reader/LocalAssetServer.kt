@@ -219,7 +219,8 @@ class LocalAssetServer(
             val count = (end - start + 1)
             writeHeader(
                 out, 206, "Partial Content", type, count,
-                "Content-Range: bytes $start-$end/$length\r\n"
+                ("Content-Range: bytes $start-$end/$length\r\n" + fileExtraHeaders(path)),
+                cacheControl = fileCacheControl(path),
             )
             if (!isHead) {
                 FileInputStream(file).use { input ->
@@ -228,7 +229,7 @@ class LocalAssetServer(
                 }
             }
         } else {
-            writeHeader(out, 200, "OK", type, length, "")
+            writeHeader(out, 200, "OK", type, length, fileExtraHeaders(path), cacheControl = fileCacheControl(path))
             if (!isHead) {
                 FileInputStream(file).use { input -> copyBounded(input, out, length) }
             }
@@ -271,19 +272,26 @@ class LocalAssetServer(
         }
     }
 
+    private fun fileCacheControl(path: String): String =
+        if (path.startsWith("fonts/")) "public, max-age=86400, immutable" else "no-cache"
+
+    private fun fileExtraHeaders(path: String): String =
+        if (path.startsWith("fonts/")) "Access-Control-Allow-Origin: *\r\n" else ""
+
     private fun writeHeader(
         out: OutputStream,
         code: Int,
         reason: String,
         type: String,
         length: Long,
-        extra: String
+        extra: String,
+        cacheControl: String = "no-cache",
     ) {
         val head = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: $type\r\n" +
             "Content-Length: $length\r\n" +
             "Accept-Ranges: bytes\r\n" +
-            "Cache-Control: no-cache\r\n" +
+            "Cache-Control: $cacheControl\r\n" +
             extra +
             "Connection: close\r\n\r\n"
         out.write(head.toByteArray(Charsets.UTF_8))

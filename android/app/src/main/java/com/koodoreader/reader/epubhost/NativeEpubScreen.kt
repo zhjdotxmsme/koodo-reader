@@ -464,6 +464,13 @@ fun NativeEpubScreen(
     val webOverlayCheckState = remember { mutableStateOf<() -> Boolean>({ false }) }
     val dismissOverlaysAction = remember { mutableStateOf<() -> Unit>({}) }
     val webSingleTapAction = remember { mutableStateOf<(Float, Float) -> Unit>({ _, _ -> }) }
+    val rareFontController = remember(context, assets) {
+        com.koodoreader.reader.font.RareFontFoliateController(context) { assets }
+    }
+    DisposableEffect(rareFontController) {
+        onDispose { rareFontController.close() }
+    }
+    val pendingRareGlyphs = remember { mutableStateOf<JSONObject?>(null) }
     val foliateBridge = remember(useFoliate, assets.baseUrl, file) {
         if (!useFoliate || file == null || !assets.available) null
         else FoliateHostBridge(
@@ -533,6 +540,9 @@ fun NativeEpubScreen(
                         "interactiveTap" -> {
                             mainHandler.post { tapGate.cancelPendingTap() }
                         }
+                        "rareGlyphs" -> {
+                            mainHandler.post { pendingRareGlyphs.value = payload }
+                        }
                         "footnote" -> {
                             val excerpt = payload.optString("excerpt", "")
                             val href = payload.optString("href", "")
@@ -574,6 +584,11 @@ fun NativeEpubScreen(
                 }
             },
         )
+    }
+    LaunchedEffect(pendingRareGlyphs.value, foliateBridge, foliateReady, rareFontController, features.fontKey) {
+        val payload = pendingRareGlyphs.value ?: return@LaunchedEffect
+        if (!useFoliate || !foliateReady) return@LaunchedEffect
+        rareFontController.onFoliateEvent(payload, { foliateBridge }, features.fontKey)
     }
     DisposableEffect(foliateBridge) {
         val view = foliateBridge?.view
@@ -1863,7 +1878,7 @@ fun NativeEpubScreen(
         val s = session ?: return
         val idx = if (s is PagedDocumentSession) s.chapterOf(currentPage)
         else (0 until s.chapterCount).lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
-        val excerpt = s.chapterText(idx).take(6_000)
+        val excerpt = com.koodoreader.core.common.Utf16Clusters.takeSafe(s.chapterText(idx), 6_000)
         val assistant = AiAssistant(AiModelPrefs(context).load(), AppHttpTransport())
         aiJob = readerScope.launch {
             aiBusy = true
@@ -1888,9 +1903,10 @@ fun NativeEpubScreen(
         aiBusy = false
     }
 
-    val lineMeasure: (LayoutLine, String) -> Float = remember(selectionMeasurePaint) {
+    val lineMeasure: (LayoutLine, String) -> Float = remember(selectionMeasurePaint, features.fontKey, context) {
         { line, text ->
             selectionMeasurePaint.textSize = line.fontSizePx
+            selectionMeasurePaint.typeface = FontManager.typefaceFor(context, features.fontKey.ifBlank { null })
             selectionMeasurePaint.measureText(text)
         }
     }
@@ -2027,8 +2043,24 @@ fun NativeEpubScreen(
     // Canvas 的 DrawScope lambda 不是 composable 上下文，不能直接读 MaterialTheme。
     val bgColor = readerScheme.background
     val fgColor = readerScheme.onBackground
-    val foliateFontDecl = remember(context, features.fontKey) {
-        FontManager.foliateFontDeclaration(context, features.fontKey)
+    val foliateFontDecl = remember(context, features.fontKey, assets.baseUrl, assets.available, fixedLayoutEpub) {
+        FontManager.foliateFontDeclaration(context, features.fontKey, assets, fixedLayoutEpub)
+    }
+    val publishedFontPathRef = remember { arrayOfNulls<String>(1) }
+    androidx.compose.runtime.SideEffect {
+        val curPath = foliateFontDecl?.virtualPath
+        if (publishedFontPathRef[0] != curPath) {
+            val old = publishedFontPathRef[0]
+            if (old != null) assets.releaseFontPath(old)
+            publishedFontPathRef[0] = curPath
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val lastPath = publishedFontPathRef[0]
+            if (lastPath != null) assets.releaseFontPath(lastPath)
+            publishedFontPathRef[0] = null
+        }
     }
     val viewSettings = remember(
         readerThemeKind, features.fontScale, features.fontKey,
@@ -2725,7 +2757,10 @@ fun NativeEpubScreen(
                             }
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 drawRect(color = bgColor)
-                                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                    color = fgColor.toArgb()
+                                    typeface = FontManager.typefaceFor(context, features.fontKey.ifBlank { null })
+                                }
                                 for (line in previousLines) {
                                     drawLayoutLine(
                                         line,
@@ -4072,7 +4107,7 @@ private fun DrawScope.drawLayoutLine(
         }
         return
     }
-    paint.textSize = line.fontSizePx
+    paint.textSize = line.fontSizePx * this.density
     val canvas = drawContext.canvas.nativeCanvas
     if (bionic && line.text.isNotEmpty()) {
         var x = line.x
@@ -4204,9 +4239,7 @@ private fun SpeedReadingLayer(
         if (chunk == null) {
             Text(t("Empty"), style = MaterialTheme.typography.headlineSmall)
         } else {
-            val before = chunk.text.take(chunk.orpIndex)
-            val pivot = chunk.text.getOrNull(chunk.orpIndex)?.toString().orEmpty()
-            val after = chunk.text.drop(chunk.orpIndex + 1)
+            val (before, pivot, after) = com.koodoreader.engine.feature.SpeedReading.splitAtPivot(chunk.text, chunk.orpIndex)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(before, style = MaterialTheme.typography.headlineMedium)
                 Text(

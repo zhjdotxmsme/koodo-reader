@@ -4,13 +4,15 @@ source: https://github.com/readest/readest
 foliate-js MIT: see LICENSE in this folder
 */
 
+import { appendFallbackFamilies } from './text-boundaries.mjs';
+
 // scripts/readest-style/stubs/constants.js
 var MONOSPACE_FONTS = ["Consolas"];
 var SANS_SERIF_FONTS = ["Arial"];
 var SERIF_FONTS = ["Georgia"];
 var FALLBACK_FONTS = ["serif"];
-var CJK_SANS_SERIF_FONTS = ["Noto Sans CJK"];
-var CJK_SERIF_FONTS = ["Noto Serif CJK"];
+var CJK_SANS_SERIF_FONTS = ["Noto Sans CJK SC", "Noto Sans CJK"];
+var CJK_SERIF_FONTS = ["Noto Serif CJK SC", "Noto Serif CJK"];
 
 // scripts/readest-style/stubs/book-types.js
 var FIXED_LAYOUT_FORMATS = ["PDF", "CBZ"];
@@ -54,33 +56,40 @@ var SCROLL_WRAPPER_CLASS = "koodo-scroll";
 var SCROLL_WRAPPER_FIT_CLASS = "koodo-scroll-fit";
 
 // .tools/readest-src/utils/style.ts
-var buildFontFamilyLists = (serif, sansSerif, monospace, defaultCJKFont) => {
-  const lastSerifFonts = ["Georgia", "Times New Roman"];
+const GENERIC_FONT_KEYWORDS = ["serif", "sans-serif", "monospace"];
+const isGenericFontKeyword = (name) => GENERIC_FONT_KEYWORDS.includes(String(name || "").trim().toLowerCase());
+var defaultFontVariable = (defaultFont) => {
+  const df = String(defaultFont || "serif").trim().toLowerCase();
+  if (df === "monospace") return "--monospace";
+  if (df === "sans-serif") return "--sans-serif";
+  return "--serif";
+};
+var buildFontFamilyLists = (serif, sansSerif, monospace, defaultCJKFont, customFont = "", fallbackFamilies = []) => {
+  const customList = customFont && !isGenericFontKeyword(customFont) ? [String(customFont)] : [];
   const serifFonts = [
+    ...customList,
     serif,
-    ...defaultCJKFont !== serif ? [defaultCJKFont] : [],
-    ...SERIF_FONTS.filter(
-      (font) => font !== serif && font !== defaultCJKFont && !lastSerifFonts.includes(font)
-    ),
-    ...CJK_SERIF_FONTS.filter((font) => font !== serif && font !== defaultCJKFont),
-    ...lastSerifFonts.filter(
-      (font) => SERIF_FONTS.includes(font) && !lastSerifFonts.includes(defaultCJKFont)
-    ),
-    ...FALLBACK_FONTS
+    defaultCJKFont !== serif ? defaultCJKFont : "",
+    ...SERIF_FONTS,
+    ...CJK_SERIF_FONTS
   ];
   const sansSerifFonts = [
+    ...customList,
     sansSerif,
-    ...defaultCJKFont !== sansSerif ? [defaultCJKFont] : [],
-    ...SANS_SERIF_FONTS.filter((font) => font !== sansSerif && font !== defaultCJKFont),
-    ...CJK_SANS_SERIF_FONTS.filter((font) => font !== sansSerif && font !== defaultCJKFont),
-    ...FALLBACK_FONTS
+    ...SANS_SERIF_FONTS,
+    ...CJK_SANS_SERIF_FONTS
   ];
-  const monospaceFonts = [monospace, ...MONOSPACE_FONTS.filter((font) => font !== monospace)];
-  const quote = (fonts) => fonts.map((font) => `"${font}"`).join(", ");
+  const monospaceFonts = [monospace, ...MONOSPACE_FONTS, ...CJK_SANS_SERIF_FONTS];
+  const build = (fonts, generic) => {
+    const dedup = [...new Set(fonts.filter((f) => f && String(f).trim()).map((f) => String(f).trim()))];
+    const quoted = dedup.map((f) => isGenericFontKeyword(f) ? f.toLowerCase() : '"' + f + '"').join(", ");
+    const base = quoted ? `${quoted}, ${generic}` : generic;
+    return appendFallbackFamilies(base, fallbackFamilies, generic);
+  };
   return {
-    serif: `${quote(serifFonts)}, serif`,
-    sansSerif: `${quote(sansSerifFonts)}, sans-serif`,
-    monospace: `${quote(monospaceFonts)}, monospace`
+    serif: build(serifFonts, "serif"),
+    sansSerif: build(sansSerifFonts, "sans-serif"),
+    monospace: build(monospaceFonts, "monospace")
   };
 };
 var getBaseFontFamily = (viewSettings) => {
@@ -88,16 +97,23 @@ var getBaseFontFamily = (viewSettings) => {
     viewSettings.serifFont,
     viewSettings.sansSerifFont,
     viewSettings.monospaceFont,
-    viewSettings.defaultCJKFont
+    viewSettings.defaultCJKFont,
+    viewSettings.defaultFont || "",
+    viewSettings.fontFallbackFamilies || []
   );
-  return viewSettings.defaultFont.toLowerCase() === "serif" ? families.serif : families.sansSerif;
+  const variable = defaultFontVariable(viewSettings.defaultFont);
+  if (variable === "--monospace") return families.monospace;
+  if (variable === "--sans-serif") return families.sansSerif;
+  return families.serif;
 };
 var getFontFamilies = (viewSettings) => {
   const families = buildFontFamilyLists(
     viewSettings.serifFont,
     viewSettings.sansSerifFont,
     viewSettings.monospaceFont,
-    viewSettings.defaultCJKFont
+    viewSettings.defaultCJKFont,
+    viewSettings.defaultFont || "",
+    viewSettings.fontFallbackFamilies || []
   );
   return { serif: families.serif, sans: families.sansSerif };
 };
@@ -107,9 +123,10 @@ var getBaseFontSize = (viewSettings) => {
   const zoomScale = (viewSettings.zoomLevel || 100) / 100;
   return viewSettings.defaultFontSize * fontScale * zoomScale;
 };
-var getFontStyles = (serif, sansSerif, monospace, defaultFont, defaultCJKFont, fontSize, minFontSize, fontWeight, overrideFont) => {
-  const families = buildFontFamilyLists(serif, sansSerif, monospace, defaultCJKFont);
-  const defaultFontFamily = defaultFont.toLowerCase() === "serif" ? "--serif" : "--sans-serif";
+var getFontStyles = (serif, sansSerif, monospace, defaultFont, defaultCJKFont, fontSize, minFontSize, fontWeight, overrideFont, fontExtras = {}) => {
+  const customFont = defaultFont && !isGenericFontKeyword(defaultFont) ? String(defaultFont) : "";
+  const families = buildFontFamilyLists(serif, sansSerif, monospace, defaultCJKFont, customFont, fontExtras.fallbackFamilies || []);
+  const defaultFontFamily = defaultFontVariable(defaultFont);
   const bodyFontSizeOverride = `
     p, li, div, pre, dd {
       font-size: max(1rem, var(--min-font-size, 8px)) !important;
@@ -1019,7 +1036,8 @@ var getStyles = (viewSettings, themeCode, customFonts = []) => {
     getBaseFontSize(viewSettings),
     viewSettings.minimumFontSize,
     viewSettings.fontWeight,
-    viewSettings.overrideFont
+    viewSettings.overrideFont,
+    { fallbackFamilies: viewSettings.fontFallbackFamilies || [] }
   );
   const customFontFaces = getCustomFontFaces(customFonts);
   const colorStyles = getColorStyles(
@@ -1546,3 +1564,5 @@ export {
   liftDarkTextColors,
   transformStylesheet
 };
+
+export { buildFontFamilyLists, defaultFontVariable, isGenericFontKeyword };

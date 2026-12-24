@@ -127,15 +127,16 @@ fun TextScrollView(
         return
     }
 
-    val sel = remember(control) { LineSelectionController() }
+    val sel = remember(control, view.layout) { LineSelectionController(lineStartOf = { l -> view.layout.blocks.getOrNull(l.blockIndex)?.let { it.globalStart + l.start } ?: l.start }) }
     var selRev by remember(control) { mutableIntStateOf(0) }
     var handleDragging by remember(control) { mutableStateOf(false) }
     var lazyBoxBounds by remember(control) { mutableStateOf(Rect.Zero) }
     val itemBounds = remember(control) { mutableStateMapOf<Int, Rect>() }
     val measurePaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
-    val measure: (LayoutLine, String) -> Float = remember(measurePaint) {
+    val measure: (LayoutLine, String) -> Float = remember(measurePaint, typeface) {
         { line, text ->
             measurePaint.textSize = line.fontSizePx
+            measurePaint.typeface = typeface
             measurePaint.measureText(text)
         }
     }
@@ -158,7 +159,7 @@ fun TextScrollView(
         if (line.imageSrc != null || line.text.isEmpty()) return null
         val b = entry.value
         val localX = (winX - b.left).coerceIn(0f, b.width.coerceAtLeast(1f))
-        return line.start + SelectionGeometry.localOffsetAtX(line, localX, measure)
+        return sel.globalStartOf(line) + SelectionGeometry.localOffsetAtX(line, localX, measure)
     }
 
     fun lineBoundsInLazyBox(index: Int): Pair<LayoutLine, Rect>? {
@@ -168,16 +169,25 @@ fun TextScrollView(
         return line to local
     }
 
+
+    fun toChapterLocationOffset(globalOffset: Int): Int {
+        val ordered = lines.filter { it.imageSrc == null }.sortedWith(compareBy({ it.page }, { it.column }, { it.y }))
+        val l = ordered.lastOrNull { sel.globalStartOf(it) <= globalOffset } ?: ordered.firstOrNull() ?: return globalOffset
+        val local = (globalOffset - sel.globalStartOf(l)).coerceIn(0, l.text.length)
+        val b = view.layout.blocks.getOrNull(l.blockIndex) ?: return globalOffset
+        return b.globalStart + l.blockIndex + local
+    }
+
     fun publishScrollSelection(menuOpen: Boolean) {
         val excerpt = sel.excerpt(lines)
         control.selectionText = excerpt
         control.selectionLocation = if (excerpt.isNotBlank()) {
-            com.koodoreader.engine.layout.reader.TextLocation(view.location.chapterId, sel.start, sel.end)
+            com.koodoreader.engine.layout.reader.TextLocation(view.location.chapterId, toChapterLocationOffset(sel.start), toChapterLocationOffset(sel.end))
         } else null
         // Compute card anchor from visible selected line bounds.
         val selectedIndices = lines.indices.filter { i ->
             val l = lines[i]
-            l.imageSrc == null && l.end > sel.start && l.start < sel.end
+            sel.intersects(l)
         }
         val rects = selectedIndices.mapNotNull { lineBoundsInLazyBox(it)?.second }
         if (rects.isNotEmpty()) {
@@ -192,7 +202,7 @@ fun TextScrollView(
                 b + lazyBoxBounds.top - rootBoxOriginInRoot.y,
             )
             val firstLine = lines[selectedIndices.first()]
-            val firstX = SelectionGeometry.charXAt(firstLine, (sel.start - firstLine.start).coerceIn(0, firstLine.text.length), measure)
+            val firstX = SelectionGeometry.charXAt(firstLine, sel.localStartIn(firstLine), measure)
             control.selectionArrowX = (lineBoundsInLazyBox(selectedIndices.first())?.second?.left ?: 0f) + firstX +
                 lazyBoxBounds.left - rootBoxOriginInRoot.x
         }
@@ -329,11 +339,10 @@ fun TextScrollView(
                         typeface = typeface,
                         fallback = fallback,
                     )
-                    if (selRev >= 0 && sel.hasSelection && line.imageSrc == null &&
-                        line.end > sel.start && line.start < sel.end && line.text.isNotEmpty()
+                    if (selRev >= 0 && sel.hasSelection && sel.intersects(line)
                     ) {
-                        val from = (sel.start - line.start).coerceIn(0, line.text.length)
-                        val to = (sel.end - line.start).coerceIn(0, line.text.length)
+                        val from = sel.localStartIn(line)
+                        val to = sel.localEndIn(line)
                         if (to > from) {
                             val x1 = SelectionGeometry.charXAt(line, from, measure)
                             val x2 = SelectionGeometry.charXAt(line, to, measure)
@@ -397,17 +406,17 @@ private fun scrollHandleAnchors(
     measure: (LayoutLine, String) -> Float,
 ): ScrollHandleAnchors? {
     if (!sel.hasSelection) return null
-    val startIdx = lines.indexOfFirst { it.imageSrc == null && sel.start in it.start until it.end }
-        .takeIf { it >= 0 } ?: lines.indexOfFirst { it.end > sel.start && it.imageSrc == null }
-    val endIdx = lines.indexOfFirstLastOrNull { it.imageSrc == null && sel.end - 1 in it.start until it.end }
-        ?: return null
+    val startIdx = lines.indexOfFirst { sel.hasSelection && it.imageSrc == null && sel.start >= sel.globalStartOf(it) && sel.start < sel.globalEndOf(it) }
+        .takeIf { it >= 0 } ?: lines.indexOfFirst { sel.intersects(it) }
+    val endIdx = lines.indexOfLast { sel.intersects(it) }
+        .takeIf { it >= 0 } ?: return null
     val si = startIdx.coerceAtLeast(0)
     val sb = itemBounds[si] ?: return null
     val eb = itemBounds[endIdx] ?: return null
     val sl = lines[si]
     val el = lines[endIdx]
-    val sxInLine = SelectionGeometry.charXAt(sl, (sel.start - sl.start).coerceIn(0, sl.text.length), measure)
-    val exInLine = SelectionGeometry.charXAt(el, (sel.end - el.start).coerceIn(0, el.text.length), measure)
+    val sxInLine = SelectionGeometry.charXAt(sl, sel.localStartIn(sl), measure)
+    val exInLine = SelectionGeometry.charXAt(el, sel.localEndIn(el), measure)
     val sx = sb.left - lazyBoxBounds.left + sxInLine
     val sy = sb.top - lazyBoxBounds.top
     val ex = eb.left - lazyBoxBounds.left + exInLine

@@ -98,6 +98,9 @@ class AssetPathsTest {
         assertFalse(AssetPaths.isClientRoute("assets/icon.png"))
         assertFalse(AssetPaths.isClientRoute("foliate/index.html"))
         assertFalse(AssetPaths.isClientRoute("foliate/engine.mjs"))
+        assertFalse(AssetPaths.isClientRoute("foliate/missing-route"))
+        assertFalse(AssetPaths.isClientRoute("pdfengine/unknown"))
+        assertFalse(AssetPaths.isClientRoute("webapp/library"))
     }
 
     @Test

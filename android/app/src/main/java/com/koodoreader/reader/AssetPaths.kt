@@ -59,5 +59,12 @@ object AssetPaths {
      * file extension in its last segment. A request for a missing *file* must
      * 404 instead of silently returning the SPA shell.
      */
-    fun isClientRoute(path: String): Boolean = !path.substringAfterLast('/', "").contains('.')
+    fun isClientRoute(path: String): Boolean {
+        // Paths explicitly rooted in an asset tree (`foliate/...`, `pdfengine/...`)
+        // are asset URLs, never React SPA routes: serving webapp/index.html for a
+        // bogus `/foliate/<h1>…` URL loaded the React shell inside a book iframe.
+        val first = path.substringBefore('/', "")
+        if (first != path && DEFAULT_ROOTS.contains(first)) return false
+        return !path.substringAfterLast('/', "").contains('.')
+    }
 }

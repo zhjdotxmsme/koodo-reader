@@ -1,5 +1,8 @@
 package com.koodoreader.reader.shell
 
+import com.koodoreader.reader.font.UnihanCardContent
+import com.koodoreader.reader.font.UnihanLookup
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -494,9 +497,12 @@ fun BoxScope.ReaderDictionaryBubble(
                 lineHeight = 20.sp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 200.dp)
+                    .heightIn(max = if (UnihanLookup.isCardCandidate(headword)) 100.dp else 200.dp)
                     .verticalScroll(rememberScrollState()),
             )
+            if (!loading && UnihanLookup.isCardCandidate(headword)) {
+                UnihanCardContent(headword = headword, contentColor = contentColor)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.End,

@@ -56,6 +56,7 @@ import com.koodoreader.reader.shell.ReaderFeatureCodec
 import com.koodoreader.reader.shell.ReaderFeatureState
 import com.koodoreader.reader.shell.builtInPreset
 import com.koodoreader.reader.shell.rememberFontChoices
+import com.koodoreader.reader.font.RareFontSettingsEntryButton
 import com.koodoreader.reader.shell.t
 import kotlin.math.roundToInt
 
@@ -454,6 +455,7 @@ fun AdvancedSection(
                 }
             }
         }
+        RareFontSettingsEntryButton()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(t("Brightness"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             TextButton(

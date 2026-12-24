@@ -24,21 +24,18 @@ object ReaderScript {
     fun widowsOrphans(text: String, fallback: Int): Int {
         var cjk = 0
         var latin = 0
-        for (ch in text) {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
             when {
-                isCjk(ch) -> cjk++
-                ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
+                isCjk(cp) -> cjk++
+                cp in 'A'.code..'Z'.code || cp in 'a'.code..'z'.code -> latin++
             }
+            i += Character.charCount(cp)
         }
         return if (cjk > 0 && cjk >= latin) 1 else fallback
     }
 
-    private fun isCjk(ch: Char): Boolean = when {
-        ch in '\u3400'..'\u4DBF' -> true   // CJK Extension A
-        ch in '\u4E00'..'\u9FFF' -> true   // CJK Unified Ideographs
-        ch in '\uF900'..'\uFAFF' -> true   // compatibility ideographs
-        ch in '\u3040'..'\u30FF' -> true   // hiragana + katakana
-        ch in '\uAC00'..'\uD7A3' -> true   // Hangul syllables
-        else -> false
-    }
+    private fun isCjk(cp: Int): Boolean =
+        isIdeographCodePoint(cp) && cp !in 0xFF00..0xFF60
 }

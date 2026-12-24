@@ -46,8 +46,28 @@ interface TextMeasurer {
     /** Natural (unmultiplied) line box height. */
     fun lineHeightPx(fontSizePx: Float): Float
 
+    /**
+     * Width of one `1em` advance at [fontSizePx] (excluding tracking) in the same
+     * coordinate units this measurer's [width]/[lineHeightPx] return. Defaults to
+     * [fontSizePx] itself (unit-pure measurers where em == fontSizePx); a measurer
+     * that scales logical sp into physical pixels overrides this so callers doing
+     * em-grid arithmetic (column quantisation, `text-indent` in em) stay in the
+     * exact coordinate unit as widths and page margins.
+     */
+    fun emAdvancePx(fontSizePx: Float): Float = fontSizePx
+
     /** Baseline offset from the top of the line box. */
     fun ascentPx(fontSizePx: Float): Float
+
+    /**
+     * Optional batch fast-path for [MemoizingTextMeasurer]: fill `outPrefix`
+     * (`outPrefix.size >= text.length + 1`) with prefix widths where
+     * `outPrefix[0] == 0f` and at every cluster boundary `e` (after `k` clusters)
+     * `outPrefix[e] = sum(cluster advances of text[0 until e]) + (k - 1) * letterSpacingPx`.
+     * Values between cluster boundaries must be monotonically non-decreasing.
+     * Returns false to let the caller compute prefix widths cluster by cluster.
+     */
+    fun fillPrefixWidths(text: String, fontSizePx: Float, letterSpacingPx: Float, outPrefix: FloatArray): Boolean = false
 }
 
 /**

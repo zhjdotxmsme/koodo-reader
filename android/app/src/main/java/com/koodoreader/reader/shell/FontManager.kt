@@ -116,7 +116,13 @@ object FontManager {
         if (key.isEmpty()) return null
         if (key in GENERIC_CSS) return Typeface.create(key, Typeface.NORMAL)
         val file = fontFileFor(context, key) ?: return null
-        return typefaceForFile(file)
+        return typefaceForFile(file, genericFallback = genericFallbackForKey(key))
+    }
+
+    private fun genericFallbackForKey(key: String): String = when {
+        key == "bundled:lxgw_wenkai_lite" -> "serif"
+        key == "bundled:inter" -> "sans-serif"
+        else -> "serif"
     }
 
     /**
@@ -124,7 +130,7 @@ object FontManager {
      *
      *  - a bundled `res/font` resource is copied once into the font directory;
      *  - an imported font is already a file there;
-     *  - a named system font (`/system/fonts/...`) is copied once too.
+     *  - a named system font (`/system/fonts/...`) is referenced in place (no 30MB TTC copy).
      *
      * Both consumers need a path rather than a resource id: `Typeface` can
      * load either, but the WebView's `@font-face` only accepts a URL, which is
@@ -145,11 +151,7 @@ object FontManager {
         val system = File("/system/fonts").listFiles()
             ?.firstOrNull { NativeFontKeys.normalizeFontName(it.name) == key }
             ?: return null
-        val target = File(dir, "system-$key.${system.extension.ifEmpty { "ttf" }}")
-        return runCatching {
-            if (!target.isFile || target.length() == 0L) system.copyTo(target, overwrite = true)
-            target
-        }.getOrNull()
+        return system
     }
 
     /** Copy a res/font resource to [name] once; null when it cannot be read. */
@@ -168,10 +170,30 @@ object FontManager {
         }
     }
 
-    private fun typefaceForFile(file: File): Typeface? = synchronized(lru) {
-        lru[file.absolutePath]
-            ?: runCatching { Typeface.createFromFile(file) }.getOrNull()
-                ?.also { lru[file.absolutePath] = it }
+    // Keyed by absolutePath so existing cache-eviction call sites (`lru.remove(path)`)
+    // keep working; sidecar metadata verifies size/mtime/role so stale files rebuild.
+    private val lruMeta = HashMap<String, Triple<Long, Long, String>>()
+
+    private fun typefaceForFile(file: File, ttcIndex: Int = 0, genericFallback: String = "serif"): Typeface? = synchronized(lru) {
+        val key = file.absolutePath
+        val sig = Triple(file.length(), file.lastModified(), "$ttcIndex|$genericFallback")
+        val cached = lru[key]
+        if (cached != null && lruMeta[key] == sig) return cached
+        val built = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                Typeface.Builder(file)
+                    .setTtcIndex(ttcIndex)
+                    .setFallback(genericFallback)
+                    .build()
+            } else {
+                Typeface.createFromFile(file)
+            }
+        }.getOrNull() ?: runCatching { Typeface.createFromFile(file) }.getOrNull()
+        if (built != null) {
+            lru[key] = built
+            lruMeta[key] = sig
+        }
+        built
     }
 
     private val GENERIC_CSS = setOf("sans-serif", "serif", "monospace", "sans-serif-condensed")
@@ -180,21 +202,39 @@ object FontManager {
      * Foliate `@font-face` + family name for bundled/custom fonts; null when
      * [fontKey] is blank or a CSS generic (handled by [ReadestViewSettings]).
      */
-    fun foliateFontDeclaration(context: Context, fontKey: String?): FoliateFont? {
+    fun foliateFontDeclaration(
+        context: Context,
+        fontKey: String?,
+        assetHost: ReaderAssetHost? = null,
+        isFixedLayout: Boolean = false,
+    ): FoliateFont? {
         val key = fontKey?.trim().orEmpty()
         if (key.isEmpty() || key.lowercase() in GENERIC_CSS) return null
-        // Bundled and system fonts now resolve to files too, so the WebView
-        // track honours every entry of the picker (it used to fall back to
-        // serif for anything that was not an imported file).
+        if (assetHost == null || !assetHost.available) return null
         val file = fontFileFor(context, key) ?: return null
-        val family = "koodo-${key.hashCode().and(0x7FFFFFFF)}"
-        val quoted = "file://${file.absolutePath.replace("'", "\\'")}"
-        val css = "@font-face{font-family:'$family';src:url('$quoted');}" +
-            "body, p { font-family: '$family', serif !important; }"
-        return FoliateFont(family, css)
+        // CSS @font-face cannot consume TrueType Collection (.ttc) containers directly.
+        if (file.extension.equals("ttc", ignoreCase = true)) return null
+        val uniqueId = key.hashCode().toUInt().toString(16)
+        val published = assetHost.publishFont(file, uniqueId) ?: return null
+        val family = "koodo_font_$uniqueId"
+        val fontFace = buildFontFaceCss(family, published.url, file.extension)
+        val vars = ":root{--koodo-user-font:'$family';}"
+        val overrideRule = if (isFixedLayout) "" else {
+            "body,body p,body h1,body h2,body h3,body h4,body h5,body h6,body blockquote," +
+                "body li,body td,body th,body div:not([class*=\"icon\"]):not(.iconfont)," +
+                "body span:not([class*=\"icon\"]):not(.iconfont):not([class*=\"Icon\"])" +
+                "{font-family:'$family',\"Noto Serif CJK SC\",\"Noto Sans CJK SC\",serif !important;}"
+        }
+        return FoliateFont(family, fontFace + vars + overrideRule, published.virtualPath)
     }
 
-    data class FoliateFont(val family: String, val css: String)
+    internal fun buildFontFaceCss(family: String, url: String, ext: String): String {
+        val format = if (ext.equals("otf", ignoreCase = true)) "opentype" else "truetype"
+        return "@font-face{font-family:'$family';src:url('$url') format('$format');" +
+            "font-weight:400;font-style:normal;font-display:block;}"
+    }
+
+    data class FoliateFont(val family: String, val css: String, val virtualPath: String? = null)
 
     private fun displayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { c ->

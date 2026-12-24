@@ -1,3 +1,5 @@
+import { snapUtf16OffsetForCfi } from './text-boundaries.mjs'
+
 const findIndices = (arr, f) => arr
     .map((x, i, a) => f(x, i, a) ? i : null).filter(x => x != null)
 const splitAt = (arr, is) => [-1, ...is, arr.length].reduce(({ xs, a }, b) =>
@@ -343,13 +345,15 @@ export const toRange = (doc, parts, filter) => {
 
         const range = doc.createRange()
 
+        const offSafe = (node, off) => typeof node?.nodeValue === 'string'
+            ? snapUtf16OffsetForCfi(node.nodeValue, off) : off
         if (start.before) range.setStartBefore(start.node)
         else if (start.after) range.setStartAfter(start.node)
-        else range.setStart(start.node, start.offset)
+        else range.setStart(start.node, offSafe(start.node, start.offset))
 
         if (end.before) range.setEndBefore(end.node)
         else if (end.after) range.setEndAfter(end.node)
-        else range.setEnd(end.node, end.offset)
+        else range.setEnd(end.node, offSafe(end.node, end.offset))
         return range
     } catch {
         return null

@@ -1,5 +1,7 @@
 package com.koodoreader.engine.layout
 
+import com.koodoreader.core.common.Utf16Clusters
+
 /**
  * Pagination options.
  *
@@ -477,21 +479,27 @@ class LayoutEngine(
         }
         if (legal > 0) return BreakDecision(legal, forced = false, nextScanFrom = scan)
 
-        // 2) no legal break fits.
+        // 2) no legal break fits — binary search directly over cluster boundaries so
+        // neither sliceWidth nor line slicing can ever touch half a surrogate pair or VS.
         return if (overflowWrap == OverflowWrap.BREAK_WORD) {
-            var lo = start + 1
-            var hi = text.length
-            var fit = start + 1
-            while (lo <= hi) {
-                val mid = (lo + hi) / 2
-                if (sliceWidth(mid) <= available) {
-                    fit = mid
-                    lo = mid + 1
+            val bounds = Utf16Clusters.clusterBoundaries(text)
+            var loIdx = bounds.indexOfFirst { it > start }
+            if (loIdx < 0) return BreakDecision(text.length, forced = true, nextScanFrom = scan)
+            val hiIdx = bounds.lastIndex
+            var fitIdx = loIdx
+            var l = loIdx
+            var h = hiIdx
+            while (l <= h) {
+                val m = (l + h) ushr 1
+                val e = bounds[m]
+                if (sliceWidth(e) <= available) {
+                    fitIdx = m
+                    l = m + 1
                 } else {
-                    hi = mid - 1
+                    h = m - 1
                 }
             }
-            BreakDecision(fit, forced = true, nextScanFrom = scan)
+            BreakDecision(bounds[fitIdx], forced = true, nextScanFrom = scan)
         } else {
             // 3) overflow-wrap: normal — keep the run on this line and let it
             //    overflow the column.
@@ -536,7 +544,8 @@ class LayoutEngine(
         val lineHeightMul = style.lineHeightMultiple ?: tokens.lineHeightMultiple
         val lineH = lineHeightMul * measurer.lineHeightPx(fontSize)
         val baseline = lineHeightMul * measurer.ascentPx(fontSize)
-        val rawFirstLineIndent = tokens.firstLineIndentPx + style.textIndentEm * fontSize
+        val emPx = measurer.emAdvancePx(fontSize)
+        val rawFirstLineIndent = tokens.firstLineIndentPx + style.textIndentEm * emPx
         val ls = tokens.letterSpacingPx
         // In a quantised column the first-line indent must itself be a whole
         // number of character cells, or the first line would end with a few
@@ -551,7 +560,7 @@ class LayoutEngine(
             // be a whole number of cells for the first line to end on the
             // same grid as the rest. Rounded UP, so the indent is never
             // narrower than the reader asked for.
-            val cell = fontSize + ls
+            val cell = emPx + ls
             if (cell.isFinite() && cell > 0f && rawFirstLineIndent > 0f) {
                 // M character slots of blank space, measured the same way a
                 // run of M characters is measured: M × fontSize + (M-1) ×
@@ -612,11 +621,14 @@ class LayoutEngine(
             val forced = decision.forced
 
             // A line never ends with whitespace: the trailing space becomes the
-            // line break itself.
-            val trimmedEnd = trimTrailingWhitespace(text, start, end)
+            // line break itself. `end` is a cluster boundary from decideBreak;
+            // `safeEnd` is also snapped and guaranteed to advance by >= 1 cluster.
+            var safeEnd = Utf16Clusters.snapToClusterStart(text, trimTrailingWhitespace(text, start, end))
+            if (safeEnd <= start) safeEnd = Utf16Clusters.nextClusterEnd(text, start).coerceAtMost(text.length)
+            val trimmedEnd = safeEnd
             if (trimmedEnd == start) {
                 // The whole range was whitespace (a run of spaces at a break).
-                start = end
+                start = end.coerceAtLeast(start)
             } else {
                 val width = sliceWidth(trimmedEnd)
                 out.add(

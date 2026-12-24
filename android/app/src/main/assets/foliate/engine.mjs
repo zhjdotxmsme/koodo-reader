@@ -19,6 +19,8 @@
 //   close()               -> void
 
 import { parseRules, applyRulesToHtml } from './text-rules.mjs';
+import { takeSafe, wordRangeOffsetsAt } from './text-boundaries.mjs';
+import { decodeTextBuffer } from './text-decode.mjs';
 
 export function selectionPayload(sel, cfi, point, extra) {
     if (!sel || sel.isCollapsed) {
@@ -95,8 +97,7 @@ export function findTextRange(doc, needle) {
         raw += String(n.data || '');
     }
     if (!raw) return null;
-    const pattern = query
-        .slice(0, MAX_REANCHOR_CHARS)
+    const pattern = takeSafe(query, MAX_REANCHOR_CHARS)
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         .replace(/\s+/g, '\\s*');
     const m = new RegExp(pattern).exec(raw);
@@ -163,24 +164,11 @@ export function wordRangeAtPoint(doc, x, y) {
     const node = caret.startContainer;
     if (!node || node.nodeType !== 3) return caret;
     const text = node.textContent || '';
-    const pos = Math.max(0, Math.min(caret.startOffset, text.length));
-    const isCjk = (ch) => ch !== undefined &&
-        /[\u3040-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF]/u.test(ch);
-    const isWord = (ch) => ch !== undefined && /[\p{L}\p{N}_]/u.test(ch);
-    let a = pos;
-    let b = pos;
-    if (isCjk(text[pos])) {
-        b = pos + 1;
-    } else if (isCjk(text[pos - 1])) {
-        a = pos - 1;
-    } else {
-        while (a > 0 && isWord(text[a - 1])) a--;
-        while (b < text.length && isWord(text[b])) b++;
-    }
-    if (a === b) return caret;
+    const range = wordRangeOffsetsAt(text, caret.startOffset);
+    if (!range) return caret;
     const r = doc.createRange();
-    r.setStart(node, a);
-    r.setEnd(node, b);
+    r.setStart(node, range[0]);
+    r.setEnd(node, range[1]);
     return r;
 }
 
@@ -639,24 +627,97 @@ export function mdToHtml(md) {
     return out.join('\n') || '<p></p>';
 }
 
-function makeHtmlBook(html, title) {
-    const doc = String(html || '<p></p>');
+// Synthetic HTML books (TXT/MD/single-file HTML/DOCX) run on Foliate's renderer
+// alongside EPUB sections. In this paginator `section.load()` MUST return a URL
+// string (`iframe.src` fallback, `typeof src === 'string'` guard), while
+// `section.loadContent()` supplies the HTML source for `iframe.srcdoc` (and for
+// chunk splitting of very large sections), and `section.createDocument()` must
+// yield a DOM with the exact same structure as the rendered document for CFI,
+// search and TOC progress. Returning raw `<h1>…` markup from `load()` used to
+// resolve relative to `/foliate/` into a bogus URL that hit the SPA fallback
+// (React `index.html`), rendering an empty chapter and `vex is not defined`.
+function wrapInnerHtmlDocument(innerHtml) {
+    return '<!doctype html><html><head><meta charset="utf-8"></head><body>'
+        + innerHtml + '</body></html>';
+}
+
+function createSyntheticHtmlSection(id, baseInnerHtml) {
+    const baseInner = String(baseInnerHtml || '<p></p>');
+    let currentInner = baseInner;
+    let objectUrl = null;
+    const fullHtml = () => wrapInnerHtmlDocument(currentInner);
+    const revokeUrl = () => {
+        if (objectUrl) {
+            try { URL.revokeObjectURL(objectUrl); } catch (e) { /* ignore */ }
+            objectUrl = null;
+        }
+    };
+    const section = {
+        id: String(id),
+        href: String(id),
+        linear: 'yes',
+        size: Math.max(1, baseInner.length),
+        load: async () => {
+            if (!objectUrl && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
+                objectUrl = URL.createObjectURL(new Blob([fullHtml()], { type: 'text/html;charset=utf-8' }));
+            }
+            return objectUrl || fullHtml();
+        },
+        loadContent: async () => fullHtml(),
+        unload: () => { revokeUrl(); },
+        _isSyntheticHtmlSection: true,
+        _applyRules: (rules) => {
+            currentInner = applyRulesToHtml(baseInner, rules);
+            revokeUrl();
+        },
+    };
+    if (typeof DOMParser !== 'undefined') {
+        section.createDocument = async () =>
+            new DOMParser().parseFromString(fullHtml(), 'text/html');
+    }
+    return section;
+}
+
+function resolveSyntheticHref(sections, href) {
+    const raw = String(href == null ? '' : href);
+    if (!raw) return null;
+    if (/^\d+$/.test(raw)) {
+        const n = Number(raw);
+        if (n >= 0 && n < sections.length) return { index: n, anchor: () => 0 };
+    }
+    const [path, hash] = raw.split('#');
+    const index = sections.findIndex((s) => s.id === path || s.href === path);
+    if (index < 0) return null;
+    const anchor = hash
+        ? (doc) => (doc && typeof doc.getElementById === 'function' && doc.getElementById(hash))
+            || (doc && doc.documentElement)
+        : () => 0;
+    return { index, anchor };
+}
+
+function syntheticTocFragment(doc, id) {
+    if (!id || !doc || typeof doc.getElementById !== 'function') return null;
+    return doc.getElementById(id);
+}
+
+function makeSyntheticBook(sections, toc, title, label) {
     return {
         metadata: { title: title || '' },
         rendition: {},
-        toc: [{ label: title || 'Text', href: '0' }],
-        sections: [{
-            id: '0',
-            href: '0',
-            linear: 'yes',
-            size: doc.length,
-            createDocument: undefined,
-            load: async () => doc,
-        }],
-        splitTOCHref: (href) => [href, null],
-        getTOCFragment: (d) => d && d.documentElement,
+        toc,
+        sections,
+        resolveHref: (href) => resolveSyntheticHref(sections, href),
+        splitTOCHref: (href) => String(href == null ? '' : href).split('#'),
+        getTOCFragment: syntheticTocFragment,
         getCover: async () => null,
+        _revokeOwnedUrls: () => { for (const s of sections) s.unload(); },
     };
+}
+
+function makeHtmlBook(html, title) {
+    const label = title || 'Text';
+    const section = createSyntheticHtmlSection('0', String(html || '<p></p>'));
+    return makeSyntheticBook([section], [{ label, href: '0' }], title, label);
 }
 
 function txtToHtmlBook(text, title) {
@@ -664,29 +725,29 @@ function txtToHtmlBook(text, title) {
     if (!chapters.length) {
         return makeHtmlBook('<pre>' + escapeHtml(text) + '</pre>', title);
     }
-    return {
-        metadata: { title: title || chapters[0].title },
-        rendition: {},
-        toc: chapters.map((c, i) => ({ label: c.title, href: String(i) })),
-        sections: chapters.map((c, i) => {
-            const html = '<h1>' + escapeHtml(c.title) + '</h1><p>'
-                + escapeHtml(c.body).replace(/\n+/g, '</p><p>') + '</p>';
-            return {
-                id: String(i),
-                href: String(i),
-                linear: 'yes',
-                size: html.length,
-                load: async () => html,
-            };
-        }),
-        splitTOCHref: (href) => [href, null],
-        getTOCFragment: (d) => d && d.documentElement,
-        getCover: async () => null,
-    };
+    const sections = chapters.map((c, i) => {
+        const inner = '<h1>' + escapeHtml(c.title) + '</h1><p>'
+            + escapeHtml(c.body).replace(/\n+/g, '</p><p>') + '</p>';
+        return createSyntheticHtmlSection(String(i), inner);
+    });
+    const toc = chapters.map((c, i) => ({ label: c.title, href: String(i) }));
+    return makeSyntheticBook(sections, toc, title || chapters[0].title, title);
 }
 
 function wireSectionRules(section, rules) {
-    if (!section || typeof section.load !== 'function') return;
+    if (!section) return;
+    if (section._isSyntheticHtmlSection && typeof section._applyRules === 'function') {
+        // Always recompute from immutable baseInner so toggling rules never
+        // compounds regex replacements. Updates loadContent + createDocument
+        // (and invalidates the cached blob URL) in lockstep.
+        section._applyRules(rules);
+        return;
+    }
+    // Real EPUB/MOBI sections: `load()` returns a resource URL and paginator
+    // renders `loadContent()` via srcdoc; highlight rules are applied on the
+    // iframe `load` event (`applyRuleHighlights`). Never run HTML regex rules on
+    // a `blob:` URL string (could rewrite hex segments of the URL itself).
+    if (typeof section.load !== 'function' || section.loadContent) return;
     if (!section._originalLoad) {
         section._originalLoad = section.load.bind(section);
     }
@@ -712,17 +773,26 @@ function attachCreateDocument(book) {
     if (typeof DOMParser === 'undefined') return book;
     for (const section of book.sections || []) {
         if (typeof section.createDocument === 'function') continue;
-        const load = section.load;
+        const load = typeof section.loadContent === 'function' ? section.loadContent : section.load;
         if (typeof load !== 'function') continue;
         section.createDocument = async () => {
-            const html = await load();
-            return new DOMParser().parseFromString(
-                '<!doctype html><html><head></head><body>' + html + '</body></html>',
-                'text/html',
-            );
+            const raw = await load.call(section);
+            if (typeof raw !== 'string') return raw && raw.nodeType === 9 ? raw : null;
+            const looksFullDoc = /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(raw);
+            return new DOMParser().parseFromString(looksFullDoc ? raw : wrapInnerHtmlDocument(raw), 'text/html');
         };
     }
     return book;
+}
+
+async function readTextFile(file) {
+    // Blob.text() is hardwired to UTF-8 and corrupts GB18030/GBK/Big5 TXT into
+    // U+FFFD runs. Read bytes and decode with BOM + UTF-8 + GB18030 detection.
+    if (file && typeof file.arrayBuffer === 'function') {
+        const buf = await file.arrayBuffer();
+        return decodeTextBuffer(buf).text;
+    }
+    return await file.text();
 }
 
 async function defaultFetchFile(url) {
@@ -803,6 +873,11 @@ export function createFoliateEngine(options) {
     let lastAppliedTextRulesJson;
     let lastRendererCss = '';
     let selectionTint = 'rgba(62, 124, 89, 0.28)';
+    let rareFontCss = '';
+    let rareFontFamilies = [];
+    let lastViewSettingsInput = null;
+    let rareReportTimer = null;
+    let lastRareReportSignature = '';
     attachSelectionReporter(view, host, () => selectionTint);
 
     function requireBook() {
@@ -810,13 +885,44 @@ export function createFoliateEngine(options) {
         return book;
     }
 
+    function reportRareGlyphsInDoc(doc) {
+        const hostSink = (options && options.host) || null;
+        if (!hostSink || typeof hostSink.onEvent !== 'function') return;
+        if (!doc || !doc.body || !doc.body.textContent) return;
+        const set = new Set();
+        for (const ch of String(doc.body.textContent)) {
+            const cp = ch.codePointAt(0);
+            if ((cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff)
+                || (cp >= 0x20000 && cp <= 0x3347f) || (cp >= 0x2f800 && cp <= 0x2fa1f)) {
+                set.add(cp);
+                if (set.size >= 6000) break;
+            }
+        }
+        const sorted = Array.from(set).sort((a, b) => a - b);
+        const sig = sorted.join(',');
+        if (sig === lastRareReportSignature) return;
+        lastRareReportSignature = sig;
+        if (rareReportTimer) clearTimeout(rareReportTimer);
+        rareReportTimer = setTimeout(() => {
+            rareReportTimer = null;
+            try { hostSink.onEvent('rareGlyphs', JSON.stringify({ codePoints: sorted })); } catch (e) { /* ignore */ }
+        }, 350);
+    }
+
     async function open(url, format) {
         if (!url) throw new Error('open() requires the book URL');
         const fmt = String(format || '').toLowerCase();
         if (book) close();
+        if (view && typeof view.addEventListener === 'function' && !view.__koodoRareGlyphScanBound) {
+            view.__koodoRareGlyphScanBound = true;
+            view.addEventListener('load', (ev) => {
+                const detail = (ev && ev.detail) || {};
+                if (detail.doc) reportRareGlyphsInDoc(detail.doc);
+            });
+        }
         const file = await fetchFile(url, fmt);
         if (fmt === 'txt') {
-            const text = await file.text();
+            const text = await readTextFile(file);
             try {
                 book = txtToHtmlBook(text, file.name || 'Text');
             } catch (e) {
@@ -826,13 +932,13 @@ export function createFoliateEngine(options) {
             book = attachCreateDocument(book);
             if (view && typeof view.open === 'function') await view.open(book);
         } else if (fmt === 'md') {
-            const html = mdToHtml(await file.text());
+            const html = mdToHtml(await readTextFile(file));
             book = attachCreateDocument(makeHtmlBook(html, file.name || 'Markdown'));
             if (view && typeof view.open === 'function') await view.open(book);
         } else if (fmt === 'html' || fmt === 'htm' || fmt === 'xhtml' || fmt === 'xml'
             || fmt === 'mhtml' || fmt === 'mht' || fmt === 'docx') {
             // DOCX is converted to HTML by Kotlin before publish.
-            book = attachCreateDocument(makeHtmlBook(await file.text(), file.name || 'HTML'));
+            book = attachCreateDocument(makeHtmlBook(await readTextFile(file), file.name || 'HTML'));
             if (view && typeof view.open === 'function') await view.open(book);
         } else if (openBook) {
             book = await openBook(file, fmt);
@@ -879,6 +985,7 @@ export function createFoliateEngine(options) {
                     monospaceFont: 'Consolas',
                     defaultFont: appearance.defaultFont || 'serif',
                     defaultCJKFont: 'Noto Serif CJK SC',
+                    fontFallbackFamilies: Array.from(new Set([].concat(Array.isArray(appearance.fontFallbackFamilies) ? appearance.fontFallbackFamilies : [], rareFontFamilies))),
                     defaultFontSize: Number(appearance.defaultFontSize || 13.6),
                     minimumFontSize: 12,
                     fontWeight: 400,
@@ -888,7 +995,7 @@ export function createFoliateEngine(options) {
                     backgroundTextureId: '',
                     isEink: false,
                     isFixedLayout: !!view.isFixedLayout,
-                    userStylesheet: '',
+                    userStylesheet: rareFontCss || '',
                     zoomLevel: 100,
                     scrolled: flow === 'scrolled',
                     maxColumnCount,
@@ -1100,6 +1207,7 @@ export function createFoliateEngine(options) {
 
     async function setViewSettings(opts) {
         appearance = Object.assign({}, appearance, opts || {});
+        if (!opts || opts.__koodoRareFontRefresh !== true) lastViewSettingsInput = Object.assign({}, opts || {});
         if (opts && typeof opts.selectionColor === 'string' && opts.selectionColor) {
             selectionTint = opts.selectionColor;
             const loaded = view && view.renderer && typeof view.renderer.getContents === 'function'
@@ -1168,6 +1276,7 @@ export function createFoliateEngine(options) {
             monospaceFont: 'Consolas',
             defaultFont: appearance.defaultFont || 'serif',
             defaultCJKFont: 'Noto Serif CJK SC',
+            fontFallbackFamilies: Array.from(new Set([].concat(Array.isArray(appearance.fontFallbackFamilies) ? appearance.fontFallbackFamilies : [], rareFontFamilies))),
             defaultFontSize: Number(appearance.defaultFontSize || 13.6),
             minimumFontSize: 12,
             fontWeight: 400,
@@ -1179,7 +1288,7 @@ export function createFoliateEngine(options) {
             // A fixed-layout book (a comic, a picture book) keeps its own
             // colours: the theme must not tint its pages.
             isFixedLayout: !!(view && view.isFixedLayout),
-            userStylesheet: userSheet,
+            userStylesheet: userSheet + (rareFontCss ? '\n' + rareFontCss + '\n' + buildRareProseCss() : ''),
             zoomLevel: 100,
             scrolled: flow === 'scrolled',
             maxColumnCount,
@@ -1239,6 +1348,55 @@ export function createFoliateEngine(options) {
             }
         }
         return { ok: true };
+    }
+
+    // Compose prose font-family rule referencing rare slices between user's concrete font
+    // and generic tail. Must carry !important and sit after B5 user-font rules inside
+    // userStylesheet (readest-style appends userStylesheet last), else @font-face faces
+    // exist in CSSOM but no paragraph's font-family stack references them.
+    function buildRareProseCss() {
+        if (!rareFontFamilies.length) return '';
+        let baseStack = '';
+        const loaded = view && view.renderer && typeof view.renderer.getContents === 'function'
+            ? view.renderer.getContents() : [];
+        for (const item of loaded) {
+            const d = item && item.doc;
+            if (d && d.body && d.defaultView) {
+                const cs = d.defaultView.getComputedStyle(d.body).fontFamily;
+                if (cs) { baseStack = String(cs); break; }
+            }
+        }
+        if (!baseStack) baseStack = String(appearance.fontFamily || '');
+        const parts = [];
+        for (const raw of baseStack.split(',')) {
+            const t = raw.trim();
+            if (!t) continue;
+            const bare = t.replace(/^['"]|['"]$/g, '').toLowerCase();
+            if (bare === 'serif' || bare === 'sans-serif' || bare === 'monospace') continue;
+            if (bare.indexOf('kfrare_') === 0) continue;
+            parts.push(t);
+        }
+        const sel = 'body,body p,body h1,body h2,body h3,body h4,body h5,body h6,body blockquote,' +
+            'body li,body td,body th,body div:not([class*="icon"]):not(.iconfont),' +
+            'body span:not([class*="icon"]):not(.iconfont):not([class*="Icon"])';
+        const firstPrimary = parts.length ? parts.shift() : null;
+        const ordered = [];
+        if (firstPrimary) ordered.push(firstPrimary);
+        for (const f of rareFontFamilies) ordered.push("'" + String(f).replace(/['"]/g, '') + "'");
+        for (const p of parts) ordered.push(p);
+        ordered.push('serif');
+        return sel + '{font-family:' + ordered.join(', ') + ' !important;}';
+    }
+
+    async function applyRareFontCss(css, families) {
+        rareFontCss = String(css || '');
+        rareFontFamilies = Array.isArray(families) ? families.map(String).filter(Boolean) : [];
+        if (view && view.renderer) {
+            const r = await setViewSettings(Object.assign({}, lastViewSettingsInput || {}, { __koodoRareFontRefresh: true }));
+            try { if (typeof requestRendererReflow === 'function') requestRendererReflow(); } catch (e) { /* ignore */ }
+            return r;
+        }
+        return { ok: true, families: rareFontFamilies.length };
     }
 
     async function setAppearance(opts) {
@@ -1441,7 +1599,7 @@ export function createFoliateEngine(options) {
         const section = sections[index];
         if (!section || typeof section.createDocument !== 'function') return null;
         const doc = await section.createDocument();
-        const range = findTextRange(doc, query.slice(0, MAX_REANCHOR_CHARS));
+        const range = findTextRange(doc, takeSafe(query, MAX_REANCHOR_CHARS));
         if (!range || typeof view.getCFI !== 'function') return null;
         try {
             return String(view.getCFI(index, range) || '') || null;
@@ -1453,6 +1611,9 @@ export function createFoliateEngine(options) {
     function close() {
         if (view && typeof view.close === 'function') {
             try { view.close(); } catch (e) { log('warn', 'view.close: ' + e); }
+        }
+        if (book && typeof book._revokeOwnedUrls === 'function') {
+            try { book._revokeOwnedUrls(); } catch (e) { log('warn', 'revoke book urls: ' + e); }
         }
         book = null;
         lastTarget = null;
@@ -1479,6 +1640,7 @@ export function createFoliateEngine(options) {
         addHighlight,
         removeHighlight,
         reAnchorHighlights,
+        applyRareFontCss,
         close,
         get isOpen() { return book !== null; },
         get lastTarget() { return lastTarget; },
@@ -1491,6 +1653,8 @@ export function createFoliateEngine(options) {
 }
 
 export { parseRules, applyRulesToHtml } from './text-rules.mjs';
+export { makeHtmlBook, txtToHtmlBook, readTextFile };
+export { decodeTextBuffer, detectTextCharset } from './text-decode.mjs';
 
 export const METHODS = [
     'open',
@@ -1513,6 +1677,7 @@ export const METHODS = [
     'addHighlight',
     'removeHighlight',
     'reAnchorHighlights',
+    'applyRareFontCss',
     'close',
 ];
 

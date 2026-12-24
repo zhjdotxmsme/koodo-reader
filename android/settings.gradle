@@ -82,6 +82,9 @@ include ':engine:cfi'
 // consumed by the reader. Depends on :engine:cfi for CFI addressing (ADR-002).
 include ':engine:layout'
 
+// Rare-character differential font packs, SFNT cmap parser and Unihan index (pure JVM).
+include ':engine:font'
+
 // Native gesture / interaction core: fling physics, edge bounce, tap zones,
 // reader mode state. Pure JVM, no Android dependency (same as :engine:cfi).
 include ':engine:gesture'

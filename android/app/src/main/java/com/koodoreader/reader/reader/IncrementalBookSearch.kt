@@ -30,7 +30,7 @@ object IncrementalBookSearch {
                         chapterId = chapter.id,
                         start = offset,
                         length = query.length,
-                        excerpt = text.substring(excerptStart, excerptEnd),
+                        excerpt = com.koodoreader.core.common.Utf16Clusters.substringSafe(text, excerptStart, excerptEnd),
                         title = chapter.title?.takeIf { it.isNotBlank() } ?: chapter.id,
                     ),
                 )

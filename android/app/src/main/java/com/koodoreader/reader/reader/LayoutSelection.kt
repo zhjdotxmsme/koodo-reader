@@ -1,6 +1,7 @@
 package com.koodoreader.reader.reader
 
 import android.graphics.Paint
+import com.koodoreader.core.common.Utf16Clusters
 import com.koodoreader.engine.layout.LayoutLine
 import com.koodoreader.engine.layout.LayoutResult
 import kotlin.math.abs
@@ -21,7 +22,7 @@ object LayoutSelection {
             val mid = (lo + hi + 1) / 2
             if (prefixWidth(line.text, mid) <= localX) lo = mid else hi = mid - 1
         }
-        return lo.coerceIn(0, line.text.length)
+        return Utf16Clusters.snapToClusterStart(line.text, lo.coerceIn(0, line.text.length))
     }
 
     fun charOffsetInLine(line: LayoutLine, x: Float, paint: Paint): Int {
@@ -58,7 +59,7 @@ object LayoutSelection {
             .joinToString("") { line ->
                 val from = (a - line.start).coerceAtLeast(0)
                 val to = (b - line.start).coerceAtMost(line.text.length)
-                if (from >= to) "" else line.text.substring(from, to)
+                if (from >= to) "" else Utf16Clusters.substringSafe(line.text, from, to)
             }
     }
 

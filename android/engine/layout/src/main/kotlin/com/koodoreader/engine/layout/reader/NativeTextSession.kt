@@ -50,6 +50,7 @@ class NativeTextSession(
             letterSpacingPx = options.letterSpacingPx,
             textJustify = options.textJustify,
             quantizeColumnToCells = options.quantizeColumnToCells,
+            emSizePx = measurer.emAdvancePx(options.fontSizePx),
         )
         val layout = LayoutEngine(measurer, options).layout(document, tokens)
         viewportWidthPx = width

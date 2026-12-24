@@ -105,14 +105,14 @@ class SearchIndex private constructor(
 
                 // Extract context before (up to CONTEXT_LEN chars, clamped to start)
                 val beforeStart = (matchStart - CONTEXT_LEN).coerceAtLeast(0)
-                val contextBefore = text.substring(beforeStart, matchStart)
+                val contextBefore = com.koodoreader.core.common.Utf16Clusters.substringSafe(text, beforeStart, matchStart)
 
                 // Extract matched text (exact case from original text)
                 val matchedText = text.substring(matchStart, matchEnd)
 
                 // Extract context after (up to CONTEXT_LEN chars, clamped to end)
                 val afterEnd = (matchEnd + CONTEXT_LEN).coerceAtMost(text.length)
-                val contextAfter = text.substring(matchEnd, afterEnd)
+                val contextAfter = com.koodoreader.core.common.Utf16Clusters.substringSafe(text, matchEnd, afterEnd)
 
                 // Build absolute CFI: spine-level CFI + chapter-local offset
                 val localCfi = "/2/0:${matchStart}"

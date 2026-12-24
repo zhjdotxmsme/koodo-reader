@@ -463,6 +463,11 @@ class FoliateHostBridge(
         return pending.payload
     }
 
+    /** Push rare-character slice @font-face CSS and family list into Foliate's renderer style pipeline. */
+    fun applyRareFontCss(css: String, families: List<String>) {
+        runJsFireAndForget("applyRareFontCss", listOf(JSONObject.quote(css), JSONArray(families).toString()))
+    }
+
     private fun runJsFireAndForget(method: String, args: List<String>) {
         val callId = java.util.UUID.randomUUID().toString()
         val argList = args.joinToString(",")

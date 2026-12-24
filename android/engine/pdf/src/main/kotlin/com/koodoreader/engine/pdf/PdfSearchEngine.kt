@@ -176,12 +176,12 @@ class PdfSearchEngine {
         if (idx < 0 || hay.isEmpty()) {
             // No exact match in the snippet text (pdf.js may split the
             // match across runs): just trim.
-            return hay.take(ctx * 2)
+            return com.koodoreader.core.common.Utf16Clusters.takeSafe(hay, ctx * 2)
         }
         val start = (idx - ctx).coerceAtLeast(0)
         val end = (idx + needle.length + ctx).coerceAtMost(hay.length)
         val prefix = if (start > 0) "…" else ""
         val suffix = if (end < hay.length) "…" else ""
-        return prefix + hay.substring(start, end) + suffix
+        return prefix + com.koodoreader.core.common.Utf16Clusters.substringSafe(hay, start, end) + suffix
     }
 }

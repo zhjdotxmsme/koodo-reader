@@ -1,29 +1,12 @@
 package com.koodoreader.engine.layout
 
+import com.koodoreader.core.common.Utf16Clusters
+
 /**
  * Line-break opportunity rules — the CSS `word-break` / `line-break` subset the
- * pagination needs.
- *
- * CSS defines break opportunities per *character pair* (a break is allowed
- * between characters `a` and `b` when the `line-break` property permits it).
- * The full table is huge (UAX #14); this module implements the three cases that
- * actually occur in EPUB text:
- *
- *  1. a break **after** a collapsible whitespace character (all modes);
- *  2. a break **between two adjacent CJK ideographs** (NORMAL only — the
- *     browser default `line-break: auto` allows it, which is how CJK text
- *     wraps without spaces);
- *  3. a break between any two characters (BREAK_ALL — the mode the desktop
- *     engine applies to CJK paragraphs via its default stylesheet).
- *
- * KEEP_ALL keeps only rule 1, which is the CJK "禁则"/`word-break: keep-all`
- * behaviour the desktop reader offers for Western-language CJK paragraphs.
- *
- * CJK Ext-B ideographs (U+20000+) are surrogate pairs in UTF-16, so a
- * per-character scan cannot see them; those characters therefore only break
- * under BREAK_ALL (or through [OverflowWrap.BREAK_WORD] in the shaper). This is
- * a deliberate, documented approximation — real CJK Ext-B text is rare in
- * EPUBs and the desktop engine (browser) handles it natively.
+ * pagination needs. Scanned by Unicode code point / grapheme cluster boundaries
+ * so CJK Extension B–J ideographs (surrogate pairs) are real CJK break units and
+ * base + variation-selector sequences are never split apart.
  */
 
 /** True for a collapsible whitespace character (CSS `white-space: normal`). */
@@ -32,40 +15,33 @@ fun isCollapsibleWhitespace(ch: Char): Boolean = when (ch) {
     else -> false
 }
 
-/**
- * True for a character the browser treats as breakable between neighbours:
- * CJK ideographs, kana, Hangul, and fullwidth forms.
- */
-fun isIdeograph(ch: Char): Boolean = when {
-    ch in '\u3400'..'\u4DBF' -> true // CJK Extension A
-    ch in '\u4E00'..'\u9FFF' -> true // CJK Unified Ideographs
-    ch in '\uF900'..'\uFAFF' -> true // CJK Compatibility Ideographs
-    ch in '\u3040'..'\u30FF' -> true // Hiragana + Katakana
-    ch in '\u3005'..'\u3007' -> true // vertical ideographic description
-    ch in '\uAC00'..'\uD7A3' -> true // Hangul Jamo + Syllables
-    ch in '\uFF00'..'\uFF60' -> true // fullwidth forms
+/** Code-point version of [isIdeograph]: supports supplementary-plane Han and kana/hangul/fullwidth. */
+fun isIdeographCodePoint(cp: Int): Boolean = when {
+    cp in 0x3400..0x4DBF -> true
+    cp in 0x4E00..0x9FFF -> true
+    cp in 0xF900..0xFAFF -> true
+    Utf16Clusters.isIdeographic(cp) -> true // Ext C..J & compatibility extensions
+    cp in 0x3040..0x30FF -> true // Hiragana + Katakana
+    cp in 0x3005..0x3007 -> true
+    cp in 0xAC00..0xD7A3 -> true // Hangul syllables
+    cp in 0xFF00..0xFF60 -> true // fullwidth forms
     else -> false
 }
 
+/** True for a character the browser treats as breakable between neighbours (BMP delegate). */
+fun isIdeograph(ch: Char): Boolean = isIdeographCodePoint(ch.code)
+
 /**
- * Characters that may not start a line (行首禁则 / kinsoku shori): closing
- * brackets and quotes, sentence punctuation, small kana, iteration marks.
- *
- * The list is the CJK core of UAX #14's `CL`/`CP`/`EX`/`IS` classes plus the
- * Japanese small-kana rule; it intentionally does not try to be the full table.
+ * Characters that may not start a line (行首禁则 / kinsoku shori).
  */
 fun isLineStartProhibited(ch: Char): Boolean = ch in LINE_START_PROHIBITED
 
 private val LINE_START_PROHIBITED: Set<Char> = setOf(
-    // ASCII / Latin punctuation.
     ',', '.', '!', '?', ':', ';', ')', ']', '}',
-    // CJK & fullwidth punctuation.
     '、', '。', '，', '．', '！', '？', '：', '；', '…', '‥', '・', 'ー', '～',
     '）', '］', '｝', '〉', '》', '」', '』', '】', '〕', '〗', '〙', '〛',
     '％', '‰', '℃', '°',
-    // Iteration marks.
     '々', '〻', 'ゝ', 'ゞ', 'ヽ', 'ヾ',
-    // Small kana (Japanese line-start prohibition).
     'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'っ', 'ゃ', 'ゅ', 'ょ', 'ゎ', 'ゕ', 'ゖ',
     'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ッ', 'ャ', 'ュ', 'ョ', 'ヮ', 'ヵ', 'ヶ',
 )
@@ -79,14 +55,12 @@ private val LINE_END_PROHIBITED: Set<Char> = setOf(
     '(', '[', '{', '（', '［', '｛', '〈', '《', '「', '『', '【', '〔', '〖', '〘', '〚',
 )
 
-/**
- * Whether breaking before `end` would violate kinsoku, looking past trailing
- * whitespace on the line (the shaper trims it, so `"（ "` still ends with `（`).
- */
 private fun isProhibitedBreak(text: String, end: Int): Boolean {
     if (end <= 0 || end >= text.length) return false
-    // Never split a surrogate pair.
+    // Never split a surrogate pair or a base + variation-selector / combining sequence.
     if (text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) return true
+    val nextCp = text.codePointAt(end)
+    if (Utf16Clusters.isVariationSelector(nextCp) || Utf16Clusters.isCombiningMark(nextCp)) return true
     if (isLineStartProhibited(text[end])) return true
     var prev = end - 1
     while (prev > 0 && isCollapsibleWhitespace(text[prev])) prev--
@@ -94,71 +68,77 @@ private fun isProhibitedBreak(text: String, end: Int): Boolean {
 }
 
 /**
- * All indices `e` at which a line **may end** (i.e. break *after* char `e - 1`),
- * in ascending order. `0` is never included: a line must be non-empty.
- *
- * Kinsoku (避头尾) is applied in every [WordBreak] mode, including
- * [WordBreak.BREAK_ALL]: `break-all` relaxes *where* a break may occur but a
- * browser still refuses to start a line with `。` or end one with `「`.
+ * All indices `e` (UTF-16 offsets, always cluster-aligned) at which a line may end.
  */
 fun breakEnds(text: String, wordBreak: WordBreak): IntArray {
-    when {
-        text.isEmpty() -> return IntArray(0)
-
-        wordBreak == WordBreak.BREAK_ALL ->
-            return IntArray(text.length) { i -> i + 1 }
-                .filter { !isProhibitedBreak(text, it) }
-                .toIntArray()
-
-        else -> {
-            val out = ArrayList<Int>()
-            for (i in 1..text.length) {
-                val before = text[i - 1]
-                val breakable = when {
-                    isCollapsibleWhitespace(before) -> true
-                    wordBreak == WordBreak.NORMAL && i < text.length &&
-                        isIdeograph(before) && isIdeograph(text[i]) -> true
-                    else -> false
-                }
-                if (breakable && !isProhibitedBreak(text, i)) out.add(i)
-            }
-            return IntArray(out.size) { i -> out[i] }
+    if (text.isEmpty()) return IntArray(0)
+    val out = ArrayList<Int>()
+    if (wordBreak == WordBreak.BREAK_ALL) {
+        var e = Utf16Clusters.nextClusterEnd(text, 0)
+        while (true) {
+            if (!isProhibitedBreak(text, e)) out.add(e)
+            if (e >= text.length) break
+            e = Utf16Clusters.nextClusterEnd(text, e)
         }
+        return IntArray(out.size) { i -> out[i] }
     }
+
+    var s = 0
+    while (s < text.length) {
+        val e = Utf16Clusters.nextClusterEnd(text, s)
+        val beforeCp = text.codePointAt(s)
+        val breakable = when {
+            isCollapsibleWhitespace(text[s]) -> true
+            wordBreak == WordBreak.NORMAL && e < text.length -> {
+                val afterCp = text.codePointAt(e)
+                // Clause punctuation U+3001/U+3002 sit in CJK Symbols & Punctuation
+                // (outside fullwidth forms 0xFF00..0xFF60), so without this branch
+                // they never offered a break AFTER them — e.g. `"A、B"` had no
+                // break point between `、` and `B` and got glued to neighbouring
+                // Latin words, forcing early wraps with a single huge space gap.
+                // Kinsoku on `afterCp` (another closing mark) is enforced by
+                // `isProhibitedBreak` below, so `。。` never splits.
+                (isIdeographCodePoint(beforeCp) && isIdeographCodePoint(afterCp)) ||
+                    beforeCp == 0x3001 || beforeCp == 0x3002
+            }
+            else -> false
+        }
+        if (breakable && !isProhibitedBreak(text, e)) out.add(e)
+        s = e
+    }
+    return IntArray(out.size) { i -> out[i] }
 }
 
 /**
- * Counts the gaps **between two ideographs** inside `text[start..end)`.
- *
- * These are the gaps that inter-ideograph justification stretches. Chinese
- * text has no word gaps, so this is the only kind of gap available to
- * distribute the leftover width of a justified Chinese line.
- *
- * The count is of *gaps*, so a run of N ideographs yields N-1 gaps.
- *
- * @return the number of adjacent ideograph pairs in the range.
+ * Counts the gaps **between two CJK ideographs** inside `text[start..end)` at
+ * cluster boundaries (Ext B+ included).
  */
 fun countIdeographGaps(text: String, start: Int, end: Int): Int {
-    val from = start.coerceIn(0, text.length)
-    val to = end.coerceIn(from, text.length)
+    val from = Utf16Clusters.snapToClusterStart(text, start.coerceIn(0, text.length))
+    val to = Utf16Clusters.snapToClusterStart(text, end.coerceIn(from, text.length))
     if (to - from < 2) return 0
     var count = 0
-    for (i in from until to - 1) {
-        if (isIdeograph(text[i]) && isIdeograph(text[i + 1])) count++
+    var s = from
+    var e = Utf16Clusters.nextClusterEnd(text, s)
+    while (e < to && e > s) {
+        val nextS = e
+        val nextE = Utf16Clusters.nextClusterEnd(text, nextS)
+        if (nextE <= to) {
+            if (isIdeographCodePoint(text.codePointAt(s)) && isIdeographCodePoint(text.codePointAt(nextS))) {
+                count++
+            }
+        }
+        s = nextS
+        e = nextE
     }
     return count
 }
 
 /**
- * Trim the trailing whitespace of a line, since the browser moves a line-ending
- * space to the next line and drops it there.
- *
- * @return `end` moved back past any trailing collapsible whitespace, never below
- *   [start] (a whitespace-only remainder is kept as-is so the shaper always
- *   advances).
+ * Trim the trailing whitespace of a line, never cutting into a cluster.
  */
 fun trimTrailingWhitespace(text: String, start: Int, end: Int): Int {
-    var e = end
+    var e = end.coerceIn(0, text.length)
     while (e > start && isCollapsibleWhitespace(text[e - 1])) e--
     return if (e == start) end else e
 }

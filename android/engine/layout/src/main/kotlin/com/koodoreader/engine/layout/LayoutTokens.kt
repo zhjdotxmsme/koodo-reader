@@ -164,6 +164,14 @@ data class LayoutTokens(
      * decision (and the app's) to switch it on.
      */
     val quantizeColumnToCells: Boolean = false,
+    /**
+     * One em advance in layout coordinate units (the units [measurer] widths use).
+     * Defaults to [fontSizePx] when [fontSizePx] is already in physical px; callers
+     * passing a logical sp [fontSizePx] to a scaling [TextMeasurer] supply the
+     * physical em advance via `measurer.emAdvancePx(fontSizePx)` so column
+     * quantisation aligns to real glyph cells instead of logical units.
+     */
+    val emSizePx: Float = fontSizePx,
 ) {
     init {
         require(viewportWidthPx > 0f) { "viewportWidthPx must be > 0 (was $viewportWidthPx)" }
@@ -186,6 +194,7 @@ data class LayoutTokens(
         require(fontSizePx + letterSpacingPx > 0f) {
             "fontSizePx + letterSpacingPx must be > 0"
         }
+        require(emSizePx.isFinite() && emSizePx > 0f) { "emSizePx must be > 0 (was $emSizePx)" }
         require(paraSpacingPx >= 0f) { "paraSpacingPx must be >= 0 (was $paraSpacingPx)" }
         require(firstLineIndentPx >= 0f) { "firstLineIndentPx must be >= 0 (was $firstLineIndentPx)" }
         require(columnGapPx >= 0f) { "columnGapPx must be >= 0 (was $columnGapPx)" }
@@ -214,7 +223,7 @@ data class LayoutTokens(
         // engine paginates for would drift apart.
         return CjkColumn.fit(
             availablePx = raw,
-            fontSizePx = fontSizePx,
+            fontSizePx = emSizePx,
             letterSpacingPx = letterSpacingPx,
             minCells = MIN_QUANTISED_CELLS,
         ).widthPx.coerceAtLeast(1f)

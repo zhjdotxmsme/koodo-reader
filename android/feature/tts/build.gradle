@@ -70,6 +70,7 @@ android {
 }
 
 dependencies {
+    implementation project(':core:common')
     // Sentence segmentation is fed by :engine:text (P5, already committed):
     // `TextSourceSentenceSource` reads a chapter window through its `TextSource`
     // and decodes it with a host-supplied decoder lambda.

@@ -1,5 +1,6 @@
 package com.koodoreader.reader.reader
 
+import com.koodoreader.core.common.Utf16Clusters
 import com.koodoreader.engine.layout.LayoutLine
 import com.koodoreader.engine.layout.SelectionGeometry
 import com.koodoreader.engine.layout.SelectionVisuals
@@ -8,10 +9,13 @@ import com.koodoreader.engine.layout.SelectionVisuals
  * Mutable selection range over layout character offsets, shared by the native
  * paged Canvas track and the ChapterLoader tracks ([TextPageView] / [TextScrollView]).
  *
- * Pure state transitions (no Compose imports) — callers keep a recomposition
- * counter (`mutableIntStateOf`) to redraw when the range changes.
+ * [start]/[end] are expressed in the coordinate space produced by [lineStartOf]
+ * (default `{ it.start }` = block-local legacy space; ChapterLoader tracks pass
+ * document-global line starts via `block.globalStart + line.start`).
  */
-class LineSelectionController {
+class LineSelectionController(
+    private val lineStartOf: (LayoutLine) -> Int = { it.start },
+) {
 
     var start: Int = 0
         private set
@@ -36,6 +40,59 @@ class LineSelectionController {
         anchorEnd = this.end
     }
 
+    fun globalStartOf(line: LayoutLine): Int = lineStartOf(line)
+    fun globalEndOf(line: LayoutLine): Int = lineStartOf(line) + line.text.length
+
+    fun intersects(line: LayoutLine): Boolean =
+        line.imageSrc == null && line.text.isNotEmpty() && globalEndOf(line) > start && globalStartOf(line) < end
+
+    fun localStartIn(line: LayoutLine): Int =
+        Utf16Clusters.snapToClusterStart(line.text, (start - globalStartOf(line)).coerceIn(0, line.text.length))
+
+    fun localEndIn(line: LayoutLine): Int =
+        Utf16Clusters.snapToClusterStart(line.text, (end - globalStartOf(line)).coerceIn(0, line.text.length))
+
+    private fun orderedLines(lines: List<LayoutLine>): List<LayoutLine> =
+        lines.filter { it.imageSrc == null && it.text.isNotEmpty() }
+            .sortedWith(compareBy({ it.page }, { it.column }, { it.y }))
+
+    /** Snap a global selection offset down to a cluster boundary in whichever line contains/precedes it. */
+    private fun snapGlobal(lines: List<LayoutLine>, offset: Int): Int {
+        val ordered = orderedLines(lines)
+        if (ordered.isEmpty()) return offset
+        val line = ordered.lastOrNull { globalStartOf(it) <= offset } ?: ordered.first()
+        val local = (offset - globalStartOf(line)).coerceIn(0, line.text.length)
+        return globalStartOf(line) + Utf16Clusters.snapToClusterStart(line.text, local)
+    }
+
+    private fun clusterStartBeforeGlobal(lines: List<LayoutLine>, offsetExclusive: Int): Int {
+        val ordered = orderedLines(lines)
+        if (ordered.isEmpty()) return offsetExclusive
+        val line = ordered.lastOrNull { globalStartOf(it) < offsetExclusive } ?: ordered.first()
+        val local = (offsetExclusive - globalStartOf(line)).coerceIn(0, line.text.length)
+        val prev = if (local <= 0) {
+            // find previous line's last cluster start
+            val idx = ordered.indexOf(line)
+            if (idx > 0) {
+                val prevLine = ordered[idx - 1]
+                val pl = Utf16Clusters.prevClusterStart(prevLine.text, prevLine.text.length)
+                return globalStartOf(prevLine) + pl
+            }
+            0
+        } else {
+            Utf16Clusters.prevClusterStart(line.text, local)
+        }
+        return globalStartOf(line) + prev
+    }
+
+    private fun nextClusterEndGlobal(lines: List<LayoutLine>, offset: Int): Int {
+        val ordered = orderedLines(lines)
+        if (ordered.isEmpty()) return offset + 1
+        val line = ordered.lastOrNull { globalStartOf(it) <= offset } ?: ordered.last()
+        val local = (offset - globalStartOf(line)).coerceIn(0, line.text.length)
+        return globalStartOf(line) + Utf16Clusters.nextClusterEnd(line.text, local).coerceAtLeast(local + 1).coerceAtMost(line.text.length)
+    }
+
     /** Extend around the current anchor interval to an absolute character [offset]. */
     fun setRangeFromDrag(offset: Int) {
         if (!hasSelection) return
@@ -54,7 +111,6 @@ class LineSelectionController {
         end = b
     }
 
-    /** Start a long-press selection at [point] (local to [lines]' coordinate space). */
     fun startLongPressAt(
         lines: List<LayoutLine>,
         x: Float,
@@ -64,14 +120,14 @@ class LineSelectionController {
         val line = SelectionGeometry.lineAtPoint(lines, x, y) ?: return false
         val local = SelectionGeometry.localOffsetAtX(line, x, measure)
         val word = SelectionGeometry.initialWordRange(line.text, local) ?: return false
-        val a = line.start + word.first
-        val b = line.start + word.second
+        val gs = globalStartOf(line)
+        val a = gs + word.first
+        val b = gs + word.second
         if (b <= a) return false
         setRange(a, b)
         return true
     }
 
-    /** Finger move while long-press selecting (extends around the initial anchor word). */
     fun extendLongPressTo(
         lines: List<LayoutLine>,
         x: Float,
@@ -80,7 +136,8 @@ class LineSelectionController {
     ) {
         if (!hasSelection) return
         val line = nearestLineOnY(lines, y) ?: return
-        val offset = line.start + SelectionGeometry.localOffsetAtX(line, x, measure)
+        val local = SelectionGeometry.localOffsetAtX(line, x, measure)
+        val offset = globalStartOf(line) + local
         val (a, b) = SelectionGeometry.adjustedRangeForDrag(anchorStart, anchorEnd, offset)
         if (b > a) {
             start = a
@@ -88,7 +145,6 @@ class LineSelectionController {
         }
     }
 
-    /** Dragging one of the round handles by a probe point (root or local space matching [lines]). */
     fun dragHandleTo(
         isStartHandle: Boolean,
         lines: List<LayoutLine>,
@@ -98,10 +154,23 @@ class LineSelectionController {
     ) {
         if (!hasSelection) return
         val line = nearestLineOnY(lines, y) ?: return
-        val offset = line.start + SelectionGeometry.localOffsetAtX(line, x, measure)
-        val (a, b) = SelectionGeometry.clampHandleDrag(isStartHandle, offset, start, end)
-        start = a
-        end = b
+        val local = SelectionGeometry.localOffsetAtX(line, x, measure)
+        val offset = globalStartOf(line) + local
+        if (isStartHandle) {
+            val maxStart = clusterStartBeforeGlobal(lines, end).coerceAtLeast(globalStartOf(lines.minByOrNull { globalStartOf(it) } ?: line))
+            val sa = snapGlobal(lines, minOf(offset, maxStart)).coerceAtLeast(0)
+            if (sa < end) {
+                start = sa
+                anchorStart = sa
+            }
+        } else {
+            val minEnd = nextClusterEndGlobal(lines, start)
+            val sb = snapGlobal(lines, maxOf(offset, minEnd))
+            if (sb > start) {
+                end = sb
+                anchorEnd = sb
+            }
+        }
     }
 
     fun visuals(
@@ -109,17 +178,14 @@ class LineSelectionController {
         measure: (LayoutLine, String) -> Float,
         rtl: Boolean = false,
     ): SelectionVisuals? =
-        if (!hasSelection) null else SelectionGeometry.visualsForRange(lines, start, end, measure, rtl)
+        if (!hasSelection) null else SelectionGeometry.visualsForRange(lines, start, end, measure, rtl, lineStartOf)
 
     fun excerpt(lines: List<LayoutLine>): String {
         if (!hasSelection) return ""
-        return lines.asSequence()
-            .filter { it.imageSrc == null && it.end > start && it.start < end }
-            .sortedWith(compareBy({ it.page }, { it.column }, { it.y }))
+        return orderedLines(lines)
+            .filter { globalEndOf(it) > start && globalStartOf(it) < end }
             .joinToString("") { line ->
-                val from = (start - line.start).coerceAtLeast(0)
-                val to = (end - line.start).coerceAtMost(line.text.length)
-                if (from >= to) "" else line.text.substring(from, to)
+                Utf16Clusters.substringSafe(line.text, localStartIn(line), localEndIn(line))
             }
     }
 

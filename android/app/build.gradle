@@ -40,6 +40,7 @@ android {
         applicationId "com.koodoreader.reader"
         minSdk 24
         targetSdk 34
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         versionCode Math.max(1, Integer.parseInt((project.findProperty("versionCode") ?: "1").toString()))
         versionName (project.findProperty("versionName") ?: "0.0.0").toString()
 
@@ -207,6 +208,7 @@ dependencies {
     implementation project(':core:ui')
     implementation project(':engine:cfi')
     implementation project(':engine:layout')
+    implementation project(':engine:font')
     implementation project(':engine:gesture')
     // Native PDF reading core (P3, docs/android-native-migration.md §6):
     // pdf.js in the engine WebView, Apache-2.0, zero .so.
@@ -316,6 +318,9 @@ dependencies {
     // `runBlocking` for the suspend import pipeline (import → read E2E test).
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.1'
     testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.1'
+    // On-device rendering tests (Paint / Canvas / Typeface — cannot run in local JVM tests).
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 
     // org.json is an ANDROID PLATFORM API (android.jar) at runtime; on the JVM
     // unit-test classpath it hits the "not mocked" stub. Mirror :engine:pdf's

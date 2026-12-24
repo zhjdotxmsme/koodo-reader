@@ -1,4 +1,5 @@
 import { CHUNK_ATTRIBUTE, splitSection } from './section-chunks.js'
+import { snapUtf16OffsetForCfi } from './text-boundaries.mjs'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -428,16 +429,23 @@ const uncollapse = range => {
         if (node?.nodeType === 1) return node
         return endContainer
     }
-    if (endOffset + 1 < endContainer.length) range.setEnd(endContainer, endOffset + 1)
-    else if (endOffset > 1) range.setStart(endContainer, endOffset - 1)
+    const txt = endContainer.nodeValue || ''
+    if (endOffset + 1 < endContainer.length) range.setEnd(endContainer, snapUtf16OffsetForCfi(txt, endOffset + 1))
+    else if (endOffset > 1) range.setStart(endContainer, snapUtf16OffsetForCfi(txt, endOffset - 1))
     else return endContainer.parentNode
     return range
 }
 
 const makeRange = (doc, node, start, end = start) => {
     const range = doc.createRange()
-    range.setStart(node, start)
-    range.setEnd(node, end)
+    const txt = node?.nodeValue
+    if (typeof txt === 'string') {
+        range.setStart(node, snapUtf16OffsetForCfi(txt, start))
+        range.setEnd(node, snapUtf16OffsetForCfi(txt, end))
+    } else {
+        range.setStart(node, start)
+        range.setEnd(node, end)
+    }
     return range
 }
 

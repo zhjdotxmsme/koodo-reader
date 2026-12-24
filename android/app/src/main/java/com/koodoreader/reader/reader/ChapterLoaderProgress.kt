@@ -54,7 +54,7 @@ object ChapterLoaderProgress {
         val text = item.blocks.joinToString("\n") { it.text }
         val start = location.start.coerceIn(0, text.length)
         val end = (location.end.coerceAtLeast(start)).coerceAtMost(text.length)
-        return text.substring(start, end).take(maxLen)
+        return com.koodoreader.core.common.Utf16Clusters.takeSafe(com.koodoreader.core.common.Utf16Clusters.substringSafe(text, start, end), maxLen)
     }
 
     fun cfiForFrame(loader: ChapterLoader, frame: ReaderFrame): String? {

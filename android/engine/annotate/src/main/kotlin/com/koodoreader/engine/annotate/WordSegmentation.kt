@@ -1,5 +1,7 @@
 package com.koodoreader.engine.annotate
 
+import com.koodoreader.core.common.Utf16Clusters
+
 /**
  * Word segmentation for the long-press initial selection (P0-6 item 4).
  *
@@ -102,17 +104,20 @@ object WordSegmentation {
      * Anything unrecognised is [Script.OTHER] and becomes its own run rather
      * than being merged into a neighbour of unknown type.
      */
-    fun scriptOf(c: Char): Script = when {
-        c.isWhitespace() -> Script.SPACE
-        c in CJK_EXT_A_START..CJK_EXT_A_END -> Script.CJK
-        c in CJK_UNIFIED_START..CJK_UNIFIED_END -> Script.CJK
-        c in CJK_COMPAT_START..CJK_COMPAT_END -> Script.CJK
-        c in CJK_SURROGATE_LEAD_START..CJK_SURROGATE_LEAD_END -> Script.CJK
-        c in KANA_START..KANA_END -> Script.KANA
-        c in HANGUL_START..HANGUL_END -> Script.HANGUL
-        c.isDigit() -> Script.DIGIT
-        c.isLetter() -> Script.LATIN
-        isPunctuation(c) -> Script.PUNCTUATION
+    fun scriptOf(c: Char): Script = scriptOfCodePoint(c.code)
+
+    fun scriptOfCodePoint(cp: Int): Script = when {
+        Character.isWhitespace(cp) -> Script.SPACE
+        cp in 0xD800..0xDFFF -> Script.OTHER
+        cp in CJK_EXT_A_START.code..CJK_EXT_A_END.code -> Script.CJK
+        cp in CJK_UNIFIED_START.code..CJK_UNIFIED_END.code -> Script.CJK
+        cp in CJK_COMPAT_START.code..CJK_COMPAT_END.code -> Script.CJK
+        Utf16Clusters.isIdeographic(cp) -> Script.CJK
+        cp in KANA_START.code..KANA_END.code -> Script.KANA
+        cp in HANGUL_START.code..HANGUL_END.code -> Script.HANGUL
+        Character.isDigit(cp) -> Script.DIGIT
+        Character.isLetter(cp) -> Script.LATIN
+        cp <= 0xFFFF && isPunctuation(cp.toChar()) -> Script.PUNCTUATION
         else -> Script.OTHER
     }
 
@@ -143,14 +148,17 @@ object WordSegmentation {
         if (text.isEmpty()) return emptyList()
         val words = mutableListOf<Word>()
         var start = 0
-        var script = scriptOf(text[0])
-        for (i in 1 until text.length) {
-            val next = scriptOf(text[i])
+        var script = scriptOfCodePoint(text.codePointAt(0))
+        var i = Character.charCount(text.codePointAt(0))
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            val next = scriptOfCodePoint(cp)
             if (next != script) {
                 words += Word(start, i, script)
                 start = i
                 script = next
             }
+            i += Character.charCount(cp)
         }
         words += Word(start, text.length, script)
         return words

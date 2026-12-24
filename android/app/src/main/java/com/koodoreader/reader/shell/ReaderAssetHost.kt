@@ -38,6 +38,28 @@ class ReaderAssetHost(
         server?.releaseExposed(ReaderFiles.virtualPath(file))
     }
 
+    data class PublishedFont(val url: String, val virtualPath: String)
+
+    /**
+     * Publish a font file on the loopback HTTP origin so WebView `@font-face` rules
+     * use a same-origin HTTP URL (page origin is `http://127.0.0.1`, file access is off).
+     * Uses an ASCII virtual path namespaced under `fonts/` (distinct from book paths).
+     */
+    fun publishFont(file: File, uniqueId: String): PublishedFont? {
+        val srv = server ?: return null
+        if (!available || !file.isFile) return null
+        val ext = file.extension.lowercase().ifBlank { "ttf" }
+        val safeId = uniqueId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val desired = "fonts/$safeId.$ext"
+        val key = srv.exposeFile(desired, file)
+        return PublishedFont("$baseUrl/$key", key)
+    }
+
+    /** Release a virtual path returned by [PublishedFont.virtualPath]. */
+    fun releaseFontPath(virtualPath: String) {
+        server?.releaseExposed(virtualPath)
+    }
+
     companion object {
         val NONE = ReaderAssetHost("", null)
     }

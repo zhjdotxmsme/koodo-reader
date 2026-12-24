@@ -97,15 +97,16 @@ fun TextPageView(
         return
     }
 
-    val sel = remember(control) { LineSelectionController() }
+    val sel = remember(control, view.layout) { LineSelectionController(lineStartOf = { l -> view.layout.blocks.getOrNull(l.blockIndex)?.let { it.globalStart + l.start } ?: l.start }) }
     var selRev by remember(control) { mutableIntStateOf(0) }
     var handleDragging by remember(control) { mutableStateOf(false) }
     var selectingInProgress by remember(control) { mutableStateOf(false) }
     var canvasBounds by remember(control) { mutableStateOf(Rect.Zero) }
     val measurePaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
-    val measure: (LayoutLine, String) -> Float = remember(measurePaint) {
+    val measure: (LayoutLine, String) -> Float = remember(measurePaint, typeface) {
         { line, text ->
             measurePaint.textSize = line.fontSizePx
+            measurePaint.typeface = typeface
             measurePaint.measureText(text)
         }
     }
@@ -123,11 +124,20 @@ fun TextPageView(
         r.bottom + canvasBounds.top - rootBoxOriginInRoot.y,
     )
 
+
+    fun toChapterLocationOffset(globalOffset: Int): Int {
+        val ordered = pageLines.filter { it.imageSrc == null }.sortedWith(compareBy({ it.page }, { it.column }, { it.y }))
+        val l = ordered.lastOrNull { sel.globalStartOf(it) <= globalOffset } ?: ordered.firstOrNull() ?: return globalOffset
+        val local = (globalOffset - sel.globalStartOf(l)).coerceIn(0, l.text.length)
+        val b = view.layout.blocks.getOrNull(l.blockIndex) ?: return globalOffset
+        return b.globalStart + l.blockIndex + local
+    }
+
     fun publishSelection(menuOpen: Boolean) {
         val excerpt = sel.excerpt(pageLines)
         control.selectionText = excerpt
         control.selectionLocation = if (excerpt.isNotBlank()) {
-            TextLocation(view.location.chapterId, sel.start, sel.end)
+            TextLocation(view.location.chapterId, toChapterLocationOffset(sel.start), toChapterLocationOffset(sel.end))
         } else {
             null
         }

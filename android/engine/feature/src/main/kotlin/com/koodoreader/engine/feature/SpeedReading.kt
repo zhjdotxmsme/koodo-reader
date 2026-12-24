@@ -69,6 +69,19 @@ class SpeedReading(
 
     // ---------------------------------------------------------------- internals
 
+    private fun chunkTokenByClusters(token: String, limit: Int): List<String> {
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < token.length) {
+            val target = minOf(token.length, i + limit)
+            var end = com.koodoreader.core.common.Utf16Clusters.snapToClusterStart(token, target)
+            if (end <= i) end = com.koodoreader.core.common.Utf16Clusters.nextClusterEnd(token, i)
+            out.add(token.substring(i, end))
+            i = end
+        }
+        return out
+    }
+
     private fun chunkFor(token: String): SpeedChunk =
         SpeedChunk(token, orpIndex(token), durationFor(token))
 
@@ -89,7 +102,7 @@ class SpeedReading(
 
         val capped = ArrayList<String>(out.size)
         for (token in out) {
-            if (token.length <= limit) capped.add(token) else capped.addAll(token.chunked(limit))
+            if (token.length <= limit) capped.add(token) else capped.addAll(chunkTokenByClusters(token, limit))
         }
         return capped
     }
@@ -109,14 +122,30 @@ class SpeedReading(
          */
         fun orpIndex(word: String): Int {
             if (word.isEmpty()) return 0
+            val bounds = com.koodoreader.core.common.Utf16Clusters.clusterBoundaries(word)
+            val n = bounds.lastIndex
             val pivot = when {
-                word.length <= 1 -> 0
-                word.length <= 5 -> 1
-                word.length <= 9 -> 2
-                word.length <= 13 -> 3
+                n <= 1 -> 0
+                n <= 5 -> 1
+                n <= 9 -> 2
+                n <= 13 -> 3
                 else -> 4
-            }
-            return pivot.coerceAtMost(word.length - 1)
+            }.coerceIn(0, (n - 1).coerceAtLeast(0))
+            return bounds[pivot]
+        }
+
+        /**
+         * Split [word] into (before, pivot, after) at the whole cluster around [orpStart]
+         * (defaults to [orpIndex]). Never cuts a surrogate pair or base+VS sequence.
+         */
+        fun splitAtPivot(word: String, orpStart: Int = orpIndex(word)): Triple<String, String, String> {
+            if (word.isEmpty()) return Triple("", "", "")
+            val s = com.koodoreader.core.common.Utf16Clusters.snapToClusterStart(
+                word,
+                orpStart.coerceIn(0, word.length),
+            ).let { if (it >= word.length) com.koodoreader.core.common.Utf16Clusters.prevClusterStart(word, word.length) else it }
+            val e = com.koodoreader.core.common.Utf16Clusters.nextClusterEnd(word, s)
+            return Triple(word.substring(0, s), word.substring(s, e), word.substring(e))
         }
 
         /**

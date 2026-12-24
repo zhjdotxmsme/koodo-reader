@@ -32,6 +32,14 @@ object Charsets {
     const val UTF_32_BE = "UTF-32BE"
     const val ASCII = "US-ASCII"
     const val GBK = "GBK"
+    /**
+     * GB18030-2022 / GB18030 superset name understood by `Charset.forName`.
+     * Intentionally NOT added to [Legacy]: GBK text is also valid 2-byte GB18030,
+     * so putting both into the same scoring loop would make them tie and fail
+     * the ambiguity margin. Four-byte GB18030 sequences are detected structurally
+     * before legacy scoring in [CharsetDetector] instead.
+     */
+    const val GB18030 = "GB18030"
     const val BIG5 = "Big5"
     const val SHIFT_JIS = "Shift_JIS"
     const val EUC_KR = "EUC-KR"

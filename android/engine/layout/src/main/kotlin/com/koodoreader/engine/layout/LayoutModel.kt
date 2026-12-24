@@ -257,10 +257,12 @@ class LayoutResult(
         val text = line.text
         if (text.isEmpty()) return line.start
         val relX = (x - line.x).coerceIn(0f, line.width)
-        for (i in 1..text.length) {
-            if (measurer.prefixWidth(text, i, line.fontSizePx, tokens.letterSpacingPx) > relX) return line.start + i - 1
+        val bounds = com.koodoreader.core.common.Utf16Clusters.clusterBoundaries(text)
+        for (k in 1 until bounds.size) {
+            val e = bounds[k]
+            if (measurer.prefixWidth(text, e, line.fontSizePx, tokens.letterSpacingPx) > relX) return line.start + bounds[k - 1]
         }
-        return (line.start + text.length - 1).coerceAtMost(line.end)
+        return line.start + bounds[bounds.size - 2]
     }
 
     /** The position of the n-th character of the whole document. */

@@ -156,9 +156,10 @@ class TextReaderViewModel(
         adoptSession(buildSession(location))
     }
 
-    private fun effectiveOptions(): PaginatorOptions = layoutOptions.copy(
-        fontSizePx = layoutOptions.fontSizePx * fontScaleInternal,
-    )
+    // `layoutOptions` (from ReaderTypography.paginatorOptions) already carries the user's
+    // fontScale inside settings.fontSize and is in physical px; multiplying fontScaleInternal
+    // again double-scaled text on the ChapterLoader Canvas track.
+    private fun effectiveOptions(): PaginatorOptions = layoutOptions
 
     private fun cacheKey(location: TextLocation) = CacheKey(
         location.chapterId,

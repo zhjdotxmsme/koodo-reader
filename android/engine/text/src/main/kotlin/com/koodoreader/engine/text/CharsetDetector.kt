@@ -114,11 +114,31 @@ object CharsetDetector {
         if (bytes.isEmpty()) {
             return CharsetGuess(Charsets.UTF_8, 0.0, 0, listOf("empty input -> UTF-8 default"))
         }
-        val sample = if (bytes.size > probeBytes) bytes.copyOf(probeBytes) else bytes
+        var sample = if (bytes.size > probeBytes) bytes.copyOf(probeBytes) else bytes
 
         bomGuess(sample)?.let { return it }
 
-        val validation = Utf8.validate(sample)
+        var validation = Utf8.validate(sample)
+        var utf8ProbeCut = false
+        if (!validation.valid) {
+            // A fixed-byte probe (default 4096) can slice through the middle of a
+            // multi-byte UTF-8 character (4-byte Ext B+ chars are especially prone).
+            // If the ONLY error is an incomplete valid sequence tail at the probe
+            // boundary, validate the complete UTF-8 prefix instead of misclassifying
+            // the whole book as a legacy code page.
+            val cut = completeUtf8PrefixLength(sample, validation.errorOffset, validation.reason)
+            if (cut != null) {
+                sample = sample.copyOf(cut)
+                val rechecked = Utf8.validate(sample)
+                if (rechecked.valid) {
+                    validation = rechecked
+                    utf8ProbeCut = true
+                } else {
+                    sample = if (bytes.size > probeBytes) bytes.copyOf(probeBytes) else bytes
+                    validation = Utf8.validate(sample)
+                }
+            }
+        }
         if (validation.valid) {
             if (validation.asciiOnly) {
                 return CharsetGuess(
@@ -142,12 +162,19 @@ object CharsetDetector {
             return CharsetGuess(
                 Charsets.UTF_8, confidence, 0,
                 listOf(
-                    "strict UTF-8 validation passed " +
-                        "(${validation.codePoints} code points, ${sample.size} bytes)" +
+                    (if (utf8ProbeCut) "UTF-8 valid after trimming probe-cut tail sequence (" else "strict UTF-8 validation passed (") +
+                        "${validation.codePoints} code points, ${sample.size} bytes)" +
                         if (lowControl) "; contains C0 control bytes" else "",
                 ),
             )
         }
+
+        // GB18030 four-byte sequences (81..FE 30..39 81..FE 30..39) cannot occur as
+        // legal byte pairs in GBK, Big5, Shift_JIS or EUC-KR (none of their trail-byte
+        // ranges includes 0x30..0x39). Detecting them structurally BEFORE the sample
+        // size guard and legacy scoring avoids misclassifying rare-ideograph TXT
+        // books as GBK and turning Ext B+ characters into U+FFFD on 2-byte decode.
+        detectGb18030FourByte(sample)?.let { return it }
 
         if (sample.size < MIN_SAMPLE_BYTES) {
             return CharsetGuess(
@@ -210,6 +237,121 @@ object CharsetDetector {
     /** Convenience overload: detect from the first [probe] bytes of a source. */
     fun detect(source: TextSource, probe: Int = DEFAULT_PROBE_BYTES): CharsetGuess =
         detect(source.read(0, minOf(probe.toLong(), source.length).toInt()), probe)
+
+    /**
+     * When [reason] indicates a truncated UTF-8 sequence at [errorOffset] and the
+     * remaining bytes are valid continuations of its expected lead length, returns
+     * [errorOffset] (length of the complete UTF-8 prefix); otherwise null.
+     */
+    private fun completeUtf8PrefixLength(bytes: ByteArray, errorOffset: Int, reason: String): Int? {
+        if (!reason.startsWith("truncated ")) return null
+        if (errorOffset <= 0 || errorOffset >= bytes.size) return null
+        val avail = bytes.size - errorOffset
+        if (avail > 3) return null
+        val b0 = bytes[errorOffset].toInt() and 0xFF
+        val expected = when (b0) {
+            in 0xC2..0xDF -> 2
+            in 0xE0..0xEF -> 3
+            in 0xF0..0xF4 -> 4
+            else -> return null
+        }
+        if (avail >= expected) return null
+        for (k in 1 until avail) {
+            if ((bytes[errorOffset + k].toInt() and 0xFF) !in 0x80..0xBF) return null
+        }
+        // Also guard against overlong/surrogate prefixes on 3/4-byte leads:
+        if (b0 == 0xE0 && avail >= 2 && (bytes[errorOffset + 1].toInt() and 0xFF) < 0xA0) return null
+        if (b0 == 0xED && avail >= 2 && (bytes[errorOffset + 1].toInt() and 0xFF) > 0x9F) return null
+        if (b0 == 0xF0 && avail >= 2 && (bytes[errorOffset + 1].toInt() and 0xFF) < 0x90) return null
+        if (b0 == 0xF4 && avail >= 2 && (bytes[errorOffset + 1].toInt() and 0xFF) > 0x8F) return null
+        return errorOffset
+    }
+
+    internal data class Gb18030Structure(
+        val fourByteCount: Int,
+        val twoByteCount: Int,
+        val invalidCount: Int,
+        val completeByteLength: Int,
+    )
+
+    /**
+     * Scans [sample] with GB18030's state machine (ASCII, 2-byte GBK, 4-byte).
+     * A trailing partial sequence cut off by the probe window is treated as
+     * window truncation (`completeByteLength` stops before it), not corruption.
+     */
+    internal fun analyzeGb18030Structure(sample: ByteArray): Gb18030Structure {
+        var i = 0
+        var four = 0
+        var two = 0
+        var invalid = 0
+        val n = sample.size
+        val gbkLayout = Charsets.GBK_LAYOUT
+        while (i < n) {
+            val b0 = sample[i].toInt() and 0xFF
+            if (b0 < 0x80) {
+                i++
+                continue
+            }
+            if (b0 in 0x81..0xFE) {
+                if (i + 1 >= n) break // truncated 2nd byte at probe end
+                val b1 = sample[i + 1].toInt() and 0xFF
+                if (b1 in 0x30..0x39) {
+                    if (i + 3 >= n) {
+                        // Only treat as clean window truncation if b2 (when present)
+                        // is a valid 0x81..0xFE lead; otherwise malformed.
+                        if (i + 2 >= n || (sample[i + 2].toInt() and 0xFF) in 0x81..0xFE) {
+                            return Gb18030Structure(four, two, invalid, i)
+                        }
+                    }
+                    if (i + 3 < n) {
+                        val b2 = sample[i + 2].toInt() and 0xFF
+                        val b3 = sample[i + 3].toInt() and 0xFF
+                        if (b2 in 0x81..0xFE && b3 in 0x30..0x39) {
+                            four++
+                            i += 4
+                            continue
+                        }
+                    }
+                    invalid++
+                    i += 2
+                    continue
+                }
+                if (gbkLayout.isTrail(b1)) {
+                    two++
+                    i += 2
+                    continue
+                }
+                invalid++
+                i++
+            } else {
+                invalid++
+                i++
+            }
+        }
+        return Gb18030Structure(four, two, invalid, i.coerceAtMost(n))
+    }
+
+    private fun detectGb18030FourByte(sample: ByteArray): CharsetGuess? {
+        val st = analyzeGb18030Structure(sample)
+        if (st.fourByteCount < 1 || st.invalidCount != 0 || st.completeByteLength < 4) return null
+        return runCatching {
+            val cs = java.nio.charset.Charset.forName(Charsets.GB18030)
+            val decoder = cs.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            val cb = decoder.decode(java.nio.ByteBuffer.wrap(sample, 0, st.completeByteLength))
+            if (cb.toString().contains(Charsets.REPLACEMENT_CHAR)) return null
+            CharsetGuess(
+                charset = Charsets.GB18030,
+                confidence = if (st.fourByteCount >= 3) 0.95 else 0.90,
+                bomLength = 0,
+                reasons = listOf(
+                    "GB18030 4-byte sequences=${st.fourByteCount}, 2-byte=${st.twoByteCount}, invalid=0",
+                ),
+                pairs = st.fourByteCount * 2 + st.twoByteCount,
+            )
+        }.getOrNull()
+    }
 
     /** Short form: just the charset name. */
     fun detectName(bytes: ByteArray, probeBytes: Int = DEFAULT_PROBE_BYTES): String =

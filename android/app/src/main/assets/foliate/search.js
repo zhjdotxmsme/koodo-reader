@@ -1,3 +1,5 @@
+import { nextCodePointOffset, takeSafe, takeLastSafe } from './text-boundaries.mjs'
+
 // length for context in excerpts
 const CONTEXT_LENGTH = 50
 
@@ -32,8 +34,8 @@ const makeExcerpt = (strs, { startIndex, startOffset, endIndex, endOffset }) => 
     const trimmedEnd = normalizeWhitespace(collectAfter(strs, endIndex, endOffset)).trimEnd()
     const ellipsisPre = trimmedStart.length < CONTEXT_LENGTH ? '' : '…'
     const ellipsisPost = trimmedEnd.length < CONTEXT_LENGTH ? '' : '…'
-    const pre = `${ellipsisPre}${trimmedStart.slice(-CONTEXT_LENGTH)}`
-    const post = `${trimmedEnd.slice(0, CONTEXT_LENGTH)}${ellipsisPost}`
+    const pre = `${ellipsisPre}${takeLastSafe(trimmedStart, CONTEXT_LENGTH)}`
+    const post = `${takeSafe(trimmedEnd, CONTEXT_LENGTH)}${ellipsisPost}`
     return { pre, match, post }
 }
 
@@ -172,8 +174,9 @@ const regexSearch = function* (strs, query, options = {}) {
     let m
     while ((m = re.exec(haystack)) !== null) {
         if (m[0].length === 0) {
-            // zero-width match: advance to avoid an infinite loop
-            re.lastIndex = m.index + 1
+            // zero-width match: advance by a whole code point to avoid an infinite loop
+            // and never leave lastIndex between surrogate halves.
+            re.lastIndex = nextCodePointOffset(haystack, m.index)
             continue
         }
         const range = rangeFromFlat(cum, m.index, m.index + m[0].length)
@@ -192,8 +195,8 @@ const makeNearbyExcerpt = (haystack, matched) => {
     const trimmedEnd = normalizeWhitespace(haystack.slice(clusterEnd)).trimEnd()
     const ellipsisPre = trimmedStart.length < CONTEXT_LENGTH ? '' : '…'
     const ellipsisPost = trimmedEnd.length < CONTEXT_LENGTH ? '' : '…'
-    const pre = `${ellipsisPre}${trimmedStart.slice(-CONTEXT_LENGTH)}`
-    const post = `${trimmedEnd.slice(0, CONTEXT_LENGTH)}${ellipsisPost}`
+    const pre = `${ellipsisPre}${takeLastSafe(trimmedStart, CONTEXT_LENGTH)}`
+    const post = `${takeSafe(trimmedEnd, CONTEXT_LENGTH)}${ellipsisPost}`
     const segments = []
     let cursor = clusterStart
     for (const o of matched) {
