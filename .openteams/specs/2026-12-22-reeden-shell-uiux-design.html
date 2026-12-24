@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Reeden 风格书架 / 笔记 / 首页 / 统计 / 我的 全面 UI·UX 改造设计</title>
+<style>
+  body { font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; margin: 0; background: #f8f5fb; color: #1e1626; line-height: 1.65; }
+  main { max-width: 1080px; margin: 0 auto; padding: 36px 28px 80px; }
+  h1 { color: #6b2d90; font-size: 28px; margin-bottom: 6px; }
+  h2 { color: #5b247b; border-left: 4px solid #6b2d90; padding-left: 10px; margin-top: 34px; }
+  h3 { color: #3b1b52; margin-top: 22px; }
+  .meta { color: #6e6577; font-size: 14px; margin-bottom: 24px; }
+  .decisions { background: #fff; border: 1px solid #e8e1ee; border-radius: 14px; padding: 14px 20px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .decisions b { color: #6b2d90; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; margin: 12px 0; font-size: 14px; }
+  th, td { border: 1px solid #ece6f1; padding: 8px 12px; text-align: left; vertical-align: top; }
+  th { background: #f3eefa; color: #3b1b52; }
+  code { background: #f2ecf7; color: #4b1f6b; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+  .card { background: #fff; border: 1px solid #e8e1ee; border-radius: 12px; padding: 14px 18px; margin: 12px 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Reeden 风格壳层 UI / UX 全面改造设计</h1>
+<div class="meta">日期：2026-12-22 · 目标：Koodo Reader 原生 Compose 壳（NativeShellActivity，-Ptarget=native / nativeHost flavor）· 参考：Reeden 五批截图</div>
+
+<div class="decisions">
+  <div><b>底部五栏：</b>书架 / 统计 / 首页 / 我的 / 笔记（Reeden 顺序）</div>
+  <div><b>启动默认页：</b>首页（HOME，用户已确认）</div>
+  <div><b>默认主色：</b>Reeden 紫 #6B2D90，提供多色板切换</div>
+  <div><b>长按书籍：</b>默认「打开菜单」（含「选择」入口）</div>
+  <div><b>交付方式：</b>一次性全量落地，逐阶段编译+单测，最后装机截图验收</div>
+  <div><b>会员体系：</b>Koodo 无会员，移除付费墙，替换为云同步/报告入口</div>
+</div>
+
+<h2>1. 现状基线与硬约束</h2>
+<ul>
+  <li>原生壳现有 4 个 tab：<code>LIBRARY / NOTES / STATS / SETTINGS</code>，起始页 <code>LIBRARY</code>；主题主色为品牌蓝 <code>#3A6EA5</code>，底栏用 Material3 <code>NavigationBarItem</code>。</li>
+  <li>路由使用 <code>NavHost</code> 字符串路由，纯函数规则集中在 <code>ShellDestinations.kt</code>（<code>ShellTab</code>、<code>ShellNav</code>、<code>LEAF_OWNERS</code>、<code>topLevelFor</code>、<code>hidesBottomBar</code>、<code>allRoutes</code>）。</li>
+  <li><b>Room schema 冻结（schema.lock）</b>：<code>books</code> 表无标签/分类/阅读状态列。书籍组织数据（标签、分类顺序、书单、状态覆盖）存于新的 SharedPreferences Store，自定义分类直接复用现有 <code>LibraryPrefs.shelves</code>（<code>shelfList</code>）。</li>
+  <li>JVM 单测 <code>returnDefaultValues=true</code>，<code>org.json</code> 不可用于纯 JVM 往返测试 → 新 Store 采用纯 Kotlin 百分号转义分隔符编解码，纯 JVM 可测。</li>
+  <li>阅读统计在独立库 <code>koodo-stats.db</code>（<code>reading_sessions</code>、<code>manual_stats</code>）；目标 <code>ReadingGoals(dailyWords, dailyMinutes, yearlyBooks)</code> 与 <code>StatsPrefs</code> 已存在。进度在 <code>ReaderProgressPrefs</code>，最近阅读在 <code>RecentBooks</code>。</li>
+  <li>笔记表 <code>notes</code>（<code>notes</code> 列非空=想法，空=划线；<code>tag</code> 列存标签）+ <code>bookmarks</code> 表；<code>NoteListItem.kind</code>（<code>AnnotationKind.HIGHLIGHT/NOTE/BOOKMARK</code>）可精确区分三类。</li>
+</ul>
+
+<h2>2. 视觉规范（Reeden 视觉语言）</h2>
+<table>
+  <tr><th>元素</th><th>浅色值</th><th>深色值</th><th>说明</th></tr>
+  <tr><td>主色 primary</td><td>#6B2D90（白字对比度约 8.7:1）</td><td>#D4AEF7</td><td>文字、图标、进度、选中态</td></tr>
+  <tr><td>浅紫填充</td><td>搜索框 #F4EEF7；分段底 #F2ECF6；选中分段白底</td><td>#241E2D / #2A2334</td><td>胶囊搜索框、分段控件、标签胶囊、步进圆钮</td></tr>
+  <tr><td>页面背景 / 卡片</td><td>背景 #FFFFFF；卡片 #FFFFFF + 1dp 边 #E8E1EE + 圆角 12dp + 0 阴影</td><td>背景 #151218；卡片 #1D1923 + 边 #352D40</td><td>所有设置/列表/统计卡片</td></tr>
+  <tr><td>文字</td><td>主 #1C1522，次 #6E6577（对比度 &gt; 5:1）</td><td>#F0EAF5 / #CFC5D8</td><td>满足 WCAG 4.5:1</td></tr>
+</table>
+<ul>
+  <li><b>主题色板机制</b>：在 <code>core:designsystem</code> 新增 <code>ShellColorPalette</code>（REEDEN_PURPLE 默认、BRAND_BLUE、FOREST_GREEN、WARM_SEPIA、ROSE），每套给完整 <code>ColorTokens</code>（light/dark），JVM 测试校验全部 <code>textPairs</code> 对比度与 <code>requireOpaque</code>。保留原 <code>ColorTokens.LIGHT/DARK</code> 常量与既有测试不破坏。<code>KoodoTheme(darkTheme, palette, content)</code> 增加可选参数；<code>ShellAppearancePrefs.accentPaletteFlow</code> 持久化（<code>shell_appearance</code> 文件）；<code>NativeShellActivity</code> 订阅并下发。<b>阅读器纸张主题仍走 ThemeSpec，不受影响。</b></li>
+  <li><b>线性图标</b>：生成一组 Lucide 风格 strokeWidth=1.8、圆角线帽的矢量 drawable（<code>ic_r_*.xml</code>），避免 Material 实心图标破坏 Reeden 观感。</li>
+  <li><b>底栏（自定义 Composable）</b>：白底+顶部分隔线；5 项等高；选中项图标置于紫色圆角方块内（白图标）或紫图标、下方紫字 + 20dp 宽紫色短横线；未选中灰色线图标 + 灰字。各 tab 子页面底栏保留并高亮归属 tab。</li>
+  <li><b>统一组件库（<code>shell/ui/ReedenUi.kt</code>）</b>：细线 ChevronRight / 返回箭头 / MoreCircle（圆圈三点 ⊙）自绘图标；<code>ReedenHeader</code>、<code>ReedenBackBar</code>、<code>ReedenCard</code>、<code>ReedenSection</code>、<code>ReedenRow</code>（图标/标题/副标题/右值+›/Switch/步进器 − N +）、<code>PillSearchBar</code>、<code>ReedenSegmented</code>、<code>ReedenPurpleChips</code>（选中紫底白字）、<code>UnderlineTabs</code>、<code>ReedenActionMenu</code>（圆角 14dp 描边浮层菜单，分组线、✓ 勾选项、› 右标、红色危险项）、<code>ReedenSheet</code>（ModalBottomSheet + 拖拽柄 + 大标题副标题）、<code>WavyNoteText</code>（用 onTextLayout 绘制波浪下划线 + 「展开/收起」蓝字）、<code>ReedenCover</code>（复用 <code>rememberCoverState</code>，支持圆角、比例、左侧书脊光影与占位色）。</li>
+</ul>
+
+<h2>3. 导航与路由</h2>
+<ul>
+  <li><code>ShellTab</code>：<code>LIBRARY("library","Library")</code>、<code>STATS("stats","Reading Stats")</code>、<code>HOME("home","Home")</code>、<code>MINE("mine","Mine")</code>、<code>NOTES("notes","Notes")</code>；<code>START = HOME</code>，<code>barOrder() = [LIBRARY, STATS, HOME, MINE, NOTES]</code>。</li>
+  <li><code>ShellNav.SETTINGS</code>（"settings"）不再是 tab，而是挂在 NavHost 的普通叶子路由，渲染原完整 <code>SettingsScreen</code>（更多设置），<code>LEAF_OWNERS[SETTINGS] = MINE</code>。补登 <code>WORDBOOK</code> 到 <code>LEAF_OWNERS</code> 和 <code>allRoutes()</code>（修复生词本底栏不高亮的旧 bug）。</li>
+  <li>所有设置旧叶子路由（BACKUP/TRASH/DICTIONARY/WORDBOOK/APPEARANCE/READING/TRANSLATE/TTS/ABOUT/LOGS/CHAPTER_EDITOR）归属改为 <code>MINE</code>。</li>
+  <li>新增路由（纯函数集中声明，非空 StringType 查询参数 defaultValue=""）：
+    <table>
+      <tr><th>路由常量 / pattern</th><th>页面</th><th>底栏归属</th></tr>
+      <tr><td>HOME</td><td>首页</td><td>HOME（tab）</td></tr>
+      <tr><td>MINE</td><td>我的</td><td>MINE（tab）</td></tr>
+      <tr><td>BOOK_DETAIL_PATTERN (<code>book_detail/{bookKey}</code>)</td><td>书籍详情</td><td>LIBRARY</td></tr>
+      <tr><td>TAG_MANAGE ("tag_manage")</td><td>标签管理</td><td>MINE</td></tr>
+      <tr><td>TAG_BOOKS_PATTERN (<code>tag_books?tag={tag}</code>)</td><td>标签下书籍列表</td><td>LIBRARY</td></tr>
+      <tr><td>CATEGORY_MANAGE ("category_manage")</td><td>分类管理</td><td>MINE</td></tr>
+      <tr><td>CATEGORY_BOOKS_PATTERN (<code>category_books?name={name}</code>)</td><td>分类书籍列表（也供书架分类卡跳转）</td><td>LIBRARY</td></tr>
+      <tr><td>BOOKLIST_MANAGE ("booklist_manage")</td><td>书单管理</td><td>MINE</td></tr>
+      <tr><td>BOOKLIST_BOOKS_PATTERN (<code>booklist_books?name={name}</code>)</td><td>书单内书籍列表</td><td>MINE</td></tr>
+      <tr><td>MY_READING ("my_reading")</td><td>我的阅读（时间线）</td><td>MINE</td></tr>
+      <tr><td>REVIEW_LIST ("reviews")</td><td>我的书评/想法</td><td>MINE</td></tr>
+      <tr><td>AUTHOR_MANAGE ("author_manage")</td><td>作者管理</td><td>MINE</td></tr>
+      <tr><td>STORAGE_MANAGE ("storage_manage")</td><td>存储管理</td><td>MINE</td></tr>
+      <tr><td>FONT_MANAGE ("font_manage")</td><td>字体管理</td><td>MINE</td></tr>
+      <tr><td>THEME_PALETTE ("theme_palette")</td><td>主题配色</td><td>MINE</td></tr>
+      <tr><td>PRIVACY ("privacy")</td><td>隐私安全</td><td>MINE</td></tr>
+      <tr><td>HELP ("help")</td><td>帮助中心</td><td>MINE</td></tr>
+      <tr><td>NOTES_OF_BOOK_PATTERN (<code>notes_of_book?bookKey={bookKey}</code>)</td><td>单书笔记详情</td><td>NOTES</td></tr>
+      <tr><td>GOAL_RECORDS ("goal_records")</td><td>目标达成记录</td><td>STATS</td></tr>
+      <tr><td>ACHIEVEMENTS ("achievements")</td><td>阅读成就</td><td>STATS</td></tr>
+      <tr><td>ANNUAL_REPORT ("annual_report")</td><td>年度阅读报告</td><td>STATS</td></tr>
+    </table>
+  </li>
+  <li><code>ShellScaffold</code> 用 <code>LifecycleEventEffect(ON_RESUME)</code> 触发 <code>ShellDataHub.refresh()</code>，从阅读器返回时首页/统计/笔记状态立即刷新；并注册返回栈恢复。</li>
+  <li><code>ShellDestinationsTest</code> 更新为五栏断言，补充新路由唯一性、无 tab 前缀冲突、底栏显隐与归属测试。</li>
+</ul>
+
+<h2>4. 数据层设计</h2>
+<ul>
+  <li><code>BookOrgStore</code>（prefs 文件 <code>book_org_prefs</code>，StateFlow 实时通知）：
+    <ul>
+      <li>书籍标签 <code>bookTags: Map&lt;String, List&lt;String&gt;&gt;</code>、标签顺序 <code>tagOrder</code>、新标签置顶 <code>newTagOnTop</code>、标签分组 <code>tagGroups: Map&lt;String, List&lt;String&gt;&gt;</code>。</li>
+      <li>阅读状态覆盖 <code>statusOverrides: Map&lt;String, ShelfBookStatus&gt;</code>，枚举 <code>UNREAD / READING / PAUSED / FINISHED / ABANDONED / WANT_TO_READ</code>；未设置时按 <code>ReaderProgressPrefs.fractionOf</code> 推导（≤0.01 未读，≥0.99 读完，其余在读）。待读清单用 <code>WANT_TO_READ</code>。</li>
+      <li>书单 <code>booklists: Map&lt;String, List&lt;String&gt;&gt;</code> + 顺序；分类排序 <code>categoryOrder</code> 与自定义分类封面（可选）。</li>
+      <li>分类本体复用 <code>LibraryPrefs.shelves()</code> 读写，保证书架筛选、加入书架、云同步一致。</li>
+    </ul>
+  </li>
+  <li><code>ShelfSettingsStore</code>（prefs <code>shelf_settings</code>，纯 Kotlin KV 编码 + StateFlow）：<code>layoutMode(grid|flow|list|spine)</code>、<code>gridColumns(2..6, 默认3)</code>、<code>adaptiveColumns</code>、列距/行距/左右边距、<code>coverCorner</code>、<code>coverRatio("5:7")</code>、<code>coverFit</code>、<code>coverSpineEffect</code>、<code>spineShowTitle</code>、<code>spineGap</code>、<code>shelfGroupMode(category|none|status|tag|author，默认 category)</code>、<code>showEmptyCategories</code>、<code>showSearchBar</code>、<code>showQuickFilter</code>、<code>quickFilterType(category|status|tag)</code>、<code>longPressAction(menu|select，默认 menu)</code>、<code>coverTapAction(detail|open，默认 detail)</code>、<code>showRecentShortcut</code>、<code>frostedTopBar</code>。所有项都真实作用于书架渲染与交互。</li>
+  <li><code>HomePrefs</code>：首页组件 ID 有序列表（默认 Reeden 六件套：REPORT_BANNER、CURRENTLY_READING、TODAY_GOAL、WEEK_STATS、RANDOM_PICK、YEAR_FINISHED），其余组件在「添加组件」中启用后追加/移除；横幅关闭标记。</li>
+  <li><code>StatsViewPrefs</code>：统计模块显隐、统计指标卡指标项显隐、最短记录时长（默认 30 秒）、日均口径；单页最大记录时长复用 <code>StatsPrefs.loadMaxPageSeconds/saveMaxPageSeconds</code>。</li>
+  <li><code>ShellDataHub</code>（进程级 StateFlow 聚合）：books（Room Flow）、annotations（notes+bookmarks 映射为 <code>NoteListItem</code>，提取共享 mapper）、sessions（suspend 加载）、words（words 表 Flow）、progressFractions、recentKeys；<code>refresh()</code> 重读 sessions 与进度。</li>
+</ul>
+
+<h2>5. 页面与功能规格</h2>
+
+<h3>5.1 书架</h3>
+<ul>
+  <li>顶栏：大标题「书架 ⌄」（下拉切换分组方式：按分类 / 平铺 / 按阅读状态 / 按标签 / 按作者）+ 月亮/太阳快捷深浅色切换（写 <code>ShellAppearancePrefs.appThemeMode</code>）+ ⋯ 菜单（导入文件、导入文件夹、Wi-Fi 传书、重扫上次目录、显示私密书、排序方式、书架设置、管理标签/分类、AI 整理、同步、回收站、导入设置）。多选态切换为选择顶栏（全选/取消、加入分类、收藏、移动文件夹、删除，沿用现有 ViewModel）。</li>
+  <li>快捷筛选栏：下划线 tab（全部 + 分类名 或 状态/标签，取决于 quickFilterType），右侧 ⌄ 弹筛选面板（阅读状态、标签、格式、仅收藏）。</li>
+  <li>搜索：胶囊搜索框（「搜索 N 本书」，保留字段搜索语法提示与清空），支持常驻/吸顶开关。</li>
+  <li>四种布局：
+    <ul>
+      <li>网格：可调列数/自适应/间距/封面比例圆角/书脊光影；支持长按拖拽手动排序（无分组时保留）。</li>
+      <li>流式：LazyVerticalStaggeredGrid 瀑布流封面卡。</li>
+      <li>列表：封面 + 标题/作者/格式进度行 + 可选标签胶囊 + ⋯ 按钮。</li>
+      <li>书脊：横向/整排书架隔板书脊（按字数/随机高低错落、书脊间距、标题竖排开关、点击抽出预览浮层显示封面与「开始阅读」）。</li>
+      <li>按分类分组：两列 2×2 封面拼贴分类卡（分类名、共 N 本、⋯ 菜单：编辑分类/分类封面(封面来自内书)/上移下移/删除）；点击进分类书籍页。</li>
+    </ul>
+  </li>
+  <li>书籍菜单：选择、信息、编辑信息（BookMetadataDialog）、置顶、导出/分享（FileProvider 分享原书文件或导出副本）、标签（勾选+新建标签弹窗）、加入书单（选书单/新建）、分类（选分类）、添加到待读清单、标记为…（子菜单五种状态）、移至回收站（可撤销）。长按按设置执行 menu/select；⋯ 恒弹菜单。</li>
+  <li>书籍详情页（book_detail/{bookKey}）：返回栏 + 封面大图 + 书名/作者/格式大小/出版方 + 阅读进度条与百分比 + 阅读状态标签与标签 chips + 简介 + 「开始/继续阅读」主按钮 + 「笔记」入口（跳单书笔记）+ 「编辑信息」。</li>
+  <li>书架设置底部弹窗：拖拽柄、标题「书架设置」副标题「自定义书架的布局与功能」、顶部分段（网格/流式/列表/书脊，切换立即改 layoutMode 并跳到对应分组页签）、中部按底部页签分组的卡片列表（布局/显示/封面/书脊/分组/搜索/其他）、底部可横滑紫色选中胶囊页签。</li>
+</ul>
+
+<h3>5.2 笔记</h3>
+<ul>
+  <li>一级「我的笔记」：大标题 + 笔记漫游（随机划线沉浸卡片弹窗，可换一张/回到原文）+ 排序图标（排序菜单）+ ⋯ 菜单（选择/笔记漫游/排序方式›/显示设置/笔记标签管理/复制到剪贴板/导出(CSV/JSON/MD 作用于当前筛选)/分享/数据同步与备份›）。搜索胶囊（「搜索 N 条笔记」，顶部可按标签筛选）。按书聚合卡片：左列「N 条笔记」粗体 + 书名 + 「已读 X 小时 Y 分钟 · Z 万字」，右侧封面；点击进入二级。</li>
+  <li>二级「单书笔记」：返回栏（标题 笔记，右侧 ⋯ 菜单）；可折叠书籍头部（封面 + 书名/作者 + 阅读日期/读完日期（由进度与 sessions 推导，无则不显示空值）+ 三格统计「N 条记录笔记 / 阅读时长 / 阅读速度」）；紫色胶囊筛选 全部 / 划线 / 想法 / 书签 + 搜索图标（展开搜索框）+ 排序图标 + ⋯ 菜单（排序方式、笔记标签管理、复制到剪贴板、导出、分享、复习）。</li>
+  <li>笔记卡片：划线波浪下划线（按笔记颜色或琥珀色）+ 想法正文 + 超长 3 行「展开」蓝字、展开后「收起」+ 底部 U/书签/笔记图标 + 章节名 + yy/MM/dd HH:mm + ⋯ 菜单（编辑、复制、标签、分享、删除(红)，另附「回到原文」）。点正文跳原文 CFI。编辑弹窗改想法正文 + 标签；标签弹窗管理该条标签。</li>
+  <li>笔记标签管理（底部弹窗）：全部笔记标签计数列表，支持重命名（遍历该书 notes 更新 tag 列）、删除标签（清空对应标签）、合并到已有标签。</li>
+</ul>
+
+<h3>5.3 首页</h3>
+<ul>
+  <li>大标题「首页」+ 右上 ⋯ 菜单（添加组件、阅读目标、目标达成记录、年度阅读报告、恢复默认布局）。</li>
+  <li>组件渲染器按 prefs 有序列表渲染可见组件；卡片统一 ReedenCard。</li>
+  <li>年度报告横幅：黑底 + 橙红圆 + 「查看 {year} 年度阅读报告」，右上 × 可关闭（prefs 记忆，可在添加组件/菜单重新打开）。</li>
+  <li>正在读：叠层白卡（底层两片偏移白卡），封面 + 书名/作者 + 「剩余 X 小时 Y 分钟」+ 百分比 + 紫色进度条 + 「已读 N 分钟」+ 紫色「继续阅读 →」。无在读时显示「去书架挑一本书」。</li>
+  <li>今日目标：半圆紫色弧（Canvas drawArc，180° 起 180° 扫角，strokeCap Round），中心「今日阅读进度」「mm:ss」「(目标 N 分钟) ›」→ 阅读目标弹窗；下方紫色「开始阅读」按钮（打开最近书）。右上三个小图标：目标达成记录（日历）、编辑目标、分享海报。</li>
+  <li>阅读统计卡：近 7 日柱状图 + 分隔线 + 2×2 指标（累计时长、累计字数、读过本数、今年 X/目标）。</li>
+  <li>随机推荐（5 封面 + 刷新按钮）、今年读完的书（X/目标 + 封面横排 + 时长字数）。</li>
+  <li>可选组件（添加组件弹窗内按 全部/书/数据/回顾/工具 分类展示双列预览卡）：累计阅读、划线重温（随机划线紫竖线引用 + 回到原文 + 换一条）、生词卡片（随机生词 + 例句 + 换一张）、那年今日（历年今天有阅读的书，无数据时说明）、阅读成就、阅读计时（独立计时器：开始/暂停/保存计入 manualStats 或 sessions）、接着听（最近书一键打开并提示阅读器内启动朗读）、本月读完、即将读完（进度 ≥70% 未读完）、好久不见（在读书里最久未打开）、新书上架（按 createdAt 最新 5 本）、接下来读（待读清单列表）、书架概览（藏书总数 + 已读完/阅读中/未读比例条与数量）、阅读日历（近 18 周 × 7 天紫色深浅小方格热力图）。</li>
+  <li>阅读目标弹窗：三个描边圆角数字输入框（右侧单位 + ▲▼ 步进小按钮），保存写 <code>StatsPrefs.saveGoals</code>。</li>
+</ul>
+
+<h3>5.4 统计</h3>
+<ul>
+  <li>标题「阅读统计」+ 组件管理图标（⋮☰）+ 圆圈 ⋯ 菜单（我的阅读、年度阅读报告、阅读成就、目标达成记录、导入阅读数据(→备份页)、分享、组件管理、设置、重置短时长书籍(确认后清除 &lt;60s 的 session)）。</li>
+  <li>日/周/月/年/总 浅紫分段栏 + 周期左右箭头切换（用 <code>StatsPeriods.range</code>）。</li>
+  <li>组件卡片（按组件管理显隐）：统计卡片（2 列指标格，配置指标弹窗勾选项）、24 小时阅读习惯/阅读时段（24 根紫柱）、阅读趋势（周期内每日/每月时长柱状图）、阅读偏好（按作者/格式/分类横条占比）、标签云与作者云（FlowRow 不同字号字重文字）、阅读时长排行榜（Top 5 封面名次行）、时段占比（早/下午/晚上横条）、读完的书（封面网格）、阅读日历热力图、阅读成就入口卡。</li>
+  <li>组件管理弹窗：恢复默认 + 模块 Switch 列表（持久化）。统计设置弹窗：开始记录最小时长（30秒/1分钟/2分钟/5分钟）、单页最大记录时长（写 StatsPrefs）、日均计算方式（自然日/阅读日）。</li>
+  <li>我的阅读（独立子页）：下划线 tab（全部 N / 在读 N / 搁置 N / 读完 N）+ 搜索胶囊 + 按年/月分组竖向时间线（紫点/空心圆节点 + 可折叠年份月份箭头 + 数量 + 导出图标）+ 卡片（「读到 <b>XX.X%</b>」、书名、「N月开始阅读 · X字 · 时长」、右侧封面）。</li>
+  <li>目标达成记录：三格统计卡（累计达成/当前连续/最长连续，纯函数基于 secondsByDay 与 goals 现算）+ 当前目标文案 + 年份切换 + 图例 + 按月 周一~周日 月历（达标双项=实心紫圆，单项=紫圈，未来日=浅灰）。</li>
+  <li>阅读成就：勋章汇总卡（已获得数 枚勋章 / 共 N 枚 + 最新 4 枚六边形徽章预览）+ 全部/已获得/未获得 分段 + 分组（阅读积累 / 坚持 / 读法）4 列六边形徽章网格（已获得彩色渐变底+白图标、未获得灰底灰图标、名称+进度如「10/50小时」）。所有进度由真实时长、字数、读完本数、连续天数、笔记/划线/生词数计算。右上角分享勋章成就文本。</li>
+  <li>年度阅读报告：年份下拉 + 分享按钮 + HorizontalPager 海报流 + 底部圆点指示器。封面页还原黑+橙红大圆+竖排「年度阅读报告」+ 大号年份（米色与橙红分色）+ 头像昵称（READER SINCE YYYY）+ 底部 KOODO · YYYY 年度阅读报告与页码。后续 8 页数据页（年度阅读时间、阅读天数与连续记录、读完的书与封面、阅读字数与笔记、月度阅读节奏柱状图、一天中的阅读时段、最常读作者、年度金句划线）+ 分享页（生成分享摘要文本/卡片）。</li>
+</ul>
+
+<h3>5.5 我的 及管理子页</h3>
+<ul>
+  <li>我的主页：严格按参考1 首图排版（搜索、圆圈 ⋯ 菜单 → 语言切换/夜间模式/关于；头像昵称卡；云同步卡 + 同步/笔记双半宽卡；数据管理、工具、外观、资源、其他五个分组卡片）。</li>
+  <li>标签管理：搜索胶囊（从 N 个标签中搜索 + 右侧筛选图标弹排序选择）+ FlowRow 浅紫胶囊（图标 + 名称 + 计数），顶部含系统状态胶囊（未读/阅读中/已读完/无标签）和用户标签；+ 新建标签对话框；⋯ 菜单完全对齐截图：选择、新建标签、新建分组、管理分组、分享标签、导出标签(JSON 文本分享)、导入标签(粘贴 JSON 导入)、✓ 新标签置顶。点击标签进标签书籍页（支持从书架批量添加/移出标签）；长按或菜单进标签编辑（重命名/合并/删除/管理书籍）。</li>
+  <li>分类管理：「N 个分类」灰字 + 文件夹线图标行（名称 + 数量 + ⋯ 菜单：重命名/查看书籍/上移/下移/删除）+ 底部灰色提示文案与「调整书架排序」下划线链接；🔍 展开搜索；+ 新建分类。数据复用 shelves。</li>
+  <li>书单管理：书单列表卡片（书名/数量/前 3 本封面预览 + ⋯ 重命名/删除），+ 新建书单；进入书单详情可添加书籍/移除/阅读。</li>
+  <li>作者管理：搜索 + 作者分组列表（作者名 + 书籍数 + 展开显示其书籍封面行，点击开书）。</li>
+  <li>存储管理：设备剩余/总空间（StatFs）+ 分项占用卡（书籍正文 filesDir/books、封面 cover、字体、词典 dict、数据库 databases、缓存 cacheDir）+ 「清理缓存」按钮（清理 cacheDir 下 tts、data-export、backup、import-backup、import-data、dict-staging、book-metadata、intent-books、open-* 临时文件，不动正文与数据库），清理后显示释放字节数 Snackbar。</li>
+  <li>字体管理：当前阅读默认字体选择（FontChoices + FontPrefs）、导入本地字体（SAF ttf/otf 写 FontManager.importFont）、已导入自定义字体列表（每项含删除按钮调 FontManager.deleteCustom，并若删除的是当前选中字体则重置默认）、系统字体浏览选择。</li>
+  <li>主题配色：色板卡片列表（每套展示主色圆 + 浅紫底样 + 深/浅预览），点选立即写 ShellAppearancePrefs.accentPalette 全局生效。</li>
+  <li>隐私安全：显示私密书开关（生物识别说明）+ 导入时自动加密为私密书（复用 LibraryPrefs.autoPrivateImport 与 ViewModel.setAutoPrivateImport）+ 回收站入口（→ TRASH）。</li>
+  <li>帮助中心：折叠式常见问题卡片（导入方式、同步与备份、笔记导出、字体与主题、私密书）+ 查看日志入口 + 开源仓库链接。</li>
+</ul>
+
+<h2>6. i18n、测试与验收</h2>
+<ul>
+  <li>i18n：所有新文案用英文原文作 key 调 <code>t("...")</code>；在 <code>src/assets/locales/en.json</code>、<code>zh-CN.json</code> 添加同名扁平键，执行 <code>node scripts/sync-locales-android.js</code> 与 <code>node scripts/check-locale-parity.js</code>（Node 16 运行纯 JS 脚本无 ESM 自动检测问题）。</li>
+  <li>纯 JVM 单元测试：
+    <ul>
+      <li>调色板对比度（所有 palette 的 textPairs / requireOpaque）。</li>
+      <li><code>ShellDestinationsTest</code>（5 tab、HOME 起始、所有新路由唯一、归属 tab、底栏显隐一致）。</li>
+      <li><code>BookOrgCodecTest</code> / <code>BookOrgLogicTest</code>（标签/状态/书单持久化往返、状态推导、标签计数排序、新标签置顶、按标签/状态/书单筛选）。</li>
+      <li><code>ShelfSettingsCodecTest</code>（全部字段往返与默认值/钳制）。</li>
+      <li><code>StatsInsightsLogicTest</code>（当前连续/最长连续/累计达标天数、目标达成日历月网格、阅读成就进度与解锁判定、首页组件编解码与切换逻辑）。</li>
+      <li><code>NotesHubLogicTest</code>（纯划线/想法/书签分类过滤、按书聚合统计、搜索、排序）。</li>
+    </ul>
+  </li>
+  <li>构建装机验收：<code>./gradlew :app:assembleNativeHostDebug -Ptarget=native</code>（或项目惯用 <code>assembleNativeHostDebug</code>，核对 variant 名），使用 <code>E:\Download\adb\adb.exe</code> 安装到设备；用 adb input 逐页进入：首页、书架（含分类拼贴、列表、书脊、书架设置弹窗）、统计（日/年、组件管理、我的阅读、目标达成日历、阅读成就、年度报告）、我的（各分组子页、主题配色、存储、字体、标签、分类、书单、更多设置）、笔记（按书列表、单书详情、编辑/标签/删除菜单、笔记标签管理）以及深色模式，逐张截图检查并与参考截图比对、修复偏差。</li>
+</ul>
+
+<h2>7. 风险与取舍</h2>
+<ul>
+  <li><b>长篇文件拆分</b>：每个大页面独立文件放 <code>shell/</code> 或 <code>shell/home/</code>、<code>shell/notes/</code>、<code>shell/mine/</code>、<code>shell/stats/</code> 子包，纯逻辑放无 Android 依赖的文件，避免单个巨型文件难维护。</li>
+  <li><b>书架重构兼容</b>：保留导入 SAF/文件夹/Wi-Fi/重扫/私密书/AI 整理/多键排序链/拖拽手动排序与撤销删除等既有功能，通过让现有弹窗组件 internal 复用或重写壳层布局接入同一 <code>LibraryViewModel</code>，不破坏既有 ViewModel 单测。</li>
+  <li><b>数据诚实原则</b>：字数/剩余时长/阅读速度在原始字段缺失时以 totalChars×进度 与 sessions 时长推算并明确为约数（如「约」），无数据时显示「—」或引导文案，绝不填假数字。</li>
+</ul>
+</main>
+</body>
+</html>

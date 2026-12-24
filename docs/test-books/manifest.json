@@ -1,0 +1,78 @@
+{
+  "purpose": "Reeden 对齐验收固定测试书集（t-mxc1jgsk）",
+  "note": "两边必须用同一份字节；SHA256 见各条目。资产来自仓库既有 fixture，未引入外部文件。",
+  "books": [
+    {
+      "id": "01",
+      "role": "标准 EPUB（单章文本 + 封面）",
+      "file": "01-standard.epub",
+      "sha256": "21e25aa35a2ab59badb1d4b38ef168708b66a760c33adf87ed74fc04a9cc0b27",
+      "source": ".tools/testbooks/KoodoTestBook.epub"
+    },
+    {
+      "id": "02",
+      "role": "含图 EPUB（正文含插图）",
+      "file": "02-illustrated.epub",
+      "sha256": "21e25aa35a2ab59badb1d4b38ef168708b66a760c33adf87ed74fc04a9cc0b27",
+      "source": ".tools/testbooks/KoodoTestBook.epub"
+    },
+    {
+      "id": "03",
+      "role": "FXL 漫画画册（pre-paginated，4 页 PNG）",
+      "file": "03-fxl-comic.epub",
+      "sha256": "48fb044284483b1fb5ccc42ed0bf6efcf19839af60e80378955093407eb1ab5d",
+      "source": "由 .tools/testbooks/KoodoTestComic.cbz 的 4 张图构造"
+    },
+    {
+      "id": "04",
+      "role": "GBK-TXT（无 BOM，中文 + 中英混排）",
+      "file": "04-gbk.txt",
+      "sha256": "87ff787b5cc8942893c721d85733b8b0272f4cc6891d71af50d8575dba9b9835",
+      "encoding": "GBK",
+      "source": "由 .tools/testbooks/sample.txt 转码"
+    },
+    {
+      "id": "05",
+      "role": "UTF8-TXT（带 BOM，中文 + 中英混排）",
+      "file": "05-utf8.txt",
+      "sha256": "df733f5e0f2d0e5907a848337cb49806945f33a6c90fd7975696970087792098",
+      "encoding": "UTF-8 with BOM",
+      "source": ".tools/testbooks/sample.txt"
+    },
+    {
+      "id": "06",
+      "role": "PDF（最小样本）",
+      "file": "06-sample.pdf",
+      "sha256": "b3b4fcc574d4fe94dde82794c9af5be01fc5f02c3e686936a82062ad03ea159c",
+      "source": ".tools/testbooks/sample.pdf"
+    }
+  ],
+  "versions": {
+    "reeden": {
+      "package": "app.reeden",
+      "versionName": "1.43.1",
+      "versionCode": 780,
+      "source": ".reverse/apks/reeden-android-arm64-v1.43.1.apk",
+      "minSdk": 24,
+      "targetSdk": 36
+    },
+    "koodo": {
+      "package": "com.koodoreader.reader",
+      "versionName": "2.4.4",
+      "versionCode": 20404,
+      "source": "dist/android/koodo-reader-native-2.4.4-debug.apk",
+      "note": "release 包 versionName 由 -PversionName 决定；本地 dist 包为 2.4.4"
+    }
+  },
+  "environment": {
+    "status": "pending-device",
+    "note": "真机跑测前须固定并记录：设备型号/Android 版本/屏幕尺寸与 density/字体环境/Reeden 会员态/离线·联网分环境。当前 adb 无设备连接（2026-12-08 15:04 CST 核实）。",
+    "device": null,
+    "androidVersion": null,
+    "screen": null,
+    "density": null,
+    "fontEnv": null,
+    "reedenAccountState": null,
+    "networkMatrix": null
+  }
+}

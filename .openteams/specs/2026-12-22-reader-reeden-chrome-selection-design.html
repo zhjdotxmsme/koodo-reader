@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>阅读页常驻页眉页脚与 Reeden 式选词设计</title>
+<style>
+  :root { --bg:#f6f8f3; --card:#ffffff; --ink:#1d2a22; --muted:#5b6b61; --accent:#2e7d52; --line:#dfe8e1; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:32px 20px; background:var(--bg); color:var(--ink); font:15px/1.7 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  main { max-width:920px; margin:0 auto; }
+  h1 { font-size:26px; margin:0 0 8px; }
+  h2 { font-size:19px; margin:28px 0 10px; color:var(--accent); }
+  .sub { color:var(--muted); margin-bottom:20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 24px; margin-bottom:16px; }
+  code { background:#eef4ef; padding:1px 6px; border-radius:4px; font-family:ui-monospace,Consolas,monospace; font-size:13px; }
+  ul, ol { padding-left:22px; margin:8px 0; }
+  li { margin:4px 0; }
+  .grid { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin:12px 0; }
+  .cell { border:1px solid var(--line); border-radius:10px; padding:10px 4px; text-align:center; font-size:13px; background:#fbfdfb; }
+  .tag { display:inline-block; font-size:12px; color:var(--accent); background:#e6f3eb; border-radius:6px; padding:1px 8px; margin-right:6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>阅读页常驻页眉页脚与 Reeden 式选词设计</h1>
+  <div class="sub">日期：2026-12-22 · 状态：用户已确认方案 A（含双击查词典默认开启） · 参照：用户提供的两张 Reeden 截图</div>
+
+  <section>
+    <h2>1. 目标与范围</h2>
+    <ul>
+      <li><b>常驻信息</b>：阅读页常态（未呼出菜单）时显示顶部章节名 + 电池图标 + 时间，底部时间 + 当前页/总页数；跟随阅读主题配色，切换菜单零重排。</li>
+      <li><b>选词卡片</b>：半透明选区高亮 + 首尾圆点手柄 + 带三角箭头的悬浮圆角卡（5 列图标+文字网格，无模态黑遮罩），只放已接线真实功能。</li>
+      <li><b>查词典</b>：点卡片“词典”或双击单词（默认开）→ 在选词旁弹出非模态词典浮卡（保留生词本“加入生词”能力），不清除原选区、不弹 AlertDialog。</li>
+      <li><b>防中转站冲突</b>：拦截 WebView 系统长按与拖动默认行为，全程自绘手柄/菜单状态；修掉长按松手误翻页/误弹菜单、横滑抢扩选、整行误选。</li>
+      <li><b>脚注浮泡</b>：脚注/引用改为锚点上方的非模态浮泡（主题链接色文字 + 下划线），点空白关闭。</li>
+      <li><b>轨道覆盖</b>：默认 Foliate WebView 轨道（EPUB/TXT/MOBI 等绝大多数格式）+ 原生 Canvas（PagedDocumentSession）+ ChapterLoader 轨道（TextPageView / TextScrollView）。PDF 阅读器已有独立页码体系，不在本次改动范围内（避免影响其已完成的缩略图/重排工作）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. 现状根因（代码已核实）</h2>
+    <ul>
+      <li><code>ReaderBottomProgress(visible = showChrome …)</code> 内嵌了进度标签与 <code>ReaderStatusFooter</code>，系统状态栏又在非菜单态隐藏，导致电量/页数随菜单隐藏。</li>
+      <li><code>engine.mjs</code> 在 480ms 自绘长按、系统 500ms 长按压未拦截（未设置 <code>OnLongClickListener { true }</code>），<code>touchmove</code> 为 <code>passive:true</code>；<code>selectionchange</code> 每帧上报即弹 <code>ModalBottomSheet</code>，遮罩抢触摸导致扩选中断并触发系统拖拽到中轉站。</li>
+      <li><code>NativeEpubScreen</code> WebView <code>OnTouchListener</code> 只看位移不看按压时长：长按后松手被判为单击 → 翻页或弹 chrome。</li>
+      <li>原生 Canvas 长按只设 <code>start=end=at</code>（空选区），且 <code>pointerInput(extendingSelection)</code> 键在长按改变 <code>extendingSelection</code> 时重启协程，直接丢掉当前手势流；另一个横滑 <code>detectDragGestures</code> 竞争扩选。<code>TextPageView</code> 长按选整行。</li>
+      <li>脚注与词典使用 <code>AlertDialog</code> 模态弹窗，点词典会清除选区。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>3. 常驻页眉 / 页脚</h2>
+    <ul>
+      <li>新增 <code>ReaderPageInfoBars</code>（Compose 叠加层，无 <code>pointerInput</code>，不拦截触摸）与纯策略 <code>ReaderPageInfoPolicy</code> + <code>ReaderPageInfoPrefs</code>（SharedPreferences，默认开）。</li>
+      <li>位置：严格放在已有的 <code>contentInsets.top</code>（状态栏高+8dp）与 <code>contentInsets.bottom</code>（导航栏高+16dp）预留带内部居中，WebView / ChapterLoader 正文本就从这两个带之外开始排版，因此不遮正文、不改 CSS 或分页高度。</li>
+      <li>原生 Canvas（<code>PagedDocumentSession</code>）目前把视口高减去 <code>contentInsets</code> 却从 y=0 画线：改为传入完整根高并按 <code>contentInsets.topPx + settings.marginTop</code> / <code>contentInsets.bottomPx + settings.marginBottom</code> 作为四向边距（仅初次/改边距时排一次，与 <code>showChrome</code> 无关），使所有行 y 与屏幕根坐标一致且落在页眉页脚之间。</li>
+      <li>临时菜单（<code>showChrome == true</code>）打开时，常驻条暂时隐藏以避免与顶部工具栏/底部进度条重叠，关闭菜单即恢复。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. 防中转站的自绘选区</h2>
+    <h3>WebView（Foliate）轨道</h3>
+    <ul>
+      <li><code>FoliateHostBridge</code> 已重写 <code>startActionMode</code> 返回 null；再补 <code>webView.setOnLongClickListener { true }</code>（保持 <code>isLongClickable=true</code>）吞掉系统长按，使系统原生选词、原生手柄与“拖拽文字进中转站”均不启动。</li>
+      <li><code>engine.mjs</code> 抽出可单测的纯手势状态机 <code>createSelectionGestureTracker</code>：
+        <ul>
+          <li>420ms 长按定时器触发 → 取词 <code>wordRangeAtPoint</code> 写入 DOM Selection，发出 <code>phase:"start"</code>。</li>
+          <li>进入选区态后的 <code>touchmove</code>（<code>{ passive:false }</code>）调用 <code>e.preventDefault()</code> 阻止页面滚动与原生拖动，按触点扩选并发出 <code>phase:"update"</code>（宿主只刷新高亮/手柄，<b>不弹菜单</b>）。</li>
+          <li><code>touchend</code> 若本次产生了非空选区 → 发出 <code>phase:"end"</code>，宿主此刻才显示 Reeden 浮卡。</li>
+          <li>双击检测（两次干净短按间隔 &lt; 280ms 且位移 &lt; 24px）：直接选词并发出 <code>phase:"end", reason:"doubleTap"</code>。</li>
+          <li><code>contextmenu</code> 始终 <code>preventDefault()</code>，不再由 <code>selectionchange</code> 直接驱动弹窗。</li>
+        </ul>
+      </li>
+      <li>新增引擎方法 <code>selectionGeometry()</code>：返回选区并集矩形与首尾手柄坐标（CSS px，相对顶层 WebView），宿主经 <code>FoliateSelectionMenu</code> 换算到屏幕根坐标，绘制主题色圆点手柄与半透明高亮。</li>
+      <li>宿主 <code>OnTouchListener</code> 增加纯策略 <code>WebViewTapGate</code>：
+        <ul>
+          <li><code>ACTION_DOWN</code> 时若浮卡已打开 → 整段手势标记为“关闭选区”，<code>return true</code> 消费全部触摸，<code>ACTION_UP</code> 时清选区并关卡片，绝不翻页/弹菜单/点链接。</li>
+          <li>按压时长 ≥ 380ms 视为长按/选词手势，<code>ACTION_UP</code> 不触发点按或翻页。</li>
+          <li>干净短按（位移 ≤ slop 且时长 &lt; 380ms）：延迟 240ms 执行点按区域动作（TOGGLE_CHROME / PREV / NEXT），若期间收到选词或双击事件则取消该延迟任务。</li>
+          <li>横向滑动翻页保持原有 <code>onHorizontalSwipe</code> 判定（有选区时横滑先清选区再翻页）。</li>
+        </ul>
+      </li>
+    </ul>
+    <h3>原生 Canvas 与 ChapterLoader 轨道</h3>
+    <ul>
+      <li>纯引擎辅助 <code>SelectionGeometry</code>（<code>engine:layout</code>）负责：区间→多行高亮矩形、首尾手柄位置、手柄触点→字符偏移（夹紧保证 start &lt; end）、按词起始区间（拉丁整词、CJK 单字、标点退一格，与 JS <code>wordRangeAtPoint</code> 对齐）。<code>LayoutSelection</code> 的触点→偏移与高亮偏移→x 用同一比例映射，保证位置与绘制完全互逆。</li>
+      <li>原生 Canvas 手势收进<b>单一</b> <code>pointerInput</code>（<code>awaitEachGesture</code> 手写状态流，不随选区状态变化重启）：
+        <ul>
+          <li>420ms 内松手且位移 ≤ slop → 点按/双击分支；超过 slop → 横滑翻页判定；超时未松手且位移 ≤ slop → 长按进入选区态，立即选中按词区间并画高亮，拖动扩选，松手置 <code>showSelectionMenu = true</code>。</li>
+          <li>双击（间隔 &lt; 280ms、位移 &lt; 24dp）→ 选词并按设置直接弹词典浮卡；为区分双击与单击，单击动作延迟 240ms 执行（双击取消该延迟任务）。</li>
+          <li>手柄用 Compose 覆盖层绘制（44dp 触控热区），按住拖动时只更新选区并暂时收起卡片，松手后重新显示卡片并更新锚点。</li>
+        </ul>
+      </li>
+      <li><code>TextPageView</code> / <code>TextScrollView</code>：在手势内部实现同样的“长按选词 + 拖动扩选 + 松手上报 + 手柄拖动扩缩”，选中高亮在本地坐标绘制（翻页动画/滚动时自动跟随），通过 <code>TextReaderControl</code> 上报 excerpt/cfi/锚点矩形（根坐标）给 <code>NativeEpubScreen</code> 统一渲染浮卡与词典卡。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>5. Reeden 风选词浮卡与词典浮卡</h2>
+    <ul>
+      <li>放在 <code>NativeEpubScreen</code> 根 Box 末尾的普通 Compose <code>Box</code> 叠加层（不用 <code>ModalBottomSheet</code>、不用独立 Window Popup），因此无遮罩、无焦点切换、不会打断 WebView/手柄触摸。</li>
+      <li>位置算法 <code>SelectionCardGeometry.place</code>（纯 JVM 单测）：优先放在选区下缘下方（避开手柄高度），放不下翻到上方，再不够夹在安全区内；水平居中于选区并夹在屏幕左右安全边距内；三角箭头 X 对准选区起点手柄 X（夹在卡片圆角内侧）。</li>
+      <li>卡片外观：<code>GenericShape</code> 画圆角矩形 + 一体三角箭头，阴影跟随轮廓；底色由 <code>readerScheme.background</code> 向白/深灰提亮生成，文字用 <code>readerScheme.onBackground</code>。</li>
+      <li>内容：
+        <ul>
+          <li>顶部紧凑色点行（4 色圆点；若当前选区已是高亮，额外显示删除高亮图标按钮）。</li>
+          <li>5 列网格（图标在上、文字在下），全部来自真实已接线功能：</li>
+        </ul>
+        <div class="grid">
+          <div class="cell">复制</div><div class="cell">高亮</div><div class="cell">笔记</div><div class="cell">词典</div><div class="cell">翻译</div>
+          <div class="cell">搜索</div><div class="cell">分享</div><div class="cell">引用卡</div><div class="cell">删除(条件)</div><div class="cell">（顺序沿用偏好配置）</div>
+        </div>
+      </li>
+      <li>查词典：点“词典”或双击单词时，若选词是短词条（<code>SelectionLookupPolicy.isLookupTerm</code>：非空、单行、≤32 字符、词数 ≤5 等）则直接在锚点处展开词典浮卡（词头、滚动释义、保存到生词本 WordBank、翻译、关闭）。不是短词条（如双击大段文字或整句查词）时回退显示选词工具卡。查词典期间选区保留，关闭词典卡才清除选区（若已点复制/高亮等立即动作则直接关闭卡片）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>6. 脚注 / 引用浮泡</h2>
+    <ul>
+      <li>将 <code>footnoteText</code> 与 <code>footnoteBody</code> 的 <code>AlertDialog</code> 替换为根 Box 内的非模态浮泡（<code>ReaderFootnoteBubble</code>）。</li>
+      <li>锚点：原生轨道用点击行/触点坐标；WebView 轨道在 JS footnote payload 中附带 <code>px/py</code>（缺省时退化为当前页中央偏上锚点）。浮泡定位在锚点上方（不够高翻到下方），圆角胶囊形，文字用主题链接蓝（深底用浅蓝）+ 下划线。</li>
+      <li>点浮泡外只关闭浮泡（不翻页、不弹主菜单）；若脚注带内部跳转 href，提供点击浮泡跳转或保留“前往”小按钮；Back 键优先关闭浮泡。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>7. 边界与异常</h2>
+    <ul>
+      <li>翻页 / 改字体字号 / 改主题重排：清除当前选区与选词卡/词典卡（避免旧偏移指向新排版）。</li>
+      <li>图片行（<code>imageSrc != null</code>）：长按不进入文本选区，保留图片预览。</li>
+      <li>词典未安装 / 查不到词：词典浮卡内显示现有提示（“未安装词典”或“未收录该词”），不崩溃、不静默消失；卡片仍提供“翻译”入口。</li>
+      <li>E-Ink 模式：高亮与手柄使用不透明实色填充（避免半透明叠色残影），卡片无阴影或低阴影。</li>
+      <li>设置持久化：新增 SharedPreferences 键（页眉开关、页脚开关、双击查词开关），全部有默认值，首次升级用户直接获得新体验。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>8. 测试与验证</h2>
+    <ul>
+      <li><code>engine:layout</code>：<code>SelectionGeometryTest</code>（跨行高亮、手柄坐标、手柄拖动夹紧、拉丁/CJK 取词）。</li>
+      <li><code>app:testWebviewDebugUnitTest</code>：<code>SelectionCardGeometryTest</code>（下方优先、上方翻转、水平夹紧、箭头 X 跟随）、<code>ReaderPageInfoPolicyTest</code>（页码/百分比回退、24h 时间、页脚字号带内夹紧）、<code>WebViewTapGateTest</code>（长按松手不触发 tap、打开选区时整段消费、延迟单双击互斥）、词典短词条判定测试。</li>
+      <li>Node 24 运行 <code>scripts/test-foliate-host.js</code>：既有断言全绿 + 新增 <code>createSelectionGestureTracker</code> 手势状态机测试（短按不选、长按后拖扩展只在松手发一次 end、快速移动取消长按、双击触发 doubleTap、contextmenu 不弹系统菜单）。</li>
+      <li>全量单测 + <code>:app:testWebviewDebugUnitTest</code> + <code>-Ptarget=native :app:assembleNativeHostDebug</code>；提交后 <code>adb install -r</code> 安装原生 nativeHost 包（非 webview/PC 包）。</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

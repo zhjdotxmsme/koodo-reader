@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Koodo Android 生僻字处理现状调研与解决方案设计</title>
+<style>
+  :root { --bg:#f6f8f3; --card:#ffffff; --ink:#1d2a22; --muted:#5b6b61; --accent:#2e7d52; --accent-dark:#1f5c3b; --line:#dfe8e1; --warn:#b45309; --warn-bg:#fef3c7; --bad:#b91c1c; --bad-bg:#fee2e2; --ok:#15803d; --ok-bg:#dcfce7; --info:#1d4ed8; --info-bg:#dbeafe; }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; scroll-padding-top:16px; }
+  body { margin:0; padding:28px 18px 60px; background:var(--bg); color:var(--ink); font:14.5px/1.72 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; }
+  main { max-width:1080px; margin:0 auto; }
+  h1 { font-size:26px; margin:0 0 8px; line-height:1.35; }
+  h2 { font-size:20px; margin:0 0 12px; color:var(--accent); display:flex; align-items:center; gap:8px; }
+  h3 { font-size:16px; margin:18px 0 8px; color:var(--accent-dark); }
+  h4 { font-size:14.5px; margin:12px 0 6px; }
+  p { margin:6px 0; }
+  a { color:#1d6fb8; text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .sub { color:var(--muted); margin-bottom:16px; font-size:13.5px; }
+  section, .toc { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px 24px; margin-bottom:16px; }
+  .toc { position:sticky; top:0; z-index:10; padding:12px 18px; box-shadow:0 2px 10px rgba(30,60,40,.06); }
+  .toc details summary { cursor:pointer; font-weight:600; color:var(--accent-dark); }
+  .toc-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:4px 16px; margin-top:8px; font-size:13px; }
+  code { background:#eef4ef; padding:1px 5px; border-radius:4px; font-family:ui-monospace,"Cascadia Mono",Consolas,monospace; font-size:12.5px; word-break:break-all; }
+  pre { background:#14231a; color:#dcefe2; padding:14px 16px; border-radius:10px; overflow:auto; font:12.5px/1.55 ui-monospace,Consolas,monospace; margin:10px 0; }
+  pre code { background:transparent; color:inherit; padding:0; }
+  ul, ol { padding-left:22px; margin:6px 0; }
+  li { margin:4px 0; }
+  table { width:100%; border-collapse:collapse; margin:10px 0; font-size:13px; }
+  th, td { border:1px solid var(--line); padding:7px 9px; text-align:left; vertical-align:top; }
+  th { background:#eef5ef; color:#244a33; font-weight:600; position:relative; }
+  tr:nth-child(even) td { background:#fbfdfb; }
+  .wrap { overflow-x:auto; }
+  .tag { display:inline-block; font-size:11.5px; border-radius:6px; padding:0 7px; margin:1px 3px 1px 0; line-height:1.7; white-space:nowrap; }
+  .tag.ok { color:var(--ok); background:var(--ok-bg); }
+  .tag.bad { color:var(--bad); background:var(--bad-bg); }
+  .tag.warn { color:var(--warn); background:var(--warn-bg); }
+  .tag.info { color:var(--info); background:var(--info-bg); }
+  .callout { border-left:4px solid var(--accent); background:#f1f8f3; padding:10px 14px; border-radius:8px; margin:10px 0; }
+  .callout.warn { border-left-color:var(--warn); background:#fffbeb; }
+  .callout.bad { border-left-color:var(--bad); background:#fef2f2; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:12px 0; }
+  .kpi { border:1px solid var(--line); border-radius:12px; padding:14px; background:#fbfdfb; }
+  .kpi .num { font-size:24px; font-weight:700; color:var(--accent); line-height:1.2; margin-bottom:4px; }
+  .kpi.bad .num { color:var(--bad); }
+  .kpi.warn .num { color:var(--warn); }
+  .kpi .lbl { font-size:12.5px; color:var(--muted); }
+  .small { font-size:12.5px; color:var(--muted); }
+  .flow { background:#f8fbf9; border:1px dashed #b9d3c2; border-radius:10px; padding:12px 14px; margin:10px 0; font-size:13px; }
+  .controls { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; margin:10px 0 14px; padding:12px; background:#f4f9f5; border-radius:10px; font-size:13px; }
+  .controls input[type=text], .controls select { padding:5px 9px; border:1px solid #c6d8cc; border-radius:6px; font-size:13px; background:#fff; }
+  button.btn { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:6px 12px; font-size:13px; cursor:pointer; }
+  button.btn.ghost { background:#e6f3eb; color:var(--accent-dark); }
+  button.btn.active { outline:2px solid var(--accent-dark); }
+  .glyph { font-size:32px; line-height:1.25; text-align:center; display:inline-block; min-width:44px; }
+  .spec-row td:first-child { font-weight:600; white-space:nowrap; }
+  details.sub-block { margin:8px 0; border:1px solid var(--line); border-radius:9px; padding:8px 12px; background:#fbfdfb; }
+  details.sub-block summary { cursor:pointer; font-weight:600; color:#2b4a37; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Koodo Android 生僻字处理现状调研与解决方案设计</h1>
+  <div class="sub">日期：2026-12-24 · 状态：<b>用户已确认方案二（差集分片按需 + Unihan 离线注音）</b>；默认字库源走许可闭环免费大字库，商业 L3 字库保留为可插拔升级源；尚未改业务代码，下一步出实施任务拆解 · 基线：HEAD <code>e2641df7</code> + 当前工作区未提交改动</div>
+  <div class="small" style="margin:-6px 0 14px">P0 实施任务拆解（可勾选执行清单，已核对当前工作区文件重叠状态）：<a href="../plans/2026-12-24-rare-character-p0-implementation-plan.md">../plans/2026-12-24-rare-character-p0-implementation-plan.md</a></div>
+
+  <nav class="toc">
+    <details open>
+      <summary>目录导航（点击展开/收起，点条目跳转）</summary>
+      <div class="toc-grid">
+        <a href="#s0">0. 一页速览与核心结论</a>
+        <a href="#s1">1. 项目现状与根因（分轨道）</a>
+        <a href="#s2">2. Unicode / GB18030 / PUA / IVS 基线</a>
+        <a href="#s3">3. 主流阅读器与行业方案调研</a>
+        <a href="#s4">4. 字库一手实测矩阵与许可红线</a>
+        <a href="#s5">5. Android / Compose / Web 平台事实</a>
+        <a href="#s6">6. 三套候选方案与推荐</a>
+        <a href="#s7">7. 推荐方案详细设计</a>
+        <a href="#s8">8. 交互式生僻字测试台</a>
+        <a href="#s9">9. 证据来源与人工复核清单</a>
+      </div>
+    </details>
+  </nav>
+
+  <section id="s0">
+    <h2>0. 一页速览与核心结论</h2>
+    <div class="cards">
+      <div class="kpi bad"><div class="num">100%</div><div class="lbl">自绘 Canvas 轨上的 Ext B–I（U+10000+）字必坏：按 <code>Char</code> 拆代理对，两半各画成 U+FFFD/豆腐并额外加字距</div></div>
+      <div class="kpi bad"><div class="num">file://</div><div class="lbl">默认 Foliate WebView 轨字体注入地址是 <code>file://</code>，但页面跑在 <code>http://127.0.0.1</code> 且 <code>allowFileAccess=false</code>，自定义/内置字体高概率根本没加载上</div></div>
+      <div class="kpi warn"><div class="num">11.3% / 2%</div><div class="lbl">APK 内置 13.23 MB 霞鹜文楷 Lite 实测：Ext A 仅覆盖 747/6592（11.3%），Ext B 仅 842/42720（2.0%）</div></div>
+      <div class="kpi warn"><div class="num">52</div><div class="lbl">Noto Serif SC 可变版实测 Ext B 映射只有 <b>52</b> 个（Ext A 6,592 全、URO 20,992 全）——「拿思源宋体补生僻字」是死路</div></div>
+      <div class="kpi"><div class="num">~6 万</div><div class="lbl">生僻差集字库池标准体量：Ext B–F 扩展汉字约 <b>60,317</b> 个（HanaMin B–C 实测，与 Readest MiSans L3 增量包 60,339 个几乎等量）</div></div>
+      <div class="kpi"><div class="num">0.4 MB</div><div class="lbl">全汉字 98,682 个码位的 Unihan 离线「拼音+笔画+部首」紧凑索引，打进 APK 的估算压缩增量（许可 Unicode License V3，类 MIT）</div></div>
+    </div>
+
+    <div class="callout">
+      <b>一句话结论</b>：Koodo 目前并没有一套真正生效的「生僻字处理方案」——默认 WebView 轨靠 Chromium 系统字体链兜底（且自定义字体注入本身因 <code>file://</code> 与同源问题而失效）；自绘 Canvas 轨有一套 <code>826314ee</code> 引入的 <code>SystemFallbackResolver</code>，但它按 UTF-16 半个码元探测并拆字绘制，对辅助平面生僻字<b>不仅无效，反而主动把能显示的字拆坏</b>；同时在正文<b>进入排版之前</b>，HTML 数字实体（<code>&amp;#x20000;</code>）和 GB18030 四字节 TXT 编码就会先把生僻字变成 <code>U+FFFD</code>。
+    </div>
+    <ul>
+      <li><b>主流路线高度收敛</b>：WebView 系（Readest、Koodo 桌面）=「多字体 CSS <code>font-family</code> 链 + 浏览器原生逐字回退」，头部实践（Readest）在链尾挂 <b>预切好的 <code>unicode-range</code> 增量生僻字分片</b>（MiSans L3 webfont 191 片）；非 WebView 自绘引擎（KOReader CRengine）=「独立维护 fallback 字体链表，glyph index 为 0 时沿链换字体，全链无字统一画占位符而非乱字体 tofu」。商业与政务行业（方正、汉仪、蚂蚁 Z 字库）=「超大字库（GB18030 L3 / 公安 SIP）+ 云字库或按需下载免安装 + PUA↔Unicode 映射 + 输入/注音协同」。</li>
+      <li><b>推荐方案（方案二）</b>：<b>统一分层回退内核 + 差集生僻字分片按需下载 + 内置 Unihan 离线注音认字卡</b>。把「回退执行」交给平台（API 29+ <code>CustomFallbackBuilder</code> / WebView CSS / 自绘轨统一 <code>StaticLayout</code>），自研只做<b>精确的单字体 cmap 覆盖索引</b>（不再被系统回退链干扰）与<b>差集分片包调度</b>（复用 <code>LocalePackStore</code> 端口模式），不引入任何新 <code>.so</code>，APK 增量控制在 <b>~0.5 MB 以内</b>（只内置 Unihan 注音索引，字体包不内置或极少量内置），完全兼容 ADR-005 的离线阅读诉求（提供「Wi-Fi 一键全量预下载」）。</li>
+      <li><b>核心边界原则</b>：① 正文码位与 CFI/偏移契约保持 <b>UTF-16 code unit</b>（与 EPUB CFI、DOM Range、Android Layout、Compose TextRange 天然一致），<b>绝不为补缺字而改写正文 Unicode 码位</b>；② 遍历、取字、断行、选区以 <b>grapheme cluster（码点+选择符/组合符）</b> 为最小原子；③ PUA 私用区字符只允许书内嵌字体或用户显式映射接管，通用生僻字包<b>不瞎猜 PUA</b>；④ 不做客户端内嵌 GPL Kage 引擎拼字，IDS 仅作为注音/结构信息展示。</li>
+    </ul>
+  </section>
+
+  <section id="s1">
+    <h2>1. 项目现状与根因（分轨道核实）</h2>
+    <p class="small">以下文件路径均相对 <code>android/app/src/main/</code> 或仓库内对应模块；行号对应当前工作区。仓库有 ADR 文档记录原设计意图（<code>docs/adr/ADR-005-font-strategy.md</code>），但代码实现与文档已明显漂移。</p>
+
+    <h3>1.1 真实渲染路由与字体链路总表</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>轨道 / 入口</th><th>触发条件</th><th>实际渲染方式</th><th>字体与回退现状</th><th>生僻字真实结果</th></tr>
+      <tr>
+        <td><b>Foliate WebView</b><br><span class="small">EPUB/TXT/MD/MOBI/AZW/FB2/DOCX 等绝大多数文本格式 + 固定版式 EPUB</span></td>
+        <td>默认 <code>-Preader=foliate</code>（<code>app/build.gradle:53</code>）<br><code>NativeEpubScreen.kt:416</code></td>
+        <td>Foliate WebView（加载 <code>http://127.0.0.1:端口/foliate/index.html</code>，<code>FoliateHostBridge.kt:222</code>；章节 iframe 为 <code>srcdoc</code> 继承同源）+ Chromium/Blink/HarfBuzz</td>
+        <td><code>FontManager.foliateFontDeclaration</code>（<code>shell/FontManager.kt:198-212</code>）生成 <code>src:url('file:///...')</code> 的 <code>@font-face</code> + <code>body,p{font-family:'...',serif !important}</code>；但 <code>allowFileAccess=false</code>、<code>mixedContentMode=NEVER_ALLOW</code>（<code>FoliateHostBridge.kt:550-558</code>）。<code>engine.mjs:920-929</code> 设 <code>overrideFont:false</code>，<code>readest-style.mjs:57-85</code> 硬编码 <code>Georgia</code>/<code>Arial</code>/<code>Noto Serif CJK SC</code>，<code>customFonts</code> 参数从未传入（<code>engine.mjs:943,1108</code>）且 <code>createFontCSS</code> 是空桩（<code>readest-style.mjs:27-30</code>）。</td>
+        <td>排版层本身<b>正确</b>（DOM Range 与 CFI 均为 UTF-16，surrogate 不拆，BMP/Ext B 只要系统或书内嵌字体有就能显示）。但：① 用户选的字体大概率加载失败掉到系统 <code>serif</code>；② 规则只管 <code>body,p</code>，标题/特殊块混杂书内字体；③ 没有生僻字专用回退字库，系统链没有就豆腐；④ 长按自定义选词按 <code>text[pos]</code> 取单码元，<b>Ext B 选不中</b>（<code>engine.mjs:161-188</code>）。</td>
+      </tr>
+      <tr>
+        <td><b>自绘 Canvas（ChapterLoader）</b><br><span class="small">TextPageView / TextScrollView</span></td>
+        <td><code>-Preader=canvas</code> 或非 Foliate 格式（<code>ReaderEnginePolicy.kt</code>；<code>NativeEpubScreen.kt:2890-2936</code>）</td>
+        <td>Compose <code>Canvas</code> → <code>Canvas.drawText</code> 逐字循环（不是 StaticLayout）<br><code>NativeTextReaderScreen</code> → <code>AndroidTextMeasurer</code> → <code>LayoutEngine</code> → <code>TextLineRenderer</code></td>
+        <td>唯一启用 <code>SystemFallbackResolver</code>（<code>shell/FontFallbackResolver.kt:32-57</code>）的正文链：<code>resolveChar(ch: Char)</code> 用 <code>probe.hasGlyph(ch.toString())</code>，非 primary 即固定返回 <code>Typeface.create("sans-serif", NORMAL)</code>；<code>TextLineRenderer.kt:80-115</code> 逐 <code>Char</code> <code>drawText(text[i].toString())</code>；<code>MemoizingTextMeasurer.kt:68-72</code> 再按 <code>substring(i,i+1)</code> 缓存半字宽。</td>
+        <td><span class="tag bad">致命 D1</span><b>所有 Ext B–I 字 100% 坏字</b>：AOSP <code>Paint.hasGlyph</code> 对孤立 surrogate 恒返回 false；绘制时两半分别排版成两个 U+FFFD（或 .notdef），中间插一次 <code>letterSpacing</code>，测量宽度翻倍。<br><span class="tag bad">高 D2</span>BMP 字「回退空转」且<b>宋/楷体里突兀插黑体</b>（原因见 1.2）。<br><span class="tag warn">高 D3/D4</span>kerning/连字/emoji ZWJ/bidi 全被打碎；块模型无 weight/italic（<code>BlockModel.kt:36-43</code>），标题与粗斜体全部正体化。</td>
+      </tr>
+      <tr>
+        <td><b>遗留 PagedDocumentSession / ReaderSession Canvas</b></td>
+        <td><code>NativeEpubScreen.kt:3015-3215</code> 分支</td>
+        <td>Compose Canvas 自绘</td>
+        <td>非 bionic 新页传 <code>fallback</code>（<code>3174-3187</code>），翻页动画旧页<b>不设 typeface/color 也不传 fallback</b>（<code>3072-3082</code>）；bionic 分支（<code>4521-4530</code>）绕过 resolver 整段画且忽略 <code>letterSpacing</code> 与 <code>justifyStretch</code>。</td>
+        <td>同样受 D1/D3 影响；翻页动画时旧页字体/颜色跳变；bionic 模式行宽与选区全面错位。</td>
+      </tr>
+      <tr>
+        <td><b>PDF 常规视图</b></td>
+        <td>打开 PDF 默认（<code>NativePdfScreen.kt:864</code>）</td>
+        <td><b>隐藏 1×1 dp WebView</b> 内 pdf.js 4.7.76 画到 canvas → PNG base64 → <code>Bitmap</code> → Compose <code>Image</code>（无文本层，<code>pdfengine/engine.mjs:134-153,401-411</code>）</td>
+        <td>上屏的是像素，阅读器 <code>fontKey</code> 对 PDF 页无效。已打包完整中文 CMaps（168 个 <code>.bcmap</code>，1.11 MiB）且 <code>cMapUrl</code> 已接；但 <b>未打包 <code>standard_fonts</code> 到 pdfengine 目录</b>（<code>scripts/stage-pdf-engine-assets.js:33-38</code> 没拷），<code>getDocument</code> 也没传 <code>standardFontDataUrl</code>（<code>engine.mjs:96-105</code>）——尽管 <code>assets/webapp/lib/pdfjs/standard_fonts</code> 其实已在 APK 内且服务器能发。</td>
+        <td>内嵌字体含字形 → 正常显示（字形已烤进像素）；内嵌子集缺 glyph → pdf.js 在 <code>isInFont=false</code> 时<b>跳过绘制留白</b>但复制文本仍有字（<code>pdf.worker.mjs:27723-27726</code> vs <code>pdf.mjs:12741-12752</code>）。未嵌入字体回退系统字体时，pdf.js <code>ToUnicodeMap.forEach</code> 用 <code>charCodeAt(0)</code>（<code>pdf.worker.mjs:21934</code>）<b>把 Ext B 截成高代理</b>送 <code>fillText</code>，特定 CIDFontType2 分支连抽取文本也只剩半代理。</td>
+      </tr>
+      <tr>
+        <td><b>PDF 重排（reflow）</b></td>
+        <td><code>features.pdfReflow</code></td>
+        <td>独立可见 <code>ReflowWebView</code>（<code>loadDataWithBaseURL(null, html,...)</code>，<code>NativePdfScreen.kt:536-545</code>）</td>
+        <td>HTML 由 <code>getTextContent()</code> 拼 <code>&lt;p&gt;</code> 且按 item <code>join(' ')</code> 插空格；内联 CSS 写死 <code>font-family:Georgia,serif</code>（<code>engine.mjs:248</code>），Kotlin 注入的 <code>reflowCss</code>（<code>NativePdfScreen.kt:351-355</code>）<b>完全没有 font-family 和 @font-face</b>。</td>
+        <td>用户在阅读设置里选什么字体都不生效；掉系统 <code>serif</code> 链（BMP/Ext B 靠系统字体）；选词菜单只有复制/高亮/笔记/书内搜索，<b>没有词典和翻译</b>（<code>NativePdfScreen.kt:1198-1237</code>）。</td>
+      </tr>
+      <tr>
+        <td><b>书架/目录/批注/词典卡等 Compose UI</b></td>
+        <td>全局</td>
+        <td>Compose <code>Text</code>（<code>MaterialTheme.typography</code> / <code>FontFamily.Default</code>；<code>KoodoTypography.kt:19,101</code>）</td>
+        <td>不用阅读器 <code>fontKey</code>；平台 Minikin 在 <code>FontFamily.Default</code> 内部做逐字回退（compose BOM 2024.06.00 = ui-text 1.6.8，<b>不存在 FontFamilyFallback</b>）。<code>fontKey</code> 为全局单值（<code>ReaderFeaturePrefs</code> 键 <code>fontKey</code>），无每书独立字体。</td>
+        <td>只要系统链有该字就能显示（包括辅助平面）；系统链没有仍豆腐。另有<b>代码主动切碎代理</b>：书架书脊竖排 <code>book.name.take(10).toList().joinToString("\n")</code>（<code>ReedenLibraryScreen.kt:2214-2222</code>）把 Ext B 拆到两行；RSVP 速读按 <code>orpIndex</code> 取单 Char 分 3 个 Text（<code>NativeEpubScreen.kt:4653-4663</code>）。</td>
+      </tr>
+      <tr>
+        <td><b>漫画 / 引用卡 / 段落模式</b></td>
+        <td>CBZ/CBT/CB7；分享引文卡；段落模式开关</td>
+        <td>漫画：<code>BitmapFactory</code> 位图；引文卡：位图 <code>Canvas.drawText</code>（固定 <code>Typeface.SERIF</code>，<code>QuoteCard.kt:58</code>）；段落模式：Compose <code>Text</code></td>
+        <td>漫画页内文字是像素；引文卡与段落模式走系统链。</td>
+        <td>漫画正文不受字体影响。引文卡 <code>quote.take(599)</code>（<code>QuoteCard.kt:33</code>）可切出孤立高代理。</td>
+      </tr>
+    </table>
+    </div>
+
+    <h3>1.2 为什么现有 <code>SystemFallbackResolver</code> 会「回退空转 + 黑体串味」</h3>
+    <ul>
+      <li><b><code>Paint.hasGlyph(String)</code> 查的是整条回退链，不是单个字体</b>（官方 Javadoc 与 AOSP <code>libs/hwui/jni/Paint.cpp</code> 双重证实，见第 5 节）。因此主字体文件本身缺、但系统链有的字，<code>probe.hasGlyph</code> 返回 <code>true</code>，<code>resolveChar</code> 直接返回 <code>primary</code>，后面照样靠 Minikin 在 <code>primary</code> 内部回退——resolver 什么也没改善。</li>
+      <li><b>只有「主字体+系统默认链全缺」时才返回写死的 <code>sans-serif NORMAL</code></b>——它和系统默认链几乎一样，于是<b>继续缺字</b>，形成空转。</li>
+      <li><b>更关键的字体风格根因</b>：<code>FontManager</code> 用 <code>Typeface.createFromFile</code> 加载字体，AOSP 中 <code>Typeface.Builder.build()</code> 默认把它包进 <code>CustomFallbackBuilder</code> 并把 <code>Typeface.DEFAULT</code>（即 <b><code>sans-serif</code> 黑体链</b>，不是 <code>serif</code> 宋体链！）追加在后面。所以<b>霞鹜文楷或宋体里缺一个 BMP/Ext A 字、而系统黑体有该字时，<code>hasGlyph</code> 返回 true，补进来的是系统黑体字形</b>——楷体/宋体正文里突然蹦出一个黑体字。这就是「风格不协调」的底层机制。要让它回退到衬线链，必须显式用 API 26+ 的 <code>Typeface.Builder(file).setFallback("serif")</code> 或在 API 29+ 用 <code>CustomFallbackBuilder.setSystemFallback("serif")</code>。</li>
+      <li><b>附带工程缺陷</b>：共享 <code>probe: Paint</code> 无同步地被后台分页线程与主线程同时写 <code>typeface</code> 再读（<code>FontFallbackResolver.kt:36,51-52</code>），并发 cache miss 会串字体并把错误结果写进缓存；LRU key 用 <code>primary.hashCode()</code>（32 位哈希可能碰撞）；<code>coverage</code> 只在 resolver 实例内有效，不同 Composable 各自建实例；<code>resolve(text,...)</code> 一个缺字整串换字体且无调用方（死接口）；零单元测试。</li>
+    </ul>
+
+    <h3>1.3 在「字体回退之前」就把生僻字毁掉的解析/编码/排版缺陷</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>编号</th><th>环节</th><th>证据（文件:行号）</th><th>后果</th></tr>
+      <tr><td>P1-1</td><td><b>HTML 数字字符实体</b></td><td><code>engine/layout/.../HtmlEntities.kt:26-45</code>：<code>if (this &gt; 0xFFFF) return '\uFFFD'</code>，被 <code>HtmlTokenizer.kt:235</code>、<code>HtmlFlattener.kt:153,162</code> 以及 FB2/DOCX/CHM 解析调用</td><td>合法的 <code>&amp;#x20000;</code>、<code>&amp;#131072;</code> 直接变 <code>U+FFFD</code>，UTF-16 长度由 2 变 1。出版社 XHTML 常用数字实体写生僻字——字在排版前就没了，且后续文本相对源文档偏移改变。</td></tr>
+      <tr><td>P1-2</td><td><b>TXT 编码 GB18030</b></td><td><code>engine/text/.../Charsets.kt:49-54,71-75</code>（Legacy 只有 GBK/BIG5 等，GBK trail 仅 <code>0x40..0x7E,0x80..0xFE</code>，不含 <code>0x30..0x39</code> 数字区）；<code>FormatChapterLoaders.kt:27-39</code> 仅自动检测，无手动编码入口</td><td>GB18030 四字节编码的 Ext B+ TXT 被按 GBK 解码成乱码或替换符（MDX 词典解析器单独支持 GB18030，阅读器反而不支持）。</td></tr>
+      <tr><td>P1-3</td><td><b>强制折行劈代理对</b></td><td><code>LayoutEngine.kt:481-494</code>（<code>BREAK_WORD</code> 二分 <code>mid</code> 不避开 surrogate）→ <code>624</code> 行 <code>substring(start,trimmedEnd)</code>；<code>BreakOpportunities.kt:39-48</code> <code>isIdeograph(Char)</code> 仅 BMP，NORMAL 下 Ext B 两侧无常规断点；<code>LayoutTokens.kt:129-130</code> 默认 <code>NORMAL + BREAK_WORD</code> 被会话原样使用</td><td>长段落遇到 Ext B 时像「胶水」把两侧汉字粘成不可断 run，超宽后进入强制折行二分，把高代理留行尾、低代理放下一行行首，两行各自出豆腐并污染选区/CFI。另 <code>ReaderScript.kt:24-43</code> 孤行寡行统计也漏 Ext B。</td></tr>
+      <tr><td>P1-4</td><td><b>测量与绘制 density 口径不一</b></td><td><code>AndroidTextMeasurer.kt:75</code> 设 <code>textSize = fontSizePx * density</code>；<code>TextLayoutDraw.kt:102</code> 与 <code>NativeEpubScreen.kt:4521</code> 设 <code>paint.textSize = line.fontSizePx</code>（未乘 density）；<code>TextReaderViewModel.kt:159-161</code> 对已含 <code>fontScale</code> 的值又乘一次 <code>fontScale</code></td><td>自绘轨测量宽度/行高与实际画出字号不在一个尺度，选区框与点选位置全面漂移。</td></tr>
+      <tr><td>P1-5</td><td><b>选区/手柄/坐标切半与串块</b></td><td><code>SelectionGeometry.kt:67-87,216-222</code>（<code>isCjk(Char)</code> 不含 Ext B，兜底 <code>return pos to (pos+1)</code> 只选 1 个码元）；<code>LineSelectionController.kt:114-123</code>、<code>LayoutSelection.kt:59-62</code> 直接 <code>substring</code>；<code>localOffsetAtX</code> 二分与 <code>LayoutModel.kt:256-264</code> 不跳过代理中间；选区 x 测量用默认 typeface（<code>TextPageView.kt:105-111</code>）；控制器用块内 <code>line.start</code> 不加 <code>block.globalStart</code></td><td>长按 Ext B 选到半个字 → 复制/查词/翻译/Room 笔记/分享拿到孤立代理字符串（UTF-8/URL 编码变成 <code>?</code> 或 U+FFFD）；多段落页选区串段、高亮错位。保存后的高亮按整块所有行涂色（<code>NativeEpubScreen.kt:4440-4450</code>）。</td></tr>
+      <tr><td>P1-6</td><td><b>双击查词/词典释义/OCR/搜索</b></td><td><code>SelectionLookupPolicy.kt:14-36</code>（<code>Char.isLetterOrDigit()</code> 对两个代理半字都 false → 纯 Ext B 返回 false）；<code>ReaderDictionaryLookup.kt:5-22</code> 只 strip <code>&amp;[a-z]+;</code> 不解数字实体；<code>OcrEngine.kt:181-217</code> 按 Char 判 CJK 导致 Ext B 不产 token（<code>OcrSearchRepository.kt:254</code> 遇空 token 直接返回空）；搜索摘要固定 <code>offset±40/50</code> <code>substring</code></td><td><b>双击最该查的生僻字反而不自动弹词典</b>；MDX 词条若把生僻字写为 <code>&amp;#x20000;</code> 弹窗显示字面字符串；纯 Ext B 搜索 OCR 文本必空；多处搜索摘要首尾带半字。<code>assets/dicts/catalog.json</code> 的 <code>bundled</code> 为空，未下载 MDX 时显示英文 "No dictionary installed"。</td></tr>
+      <tr><td>P1-7</td><td><b>字体管理器杂项</b></td><td><code>FontManager.kt:37-58,160-189</code>；<code>core/common/FontItem.kt:28,37-46</code>；<code>DesktopBridge.kt:125-133</code>；<code>MobiChapterLoader.kt:55,83-91</code>；<code>TtsChunking.kt:79-91</code></td><td>① 导入仅放行 ttf/otf，<b>不支持 .ttc</b>，系统 <code>.ttc</code> 被整份复制进私有目录且只取 <code>ttcIndex=0</code>（丢地区 face 选择），可变字体从不调 <code>setFontVariationSettings</code>；② <code>inter_variable.ttf</code> 自带 <b>745 个 PUA 码位</b>（图标/私用字形）与书籍 PUA 存在碰撞隐患；③ 备份恢复只写文件不进 <code>FontPrefs</code> 列表；④ MOBI 按 20,000 UTF-16 切原始 HTML 可切断标签和代理对；⑤ TTS 硬切批 <code>substring(0,maxChars)</code> 可切半。</td></tr>
+    </table>
+    </div>
+    <div class="callout warn">
+      <b>关联但不在本方案核心范围内扩张的既有问题</b>：审计还发现原生 CFI 与 Foliate DOM CFI 不互通（spine step 奇偶约定不同、<code>[2,0]</code> 内链 Foliate 解不了只能按比例跳、<code>SearchIndex.kt:118</code> 把 offset 挂在偶数步上）、<code>StaticLayoutPageEngine.kt</code> 只是抛 <code>NotImplementedError</code> 的占位类、CHM 被 <code>ShellNavHost</code> 挡到写着 CBR 提示的占位屏、固定字重/斜体未进 <code>BlockModel</code>。这些作为既有技术债记录；生僻字方案只保证<b>不引入新的偏移破坏、选区/注音/字体作用于正确坐标</b>，跨轨 CFI 重构建议单独立项（或在 P0 顺带统一 <code>SelectionGeometry</code> 的全局偏移换算以免选错段）。
+    </div>
+  </section>
+
+  <section id="s2">
+    <h2>2. Unicode / GB18030 / PUA / IVS 基线</h2>
+    <h3>2.1 CJK 区块精确范围与已编码字数（以 UCD 官方文件实测核对）</h3>
+    <p class="small">来源：<code>Blocks.txt</code>（https://www.unicode.org/Public/UCD/latest/ucd/Blocks.txt）、<code>UnicodeData.txt</code>、<code>DerivedGeneralCategory.txt</code>、<code>DerivedAge.txt</code>。注意「区块跨度（槽位）」≠「已编码字数」；今天（2026-12-24）Unicode 最新版是 <b>18.0</b>（2026-09 发布），而主流字库与 GB18030-2022 多基于 15.1/16.0 口径。</p>
+    <div class="wrap">
+    <table>
+      <tr><th>区块</th><th>精确范围（Blocks.txt）</th><th>平面</th><th>UTF-16 码元</th><th>区块跨度</th><th>15.1 / 16.0 已编码</th><th>18.0 已编码</th><th>说明</th></tr>
+      <tr><td>URO 基本区</td><td><code>4E00..9FFF</code></td><td>BMP</td><td>1</td><td>20,992</td><td><b>20,992</b></td><td><b>20,992</b></td><td>GB18030 级别 1 主体</td></tr>
+      <tr><td>Ext A</td><td><code>3400..4DBF</code></td><td>BMP</td><td>1</td><td>6,592</td><td><b>6,592</b></td><td><b>6,592</b></td><td>其中 <code>4DB6..4DBF</code> 10 字为 Unicode 13.0 后补入</td></tr>
+      <tr><td>Ext B</td><td><code>20000..2A6DF</code></td><td>SIP (P2)</td><td>2</td><td>42,720</td><td><b>42,720</b></td><td><b>42,720</b></td><td>人名/地名/古籍生僻字大头；需 cmap format 12</td></tr>
+      <tr><td>Ext C</td><td><code>2A700..2B73F</code></td><td>SIP (P2)</td><td>2</td><td>4,160</td><td>4,154</td><td>4,160</td><td>Unicode 17.0 填满尾部 6 字（<code>2B73A..2B73F</code>）</td></tr>
+      <tr><td>Ext D</td><td><code>2B740..2B81F</code></td><td>SIP (P2)</td><td>2</td><td>224</td><td>222</td><td>223</td><td><code>2B81E</code> 在 Unicode 18.0 才编码</td></tr>
+      <tr><td>Ext E</td><td><code>2B820..2CEAF</code></td><td>SIP (P2)</td><td>2</td><td>5,776</td><td>5,762</td><td>5,774</td><td>Unicode 17.0 新增 <code>2CEA2..2CEAD</code> 12 字</td></tr>
+      <tr><td>Ext F</td><td><code>2CEB0..2EBEF</code></td><td>SIP (P2)</td><td>2</td><td>7,488</td><td>7,473</td><td>7,473</td><td>尾部 <code>2EBE1..2EBEF</code> 15 槽未分配</td></tr>
+      <tr><td>Ext I</td><td><code>2EBF0..2EE5F</code></td><td>SIP (P2)</td><td>2</td><td>624</td><td><b>622</b></td><td><b>622</b></td><td>Unicode 15.1 新增；源自公安人口信息专用字库补充汉字</td></tr>
+      <tr><td>Ext G</td><td><code>30000..3134F</code></td><td>TIP (P3)</td><td>2</td><td>4,944</td><td><b>4,939</b></td><td><b>4,939</b></td><td>含 biáng 𰻞（U+30EDE）；尾 5 槽未分配</td></tr>
+      <tr><td>Ext H</td><td><code>31350..323AF</code></td><td>TIP (P3)</td><td>2</td><td>4,192</td><td><b>4,192</b></td><td><b>4,192</b></td><td>2022 年新增</td></tr>
+      <tr><td>Ext J（17.0 新增）</td><td><code>323B0..3347F</code></td><td>TIP (P3)</td><td>2</td><td>4,304</td><td>—（未发布）</td><td><b>4,298</b></td><td>Unicode 17.0 加入，汉字编码总数破 10 万</td></tr>
+      <tr><td>兼容表意主区</td><td><code>F900..FAFF</code></td><td>BMP</td><td>1</td><td>512</td><td><b>472</b></td><td><b>472</b></td><td>古籍旧字形编码；<b>460 个会被 NFC/NFKC 规范分解</b></td></tr>
+      <tr><td>兼容补充区</td><td><code>2F800..2FA1F</code></td><td>SIP (P2)</td><td>2</td><td>544</td><td><b>542</b></td><td><b>542</b></td><td><b>全部 542 个会被 NFC/NFKC 折叠</b>到统一汉字</td></tr>
+      <tr><td>合计（统一汉字不含 J / 含 J）</td><td>—</td><td>—</td><td>—</td><td>97,712</td><td><b>97,668</b></td><td><b>97,687</b> / <b>101,985</b>（含 J）</td><td>扩展区 A–I 在 16.0 合计 76,676 字</td></tr>
+    </table>
+    </div>
+    <ul>
+      <li><b>单字体字形数硬上限 65,535</b>：OpenType <code>maxp.numGlyphs</code> 是 uint16。BabelStone Han 在 v15.1.1 撞到 65,535 上限后，从 v15.1.3 起把 5,933 个 PUA 汉字拆到独立的 <code>BabelStoneHanPUA.ttf</code>（官网明确说明，https://www.babelstone.co.uk/Fonts/Han.html）。<b>「一个 TTF 装下 10 万生僻字」在格式上不可能</b>，多字体回退链是物理必然。</li>
+      <li><b>兼容字 NFC 折叠是规范行为</b>（UAX #15 与 Unicode 规范化 FAQ 核实）：1,014 个已编码兼容字中 <b>1,002 个带 canonical decomposition</b> 且在 <code>Full_Composition_Exclusion</code> 列表里（<code>NFC_QC=N</code>），连 <b>NFC/NFD</b> 都会把它们折叠成统一汉字（例如实测 <code>U+FA0C → NFC U+5140</code>、<code>U+F900 → NFC U+8C48</code>）。只有 12 个字（<code>FA0E,FA0F,FA11,FA13,FA14,FA1F,FA21,FA23,FA24,FA27,FA28,FA29</code>）在 NFC/NFKC 下不变。<br>
+      <b>附带一个原生层细节</b>：AOSP Minikin <code>FontCollection.getFamilyForChar</code> 在全链找不到字体时，会尝试 <code>unorm2_getRawDecomposition</code>（NFD 分解）后递归找字——所以原生层对兼容字常能画出「归一后的字形」（不豆腐，但丢失古籍刻意指定的旧字形）；而 Java/JS 字符串层若做 NFC，码位会被换掉。规范做法：<b>正文绝不 NFC/NFKC；检索索引额外存规范化键（配原文位置映射）以支持两种码位互搜</b>；想恢复兼容旧字形可用 SVS（统一字 + VS1/VS2/VS3，即 <code>FE00..FE02</code>，共 1,002 条标准序列）。</li>
+    </ul>
+
+    <h3>2.2 GB 18030-2022、第 1 号修改单与监管要求（官方页面核实）</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>项目</th><th>官方数据 / 要求</th><th>来源与说明</th></tr>
+      <tr><td>GB 18030-2022 本体</td><td>强制性国标，<b>2022-07-19 发布，2023-08-01 实施</b>，全部代替 GB 18030-2005。</td><td>国家标准全文公开系统 openstd.samr.gov.cn（hcno=A1931A578FE14957104988029B0833D3）；工信部归口。</td></tr>
+      <tr><td>实现级别 1</td><td><b>27,584</b> 个汉字（= <b>URO 20,992 + Ext A 6,592</b>）。所有具备中文信息处理和交换功能的产品均应满足。</td><td rowspan="3">市场监管总局官方「一图读懂 GB 18030-2022」原图文字（samr.gov.cn <code>W020220728545424333388.jpg</code>）+ 工信部/小米发布材料交叉核对。注意 L1 不是 28,523，L2 只比 L1 多 196 个《通用规范汉字表》字（27,780），<b>L2 远不等于完整 Ext B</b>。</td></tr>
+      <tr><td>实现级别 2</td><td><b>27,780</b> 个汉字（L1 + 196 个通用规范字，部分落在扩展 B–E 区）。操作系统、数据库、中间件等系统与支撑软件应满足。</td></tr>
+      <tr><td>实现级别 3</td><td><b>87,887</b> 个汉字 + 228 个康熙部首 = <b>88,115</b> 个汉字及部首；含《通用规范汉字表》全部、人名地名生僻字、古籍与科技用字。GB/T 4754 各行业用于<b>政务服务和公共服务</b>的信息技术产品与系统全面强制执行。</td></tr>
+      <tr><td><b>与阅读器的直接关系</b></td><td>官方「一图读懂」列出后续重点行业为<b>金融、交通、医疗、人社、教育、通信</b>；在硬件适用产品示例中<b>明确点名「电子书阅读器」</b>。</td><td>官方一图读懂原图（本次已核实原图文字）。个人娱乐阅读器法律强制底线是 L1，但若面向教育/出版/公共服务或国内上架合规宣传，L3 级生僻字能力是明确对标方向。</td></tr>
+      <tr><td>第 1 号修改单（现行已生效）</td><td><b>2024-09-29 发布</b>；除新增汉字外内容 2024-10-01 实施；<b>新增 9,793 个汉字有过渡期至 2025-10-01</b>（截至今天 2026-12-24 已全部生效）。新增分项：URO +16、Ext A +10、Ext B +9、Ext C +5、<b>Ext G 4,939、Ext H 4,192、Ext I 622</b>，合计 <b>9,793</b>。修改后 L3 推算约 <b>97,680</b> 汉字（+228 部首 = 97,908）。</td><td>openstd 2024 年第 23 号公告表（实施日期列 <code>2025-10-01</code>）+ 中国网报道（非新增部分 2024-10-01 实施，新增 9,793 字过渡一年）+ USNB L2/23-057 与第三次征求意见稿分项求和（9,793 一致）。修改后合计 97,680 为推算口径（正式标准文本未直接印出合计）。<b>Ext I 名称即「CJK 统一汉字扩充 I（公安人口信息专用字库补充汉字）」</b>。</td></tr>
+      <tr><td>PUA 政策收紧与历史遗留</td><td>GB 18030-2022 <b>取消了强制 PUA 映射要求</b>（18 个字符映射位置互换，6 个旧 PUA 双字节映射保留但对应正式字改走新的四字节编码，共 36 个码位调整）；历史 PUA 映射列入资料性附录 D 供旧产品兼容。旧产品存量文本与公安历史库仍大量使用 PUA。</td><td>UTC L2/23-003R 与 USNB L2/23-057（unicode.org/L2/L2023/）；Unicode 规范化 FAQ。方正官方明确人口信息字库同时支持正式码与<b>公安在用 PUA 生僻字</b>。</td></tr>
+      <tr><td>行业治理规范</td><td>民委发〔2016〕33 号（12 部门）：姓名间隔号统一用 <code>·</code>（U+00B7），姓名字段长度不少于 50 字符（25 汉字），要求覆盖 GB18030/GB13000；金融行业标准 <b>JR/T 0253—2022《金融服务 生僻字处理指南》</b>（覆盖输入、显示、打印、交换、存储等；人民银行青岛分行文称受影响群众超 6,000 万人，旧做法「拼音或同音字替代」会导致联网核查实名失败）。</td><td>中国政府网 <code>content_5537604.htm</code>；人民银行天津/青岛分行官网。<b>对阅读器含义：拼音替代只能做辅助说明，正文与摘录必须保留真实 Unicode 码位（否则分享出去核验失败/查不到）。</b></td></tr>
+    </table>
+    </div>
+
+    <h3>2.3 四类「生僻字问题」必须分开治理，不能混为一谈</h3>
+    <ol>
+      <li><b>码位/字节就错了（假生僻字）</b>：GB18030 被当 GBK 解码、HTML 实体 <code>&amp;#x20000;</code> 被换成 U+FFFD、文件本身是 PUA 私用码（如 Readest issue #145 用户样本期望 <code>U+20021</code>，书里存的却是 PUA <code>U+E3EE</code>，FBReader 也错，维护者定性为电子书编码错误并关闭，https://github.com/readest/readest/issues/145）。→ <b>字体回退救不了错码位，必须修解码/解析 + PUA 诊断。</b></li>
+      <li><b>码位正确、UTF-16 传输被拆坏</b>：自绘轨逐 <code>Char</code> 测/画、强制折行劈代理、选词/摘要/TTS 固定长度切半。→ <b>属于代码 bug，修边界对齐 + 整串 shaping 即可恢复。</b></li>
+      <li><b>码位正确、没有字体含该字形（真缺字）</b>：系统 Noto CJK 只覆盖 URO+Ext A 与极少扩展字（AOSP 现行 <code>fonts.xml</code> 只引用 <code>NotoSansCJK-Regular.ttc</code> 与 <code>NotoSerifCJK-Regular.ttc</code>，已不再引用 DroidSansFallback）。→ <b>这才是字体回退链与扩展字库包要解决的部分。</b></li>
+      <li><b>有字但不是想要的异体/地区字形（IVS / locl / 风格差异）</b>：同一 Unicode 码位在 SC/TC/HK/JP/KR 字形不同（如「骨」「关」），或古籍指定具体异体（IVS），或用户换用字库后风格突兀。→ <b>靠语言标签 <code>locl</code>、<code>cmap format 14</code> UVS 支持、书内嵌字体保留与按书体风格排序的回退链解决。</b></li>
+    </ol>
+    <p class="small"><b>术语精确区分</b>（UTS #37 与 StandardizedVariants.txt 核实）：<b>UVS（Unicode 变体序列）</b>包含两类——<b>IVS</b>（表意文字变体序列，只用选择符 <code>U+E0100–U+E01EF</code> 即 VS17–VS256；IVD 2026-08-03 版有 29,642 个已注册唯一 IVS、15,304 个基字）与 <b>SVS</b>（标准变体序列，CJK 兼容字恢复用 <code>FE00/FE01/FE02</code>）。字库要支持它们必须有 <code>cmap format 14</code>（仅 platform 0 encoding 5）。</p>
+  </section>
+
+
+  <section id="s3">
+    <h2>3. 主流阅读器与行业方案调研</h2>
+    <p class="small">证据分级：<span class="tag ok">官方</span>官方文档/帮助页/标准原文已读；<span class="tag info">源码/实测</span>直接读仓库源码、CSS 或字体二进制 cmap；<span class="tag warn">社区</span>教程/逆向帖子（非厂商承诺）；<span class="tag bad">未核实</span>受搜索污染/验证码/站点 403 影响未拿到一手正文。本次只把已核实的写成确定结论。</p>
+
+    <h3>3.1 六类主流技术路线归纳</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>路线</th><th>代表与已核实证据</th><th>优点</th><th>短板</th></tr>
+      <tr>
+        <td><b>① 纯系统字体回退链</b></td>
+        <td>foliate-js 上游不强加 CJK 链（由宿主 setStyles，<a href="https://github.com/johnfactotum/foliate-js/blob/main/paginator.js" target="_blank" rel="noopener">源码</a>）；Thorium 写 <code>--USER__fontFamily</code>（<a href="https://github.com/edrlab/thorium-reader/blob/develop/src/utils/fontList.ts" target="_blank" rel="noopener">源码</a>）；多看最后落 <code>/system/fonts/NotoSansCJK-Regular.ttc</code>（<span class="tag warn">社区</span><a href="https://bookfere.com/post/1061.html" target="_blank" rel="noopener">书伴逆向</a>）。</td>
+        <td>零包体增量、离线、WebView 下由浏览器原生逐字回退，常用字自然。</td>
+        <td>高度依赖 ROM：AOSP 默认 Noto CJK 对 Ext B 只覆盖零头（见第 4 节 KOReader 同系字库实测 Ext B 仅 2,051），Ext G/H/I 几乎全军覆没；OEM 不统一；PUA 不可移植。</td>
+      </tr>
+      <tr>
+        <td><b>② 多字体回退链 + 自定义字体导入</b></td>
+        <td><b>KOReader</b>：支持 ttf/ttc/cff/otc/otf/woff/woff2 扫描 FreeType 多 face（<a href="https://github.com/koreader/koreader/blob/master/frontend/fontlist.lua" target="_blank" rel="noopener">fontlist.lua</a>），UI 8 固定 fallback + 用户最多 4 个附加；正文 8 固定 fallback + 用户 1 个首选 fallback（长按设 Fallback）。<br><b>Readest</b>：导入 ttf/otf/woff/woff2 + CJK Font 槽 + Custom CSS。<br><b>Koodo 桌面</b>：<code>fontFamily</code> + <code>subFontFamily</code>（UI 名 "CJK font family"）两槽。<br>掌阅（<span class="tag warn">社区</span>导入字体或 <code>iReader/font(s)</code>）、FBReader（指定 ttf/otf 目录，<a href="https://fbreader.org/en/faq/question/preferences/fonts" target="_blank" rel="noopener">FAQ</a>）、Librera（Fonts 目录 + User-defined，<a href="https://librera.mobi/faq/customize-text-fonts-and-styles/" target="_blank" rel="noopener">FAQ</a>）。</td>
+        <td>离线可控、隐私好、保留真文字可搜索复制；古籍重度用户可自配字库。</td>
+        <td>官方 GUI 回退槽位普遍少（Koodo 2 槽、KOReader 正文自定义只有 1 槽——用户想要 3 个大汉字字体接力在 <a href="https://github.com/koreader/koreader/issues/13275" target="_blank" rel="noopener">KOReader #13275</a> 只能靠 Lua patch 未合并上游）；用户不知道去哪找合规的大生僻字库；多字库风格/字面率难调。</td>
+      </tr>
+      <tr>
+        <td><b>③ 大覆盖扩展字库按需下载 / 预切 <code>unicode-range</code> 分片</b></td>
+        <td><b>Readest MiSans L3 webfont</b>：从 jsDelivr 加载 <code>misans-webfont@1.0.4</code> 的 CSS，实测 <b>191 个 <code>@font-face</code> + 191 个 <code>unicode-range</code></b>，浏览器只下载页面出现的分片（<a href="https://cdn.jsdelivr.net/npm/misans-webfont@1.0.4/misans-l3/misans-l3/result.min.css" target="_blank" rel="noopener">CSS 实测</a>），挂在 <code>FALLBACK_FONTS</code> 链尾。<br><b>蚂蚁 Z 字库</b>：普惠体合作生僻字字体，推送或用户触发下载；开源 <code>font-loader.ts</code> 用 <code>FontFace</code> 加载后把 family <b>追加到 body 现有 fontFamily 末尾</b>（<a href="https://github.com/alipay/Z-RareCharacterSolution/blob/main/frontend/utils/src/font-loader.ts" target="_blank" rel="noopener">源码</a>），Web 端支持免安装。<br><b>方正</b>：官网写明 WEB/H5/App/小程序「用户无需安装字库」（云字库），与税局个税 App、中信银行 89 系统合作（<span class="tag ok">官方</span><a href="https://www.foundertype.com/UncommonWords.html" target="_blank" rel="noopener">专题</a>、<a href="https://www.foundertype.com/index.php/News/newsdetails/id/114.html" target="_blank" rel="noopener">新闻</a>）。<br>Koodo 桌面与华为阅读普通字体也是在线下载切换（<a href="https://consumer.huawei.com/cn/support/content/zh-cn16010796/" target="_blank" rel="noopener">华为帮助页</a>）。</td>
+        <td><b>与 Koodo 最契合的主流方向</b>：APK 不背几十 MB 字库；分片包按实际出现码位下载；风格统一；客户端不改字不破坏 CFI。</td>
+        <td>首次未下载分片离线不可用（Readest <a href="https://github.com/readest/readest/issues/7580" target="_blank" rel="noopener">#7580</a>）；宣传字数常有水分（Readest <a href="https://github.com/readest/readest/issues/145" target="_blank" rel="noopener">#145</a> 说 MiSans L3 支持 7 万+，实际下载页标 60,340、CSS unicode-range 并集实测 60,339 码位且几乎不覆盖 G/H）；<b>字体许可常限制再分发或子集</b>（详见第 4 节 MiSans/方正/汉仪）。</td>
+      </tr>
+      <tr>
+        <td><b>④ 服务端按字符集动态子集字体（Dynamic Subsetting）</b></td>
+        <td><b>Google Fonts CSS2 <code>text=</code> 参数</b>：实测请求含 Ext B <code>U+20021</code> 的 5 字，返回精确 <code>unicode-range: U+8fa7, U+9b3c, ...</code> 和专用 <code>kit=</code> WOFF2 URL；改请求「你好」则 URL 哈希与 unicode-range 都随之变化（官方 <a href="https://developers.google.com/fonts/docs/css2" target="_blank" rel="noopener">CSS2 文档</a>）。汉仪宣传专有 <b>FullType</b>「300K 左右大小」技术（<a href="https://www.hanyi.com.cn/license" target="_blank" rel="noopener">官网</a>，宣传值需确认是否配专用引擎）。</td>
+        <td>单书子集可小到几十至几百 KB，传输极省。</td>
+        <td>本次调研中 <b>Readest、Koodo、KOReader、Z 字库开源 SDK 都没有内建按书实时切子集的后端</b>（用的都是预生成字体/分片）；需要服务器计算+缓存池；动态子集必须用允许修改/子集的许可证（方正默认协议明文禁拆分转换；MiSans 禁改编）。</td>
+      </tr>
+      <tr>
+        <td><b>⑤ IDS / GlyphWiki / Kage 部件或笔画拼装兜底</b></td>
+        <td><b>HanaMinI</b>：预生成 OpenType 字体，用 <b>GSUB <code>ccmp</code></b> 把预置 IDS 序列映射到合成字形（<a href="https://github.com/cjkvi/HanaMinAFDKO" target="_blank" rel="noopener">README 原文</a>）。<br><b><code>@kurgm/kage-engine</code></b>：KAGE→SVG 轮廓引擎（<b>GPL-3.0</b>，输入是 KAGE 不是 IDS，前面还需转换器）。<br><code>sinriv/ids.js</code>：CSS 缩放压扁部件字拼框（<b>zlib</b>，结构近似生硬，往 DOM 塞多个部件字会破坏选择/复制/搜索）。<br><code>yi-bai/ids</code>：<b>MIT</b> IDS 数据；<code>cjkvi/cjkvi-ids</code>：<code>ids.txt</code> 衍生自 CHISE 受 <b>GPLv2</b> 限制（<a href="https://github.com/cjkvi/cjkvi-ids#licenses" target="_blank" rel="noopener">许可节</a>）。</td>
+        <td>理论上能表达 Unicode 未编码的生僻组合字，给读者「看得懂的构形」。</td>
+        <td>IDS 有歧义、部件字本身可能是生僻字；GPL 引擎/数据进客户端有许可传染风险；把正文汉字替换成 IDS 字符串会改变字符数、毁 CFI/选区/批注。<b>结论：只做注音卡里的辅助结构信息或二期独立小图预览，绝不改正文、不内嵌 GPL Kage 引擎。</b></td>
+      </tr>
+      <tr>
+        <td><b>⑥ 行内外字图片 / SVG path（Gaiji）与多编码映射治理</b></td>
+        <td>日文书 EBPAJ <code>img.gaiji</code>（1em 外字图）：Readest <a href="https://github.com/readest/readest/issues/7373" target="_blank" rel="noopener">#7373</a>（深色模式黑笔画消失的教训与修复）、<a href="https://github.com/readest/readest/issues/1555" target="_blank" rel="noopener">#1555</a>（行内尺寸比例）。<br><b>蚂蚁 Z 字库</b>（<a href="https://github.com/alipay/Z-RareCharacterSolution" target="_blank" rel="noopener">Apache-2.0 开源</a>）：<code>char_id</code> 稳定内部 ID + <code>encode_type</code>（UNICODE/PUA/PINYIN/SPLIT）+ <code>pic</code> 与 <code>font</code> 并存字段 + Unicode↔PUA 转码 API，公安 PUA 映射关系由方正提供。<br>方正人口信息字库：<b>102,863 字</b>（含正式码与公安在用 PUA 的一字多码，不是 102,863 个不同标准汉字），支持 GB18030-2022 与 PUA，提供本地字库/云字库/转码还原。</td>
+        <td>未编码字能 100% 精确显示；Z 字库的多编码映射表是行业「存量 PUA 与新 Unicode 共存」的标准解法。</td>
+        <td>图片字失去搜索/复制/选词/TTS 语义（需 alt/ruby 补映射），还有基线、字号、深色反色适配成本（svg 用 <code>&lt;text&gt;</code> 仍依赖字体，必须用 <code>&lt;path&gt;</code>）；映射表本身非公开标准（公安 PUA 映射需联系方正获取）。</td>
+      </tr>
+    </table>
+    </div>
+
+    <h3>3.2 标杆产品的细节拆解（哪些值得直接借鉴）</h3>
+    <ul>
+      <li><b>Readest（与 Koodo 同为 Foliate 系，参考价值最高）</b>：
+        <ul>
+          <li><b>字体链结构</b>（<a href="https://github.com/readest/readest/blob/main/apps/readest-app/src/utils/style.ts" target="_blank" rel="noopener">src/utils/style.ts</a>）：Serif 链 = 用户 serifFont → defaultCJKFont → 其余 Serif → CJK_SERIF_FONTS → Georgia/Times → FALLBACK_FONTS（MiSans L3）→ <code>serif</code>；Sans 链对应收尾 <code>sans-serif</code>。注意它也有缺口：<b>monospace 链没加 defaultCJKFont 和 FALLBACK_FONTS</b>（L71，PR #6325 描述与代码不一致）。</li>
+          <li><b>不破坏书内 CSS 的教训</b>（PR <a href="https://github.com/readest/readest/pull/6047" target="_blank" rel="noopener">#6047</a>）：旧正则把字体名 <code>Source Han Serif CN</code> 里的 <code>Serif</code> 替换成 <code>var(--serif, serif)</code>，污染了 <code>@font-face</code> 里的字体名导致整条规则被浏览器丢弃；修复后改用零优先级 <code>:where(html)</code> 并<b>只替换裸通用关键字项</b>（整个逗号项 trim 后恰为 <code>serif/sans-serif/monospace</code>）为 <code>var(--serif, serif)</code>，具名家族保留。另有 PR <a href="https://github.com/readest/readest/pull/2093" target="_blank" rel="noopener">#2093</a>（提高 CJK 优先级防止被西文字体抢 CJK 字形）与「Ignore publisher font names」（<a href="https://github.com/readest/readest/pull/7302" target="_blank" rel="noopener">#7302</a>）。<b>Koodo Android 的 <code>readest-style.mjs</code> 正是这一块的旧版/改残版，直接对齐上游修复比自造 CSS 逻辑可靠得多。</b></li>
+          <li><b>字体加载与挂载</b>：自定义字体用 Blob URL <code>@font-face</code>（<code>font-display: swap</code>），同时挂进顶层文档和每个章节 iframe 的 <code>&lt;head&gt;</code>；CJK 在线字体只在书为 CJK 或系统为 CJK 环境时挂载（<code>mountAdditionalFonts</code>）。EPUB 缺字体资源补位用 <code>detail.url = Promise</code>（Readest fork 支持，PR #7917 修了 <code>async forEach</code> 时序 bug）。</li>
+          <li><b>已知短板</b>：在线字体未缓存分片离线不可用（#7580）；MiSans L3 几乎不补 Ext G（仅 U+30EDD–30EDE 两个）、H/I/J、兼容字与 PUA；UI 不支持任意多自定义回退顺序（靠 Custom CSS）。</li>
+        </ul>
+      </li>
+      <li><b>KOReader</b>：
+        <ul>
+          <li><b>内置大字库也有盲区</b>：内置唯一的 CJK 大字体是 <code>NotoSansCJKsc-Regular.otf</code>（15.65 MiB），Agent 用 fontTools 实测 best cmap 44,683 码位，其中 URO 20,945、Ext A 6,582，但 <b>Ext B 仅 2,051、Ext F–J 全为 0</b>。且 <code>locl</code> 只换已有码位的字形，不增加码位映射。</li>
+          <li><b>CRengine 缺字回退不走 CSS 列表</b>：<code>FONTMANAGER_REFACTOR.md</code> L470 明确写 <i>"Missing-glyph fallback does not consult the CSS font-family list"</i>；它用 <code>|</code> 分隔的 <code>crengine.font.fallback.faces</code> 独立链表，<code>getCharIndex(code,0)</code> 为 0 时递归下一 fallback，并把原码位交 HarfBuzz <code>hb_shape</code>，若输出 glyph 为 0 再按 cluster 用 fallback 重新 measure/shape。<b>全链都没有时画统一的 <code>def_char</code>（<code>?</code>），而不是不同字体的 tofu</b>——这启发我们：当所有字库都缺字时，界面应显示一致的缺字占位并配合注音卡，而不是大小不一的随机方框。</li>
+          <li>输入法与字库分层：搜狗 U 模式/笔画/拆字输入（<a href="https://pinyin.sogou.com/help.php?list=3&amp;q=8" target="_blank" rel="noopener">官方帮助</a>）只负责「输出码位」，候选栏与正文能否显示靠字体——Z 字库文档也强调输入三要素是「映射字库 + 候选算法 + 生僻字字体」。蚂蚁 Z 的源码注释自称覆盖 GB18030 全部汉字，但正则高代理最大只到 <code>D87A</code> 左右（截到 U+2EBE0 附近，<b>连 Ext G 的 D880 都没覆盖</b>）——再次证明「按 Char/手写代理范围猜 Unicode 覆盖」极易出错，必须实测。</li>
+        </ul>
+      </li>
+      <li><b>国内阅读与电纸书</b>（官方/社区证据已标注）：
+        <ul>
+          <li>多看（<span class="tag warn">社区实测</span><a href="https://bookfere.com/post/1061.html" target="_blank" rel="noopener">书伴</a>）：内置方正字体多为 <b>GBK</b> 字库不含 Ext B，查找顺序为内置 → <code>system.ttf</code> → <code>NotoSansCJK-Regular.ttc</code> → <b>留白</b>；用户靠 FontForge 把 <code>simsunb.ttf</code> 合并进字体并调字面率（强调字形数 &lt;65,535 与字面率一致）。掌阅 iReader 支持用户导入字体文件（官方知乎专栏标题摘要+社区实测），但不代表跨 App 生效（自带阅读器导入的字体微信读书读不到，需改整机字体并重启）。</li>
+          <li>小米：HyperOS 官网与官方解读材料显示 <b>MiSans 本体为 L1+L2（27,780 字），MiSans L3 是增量补充包（不含 L1/L2），必须基础 MiSans + L3 配合</b>，且系统内置适配生僻字的百度/讯飞/搜狗输入法小米版（输入法能打出 ≠ 阅读器能显示）。小米官网标 MiSans L3 60,340 字符、黑体单字重，下载页许可声明<b>禁止改编/二次开发、禁止单独再分发字体文件</b>（<a href="https://hyperos.mi.com/font/download" target="_blank" rel="noopener">官方下载页</a>）——所以 Readest 链尾用的那份 webfont 分包，<b>Koodo 不能直接照搬分发而不解决授权</b>。</li>
+          <li>华为阅读官方帮助页只确认普通字体下载切换，未提本地 TTF 导入或生僻字字库；汉王/掌阅 Smart 古籍字库字数与 BOOX NeoReader 回退顺序未拿到官方一手正文（标未核实，不采信网传数字）。</li>
+          <li>方正字库授权模式（<a href="https://www.foundertype.com/index.php/About/powerAllowPro.html" target="_blank" rel="noopener">默认许可</a>、<a href="https://shop.foundertype.com/index.php/BuyAuth/index/bid/80.html" target="_blank" rel="noopener">电子阅读器嵌入页</a>）：严格区分内部使用/内置使用/发布使用；「免费字」（方正书宋等五款）只对「发布使用」免费，<b>嵌入 App 属「内置使用」需单独购买</b>；默认协议禁止拆分/格式转换，子集或云端抽字必须合同明许。App 嵌入按应用名称授权，硬件嵌入按设备型号授权；电子阅读器嵌入走商务议价。字符集注意：<b>方正书宋_GBK 仅 21,003 汉字</b>，家族另有 GB18030-2022-L2（27,780）与 L3 超大字库版本，不能混买。</li>
+          <li>汉仪（<a href="https://www.hanyi.com.cn/license" target="_blank" rel="noopener">license</a>、<a href="https://www.hanyi.com.cn/faq" target="_blank" rel="noopener">faq</a>）：字符集后缀 <code>S</code> = L2（27,780 字），<code>TS</code> = 2024 修改单后 L3 含公安补充字（官方标 <b>97,923</b> 字符）；部分宋体（仿宋/字典宋）仍只有 70,244 字。嵌入定义明确<b>包含「在线下载」捆绑分发</b>（也就是说做按需字体包下发也属于嵌入分发，需要买嵌入授权而非仅发布授权），按 App（限一个 App）/款/年限/用户规模计价。华康普通单套与典藏版<b>明确不含 APP 与嵌入式授权</b>（典藏电子书字不可取出内嵌），必须买 Embedded DynaFont。</li>
+        </ul>
+      </li>
+    </ul>
+  </section>
+
+  <section id="s4">
+    <h2>4. 字库一手实测矩阵与许可红线</h2>
+    <h3>4.1 主线程与 Agent 对真实字体二进制/官方表的实测数据</h3>
+    <p class="small">下表主线程各行均由 <b>HTTP Range 只读 SFNT 目录/cmap/OS2/name 表</b>（或本地 fontTools）直接解析二进制计算（format 12 已用 fontTools 交叉核对一致，剔除 glyphId=0 映射）；分母采用 <b>Unicode 16.0 实际已编码字数</b>（URO 20,992、Ext A 6,592、Ext B 42,720、C 4,154、D 222、E 5,762、F 7,473、I 622、G 4,939、H 4,192）。<b>不要把区块空槽算进分母来显得覆盖高，也不要信 README 宣传字数。</b></p>
+    <div class="wrap">
+    <table>
+      <tr><th>字体文件（版本）</th><th>格式 / 体积</th><th>URO</th><th>Ext A</th><th>Ext B</th><th>Ext C/D/E/F</th><th>Ext G/H/I</th><th>兼容字 (主/补)</th><th>IVS (cmap 14) 与字形风格</th></tr>
+      <tr>
+        <td><b>本地 lxgw_wenkai_lite.ttf</b>（APK 内置）</td><td>TTF · 13.23 MiB</td><td>18,429 / 20,992</td><td>747 / 6,592</td><td>842 / 42,720</td><td>165 / 32 / 256 / 102</td><td>243 / 59 / 12</td><td>116 / 44</td><td>仅 FE00/FE01 共 24 条 UVS；无 E0100+ IVS。楷书风格。含 U+FFFD 等，抽样 <b>有 U+2000B 却无 U+20000</b>。</td>
+      </tr>
+      <tr>
+        <td><b>本地 inter_variable.ttf</b>（APK 内置）</td><td>可变 TTF · 0.84 MiB</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>拉丁字体，<b>含 745 个 BMP PUA 码位</b>（图标/特殊字形），做 PUA 处理时必须注意避免撞车。</td>
+      </tr>
+      <tr>
+        <td><b>Noto Serif SC VF</b>（google/fonts）</td><td>可变 TTF · 23.96 MiB</td><td><b>20,992 (100%)</b></td><td><b>6,592 (100%)</b></td><td><b>52 (0.1%)</b></td><td>44 / 8 / 108 / 1</td><td>0 / 0 / 0</td><td>137 / 4</td><td>宋体 SC。证明「思源宋体/Noto SC 补 Ext B」基本无效。OFL 1.1（Google 该包 LICENSE 未列 RFN；Adobe SourceHan 版明确 RFN <code>Source</code>）。</td>
+      </tr>
+      <tr>
+        <td><b>KOReader 内置 NotoSansCJKsc-Regular.otf</b></td><td>OTF · 15.65 MiB</td><td>20,945</td><td>6,582</td><td><b>2,051</b></td><td>46 / 33 / 108 / 0</td><td>0 / 0 / 0</td><td>兼容合计 421</td><td>黑体，带 <code>locl</code> 但不增码位（Agent 用 fontTools 对 koreader-fonts master 实测）。</td>
+      </tr>
+      <tr>
+        <td><b>HanaMinA 8.030</b></td><td>OTF(CFF) · 30.16 MiB</td><td>20,971</td><td>6,582</td><td>0</td><td>0 / 0 / 0 / 0</td><td>0 / 0 / 0</td><td>472 / 0</td><td>明朝体；主覆盖 BMP 汉字。A+B+C 合起来才完整，<b>不能只用 A</b>。</td>
+      </tr>
+      <tr>
+        <td><b>HanaMinB 8.030</b></td><td>OTF(CFF) · 30.71 MiB</td><td>0</td><td>0</td><td><b>42,711 (99.98%)</b></td><td>0</td><td>0 / 0 / 0</td><td>0 / 0</td><td>明朝体；几乎全量 Ext B，并含 <b>1,279</b> 条非默认 UVS（E0100+）。</td>
+      </tr>
+      <tr>
+        <td><b>HanaMinC 8.030</b></td><td>OTF(CFF) · 12.37 MiB</td><td>0</td><td>0</td><td>0</td><td><b>4,149 / 222 / 5,762 / 7,473</b></td><td>0 / 0 / 0</td><td>0 / <b>542</b></td><td>明朝体；Ext C 仅差 5 字，D/E/F 及 542 个补充兼容字均 <b>100%</b>；含 246 条非默认 UVS。</td>
+      </tr>
+      <tr>
+        <td><b>HanaMinI 8.030</b></td><td>OTF(CFF) · 15.05 MiB</td><td>3,580</td><td>185</td><td>665</td><td>50 / 15 / 39 / 15</td><td>0 / 0 / 0</td><td>47 / 15</td><td><b>名字里的 I 不是 Ext I！README 写明是 IDS glyphs（GSUB ccmp 合成 IDS 用）</b>。</td>
+      </tr>
+      <tr>
+        <td><b>I.Ming / I.MingVar 8.10</b></td><td>TTF · 24.69 MiB</td><td>20,673</td><td>6,010</td><td>26,990 (63.2%)</td><td>468 / 137 / 665 / 1,660</td><td>51 / 12 / 1</td><td>104 / 7</td><td>传承明体（偏港台/传统字形），单文件覆盖较多 Ext B；<code>I.MingVar</code> 非默认 UVS 也仅 10 条（多为标点变体，不是 IVS 大字库）。</td>
+      </tr>
+      <tr>
+        <td><b>BabelStone Han 16.0.3</b>（官网规格表）</td><td>TTF · 49.56 MiB（ZIP 19.61 MiB）</td><td><b>20,992 (100%)</b></td><td><b>6,592 (100%)</b></td><td>16,861 (39.5%)</td><td>2,267 / 222 / 3,450 / 3,178</td><td><b>3,469 (70.2%) / 2,382 (56.8%) / 622 (100%)</b></td><td><b>472 / 542 (全 100%)</b></td><td><b>G 源（中国大陆字形规范）优先</b>宋体！Ext G/H/I 覆盖在开源可分发字库里突出，另有独立 PUA 补充档；另有旧 IVS（含非标准序列，官网提醒可能调整）。</td>
+      </tr>
+      <tr>
+        <td><b>Readest MiSans L3 webfont</b>（CSS unicode-range 并集实测）</td><td>191 片 WOFF2（CSS 34 KB）</td><td><b>0</b>（有意差集）</td><td><b>0</b>（有意差集）</td><td>42,675 / 42,720</td><td>4,105 / 214 / 5,654 / 7,473</td><td>仅 2 / 0 / 0</td><td>0 / 0</td><td>黑体（Regular）。典型「差集补充包」形态：不含 URO/Ext A 是刻意设计，必须配 L1/L2 基础字体。PUA 为 0。</td>
+      </tr>
+    </table>
+    </div>
+    <div class="callout">
+      <b>从实测矩阵能直接读出的四条选型铁律</b>：
+      <ol style="margin-bottom:0">
+        <li><b>Noto Sans/Serif CJK SC 与 KOReader 内置 Noto 都扛不起 Ext B 生僻字</b>（Ext B 覆盖 0.1%～4.8%），纯靠系统字体回退到顶也就解决 URO+Ext A。</li>
+        <li><b>HanaMin A∪B∪C 是「Ext A–F + 兼容字 + IVS」覆盖最强的免费字库组合</b>（合计唯一汉字/兼容字 <b>88,884</b> 个；A/B/C 在汉字主区块互不重叠，A 管 URO/ExtA/主兼容，B 管 ExtB，C 管 ExtC–F/补兼容）。它对 Unicode 16.0 的缺口<b>精确只有 45 个后期补入的扩展尾字</b>：<code>U+9FEB–9FFF</code>(21)、<code>4DB6–4DBF</code>(10)、<code>2A6D7–2A6DF</code>(9)、<code>2B735–2B739</code>(5)（已全部用二进制求差集核实），外加 <b>Ext G/H/I</b>。</li>
+        <li><b>Ext G/H/I（含 GB18030 修改单新增大头）与「大陆 G 源字形规范」要靠专门来源补</b>：HanaMin 不覆盖 G/H/I 且偏明体/日系传承字形；<b>BabelStone Han</b> 正好在 Ext I 100%、Ext G 70.2%、Ext H 56.8% 且是 <b>G 源优先</b>——两者高度互补。完全 100% 覆盖修改后 L3（约 97,680 字）+ 公安 PUA 只有商业字库（方正人口信息/汉仪 TS 等）能整体承诺。</li>
+        <li><b>差集字库池（只装生僻字、不含常用字）体积远小于想象</b>：以 HanaMin 的 Ext B–F 为例合计 <b>60,317 字</b>，按 256 字/片预切只需约 <b>236 片</b>。主线程实测 fontTools 子集（<code>no_hinting=True</code>，保留 <code>ccmp/locl/kern/vert/vrt2</code>）从 HanaMinB 切 <b>50 字 OTF 仅 38.7 KB、200 字仅 144 KB</b>，推算 256 字/片约 <b>150–200 KB/片</b>；用户一本书通常只命中几片（几百 KB 下载）。</li>
+      </ol>
+    </div>
+
+    <h3>4.2 许可证红线与子集化义务（直接决定技术形态：子集切片 vs 原样整包下发）</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>字库 / 数据</th><th>许可（已核来源）</th><th>App 原样分发</th><th>App 子集切片分发</th><th>本方案策略</th></tr>
+      <tr>
+        <td><b>Unihan 汉字数据库</b><br>（98,682 码位，16.0）</td>
+        <td><b>UNICODE LICENSE V3</b>（unicode.org/license.txt）：可自由使用、复制、修改、分发、销售；唯一义务是在副本或关联文档中附上版权与许可声明。</td>
+        <td>允许</td><td>允许（类 MIT，无传染性）</td><td><b>放心内置精简索引</b>：取拼音/笔画/部首做成紧凑二进制，附 Unicode 版权与许可文本。</td>
+      </tr>
+      <tr>
+        <td><b>GlyphWiki 字形数据</b> 与 <b>HanaMin</b>（README 声明遵循 GlyphWiki license）</td>
+        <td>自定义宽松许可（不是 OFL、不是 CC BY-SA、也不是 Public Domain）：允许自由使用、复制、修改，<b>对作者署名不设特别限制，明确允许作为新字体的基础数据或直接做成字体发布</b>；<b>例外：文章中引用自第三方的内容不适用，须查原出处许可</b>。依据：Mozilla gecko-dev 收录的官方日英双语许可文本（日英不一致以日文原版为准）<a href="https://raw.githubusercontent.com/mozilla/gecko-dev/master/layout/reftests/fonts/glyphwiki-license.txt" target="_blank" rel="noopener">存档全文</a> + HanaMin README「License follows GlyphWiki license」。版权字段 <code>Copyright 2002-2018 GlyphWiki PROJECT</code>。</td>
+        <td>允许</td><td><b>允许做成新字体/子集发布</b>；保险做法：随包附许可证文本与 GlyphWiki PROJECT 版权声明、不冒称第三方引用文字来源；正式发版前用浏览器人工复核现行日文原版许可页（直连脚本被 403 拦截，本报告透明说明局限）。</td>
+        <td><b>推荐默认可子集分片源（高覆盖）之一</b>：切片改名（避免原 family 冲突）+ 附许可文本 + <code>name</code> 表保留版权；只分发字形文件（涉及 GSUB 的子集按构建验证）。</td>
+      </tr>
+      <tr>
+        <td><b>Source Han Serif / Noto CJK</b></td>
+        <td><b>SIL OFL 1.1</b>：可随软件捆绑/嵌入/分发/销售，不传染 App 代码或排版出的书籍文本；条件：附版权与 OFL 全文；<b>修改版（含子集化、OTF 转 TTF）不得使用 Reserved Font Name</b>（Adobe SourceHan LICENSE 首行明确 <code>Reserved Font Name 'Source'</code>；Noto 各发行包需逐包核，稳妥一律改自有字体名）；修改版字体本身继续以 OFL 分发。</td>
+        <td>允许（附 OFL）</td><td>允许，但须改主 family/PS 名（ID 1/4/6/16，pyftsubset 不会自动改）避开 RFN；保留 nameID 0 版权；附 OFL.txt</td>
+        <td>若使用 Noto/思源字体源切片，统一在构建脚本里用 fontTools 重写 <code>name</code> 表（如 <code>KFRare…</code>）并 CI 断言不含 RFN。Ext B 覆盖太低，不作为生僻主源。</td>
+      </tr>
+      <tr>
+        <td><b>I.Ming 8.10</b>（IPA Font License 1.0）</td>
+        <td>第 1.3 条定义「派生程序」<b>明确包含取出字形信息做新字体（即子集化）</b>。原样再分发走 2.6 + <b>3.2</b>；派生再分发走 2.7 + <b>3.1</b>（<a href="https://raw.githubusercontent.com/ichitenfont/I.Ming/master/LICENSE.md" target="_blank" rel="noopener">LICENSE 英日原文</a>）。</td>
+        <td><b>允许（含商用）</b>，但必须：不改程序名/文件名、不修改文件内容、随附 IPA 协议副本（3.2）</td><td>合规成本高：3.1(1) 须同时提供衍生程序副本与<b>制作时生成的可进一步修改的额外文件</b>；3.1(2) 须提供<b>替换回原始程序的机制</b>（diff 或替换说明）；3.1(3) 衍生字体继续 IPA 1.0；3.1(4) <b>程序名、字体名、文件名都不得含原名</b>（比 OFL 更严）。</td>
+        <td><b>只按「原样整包下载」提供（可选传承明体扩展包）</b>：CDN 托管官方未改一字节的 <code>I.Ming-8.10.ttf</code>（附 IPA 英文协议），Kotlin 直接 <code>Typeface.Builder</code> 挂载 mmap；<b>不做它的子集切片</b>。</td>
+      </tr>
+      <tr>
+        <td><b>BabelStone Han 16.0.3</b></td>
+        <td><b>原版 Arphic Public License (APL 2001)</b>（非 OFL，非 2010 版限非营利 APL）：官网明确写「may be used and distributed freely for personal or commercial purposes」；修改须改字体 name 表名称且<b>不得含 "BabelStone"</b>，修改版字体保留原版 APL（官网概述已核，包内 LICENSE 全文在集成前逐条复核源文件形式要求）。</td>
+        <td>允许（附 APL 文本与版权）</td><td>可行：改字体名不含 BabelStone、继续 APL、附许可全文；<b>若担心 APL 源形式条款解释成本，优先选原样整包下载</b>。</td>
+        <td>定位<b>可选 G/H/I + G 源补充包</b>：默认可采用「官方原包下载 + CSS/原生 cmap 覆盖挂载」零修改最省心；子集版待法务确认包内 APL 全文后开启。</td>
+      </tr>
+      <tr>
+        <td><b>MiSans / MiSans L3</b></td>
+        <td>官方下载页许可要点：软件中需注明使用 MiSans；<b>禁止改编或二次开发</b>；<b>禁止单独出租、再许可、出借、分发或售卖字体文件</b>（用其创作的作品可分发/出售）。</td>
+        <td>再分发条款受限</td><td><b>禁止改编，切片子集不合规</b></td><td><b>不自行打包/切片分发 MiSans</b>。若用户设备本身预装 MiSans L3（小米 HyperOS），可通过系统字体名/CSS local() 使用；用户自行导入本地文件属用户个人行为。</td>
+      </tr>
+      <tr>
+        <td><b>天珩字库 TH-Tshyn</b></td>
+        <td>官方下载页原文：「非盈利的、学习研究型的字库…不制作或出售任何商业作品」，并声明<b>字形版权归中易、华康、Iwata、Besta、方正</b>，作者只是收集整理；TH-Feon 手机版已于 2023-11-05 永久停更。</td>
+        <td>不可</td><td><b>严禁</b></td><td><b>严禁打进 APK 或 CDN</b>（公开免费 App 内嵌同样高风险，作者根本没有再授权链）。仅允许用户自行导入本地使用并给出风险提示。</td>
+      </tr>
+      <tr>
+        <td><b>SimSun-ExtB（simsunb.ttf）/ 其他 Windows 中易字库</b></td>
+        <td>微软官方字体 FAQ 原文：除文档嵌入权外<b>不得再分发 Windows 字体、不得复制到其他电脑或服务器、不得转换格式或修改</b>（版权方为中易 ZHONGYI）。</td>
+        <td><b>不可从 Windows 抽取打包</b></td><td><b>不可</b></td><td>不提供下载，也不替用户从电脑拷；若用户自己导入本地电脑字库文件到阅读器（仅限个人本机使用）属用户行为，阅读器正常挂载即可。</td>
+      </tr>
+      <tr>
+        <td><b>文泉驿正黑 / 微米黑、文鼎 2010 公开字、Jigmo</b></td>
+        <td>正黑：<b>GPL-2 + Font embedding exception</b>（例外只豁免「文档嵌入未修改字体」，不豁免字体文件随 App 分发的 GPL 义务）；微米黑：<b>Apache-2.0 或 GPL-3+例外</b>（可选 Apache-2.0）；文鼎 U20-L 等 2010 新 APL：<b>原版/修改版分发仅限非营利目的</b>（BabelStone 引文鼎公告核实）。Jigmo 官网 404 未核实。</td>
+        <td>正黑闭源 App 不推荐；微米黑选 Apache-2.0 可行；文鼎 2010 不可商用分发</td><td>正黑高风险；微米黑 Apache 分支可子集但覆盖不足</td><td>不采用正黑与文鼎 2010；微米黑覆盖小不解决生僻字，无需引入。Jigmo 许可未核实前不碰。</td>
+      </tr>
+      <tr>
+        <td><b>台湾 CNS11643 全字库 TW-Sung / TW-Kai</b></td>
+        <td>镜像仓 LICENSE 为 OFL 1.1，旧 98_1 字体自声明被引为政府资料开放许可 OGDL 1.0；官方 zip 内授权书原文本次未直读成功（官方域名连接异常），标<b>存疑待核包</b>。现行是多文件分档（主档 33.55 MiB + Ext-B 62.93 MiB + Plus 16.02 MiB（含 PUA）+ 新 Ext-G 小档 1.64 MiB，2026-10-28 release.txt）。</td>
+        <td>合档超 110 MiB，不现实</td><td>须先核实官方包内许可</td><td>一期不作为默认源（体积与分档复杂、Plus 含大量 Plane 15 PUA 会干扰通用回退）。</td>
+      </tr>
+      <tr>
+        <td><b>GPL 代码/数据：Kage engine、CHISE/cjkvi-ids</b></td>
+        <td><code>@kurgm/kage-engine</code> 为 <b>GPL-3.0</b>；<code>cjkvi-ids</code> 的 <code>ids.txt</code> 衍生自 CHISE 受 <b>GPLv2</b> 限制（README 许可节原文）。<code>yi-bai/ids</code> 是 <b>MIT</b>。</td>
+        <td colspan="2">客户端内嵌或打包分发会触发 GPL 同许可传播义务（即使项目本体是 AGPL-3.0，混入 GPLv2-only CHISE 数据也可能产生许可兼容冲突！Koodo 上游为 <b>AGPL-3.0</b>，见 <code>docs/appendix-c-agpl-compliance.md</code>）</td>
+        <td><b>客户端一律不打包 GPL Kage JS 引擎或 cjkvi-ids 数据</b>；IDS 若做结构文本展示，仅用 <b>MIT 的 <code>yi-bai/ids</code></b>（并核实该仓库 LICENSE 文件全文）。</td>
+      </tr>
+    </table>
+    </div>
+    <div class="callout warn">
+      <b>fsType 机器可读嵌入位自动门禁（强烈建议加入构建管线）</b>：每个字体的 <code>OS/2.fsType</code> 位标志已随字体文件发布——<code>0x0002</code> Restricted License（禁止嵌入）、<code>0x0004</code> Preview &amp; Print（只读嵌入）、<code>0x0008</code> Editable、<code>0x0100</code> No Subsetting（禁止子集化）、<code>0x0200</code> Bitmap only。本次实测 HanaMin A/B/C、I.Ming、NotoSerifSC、霞鹜 Lite 的 <code>fsType</code> 均为 <code>0</code>（Installable embedding）。构建脚本默认拒绝把 <code>fsType &amp; 0x0002</code> 或（做子集时）<code>fsType &amp; 0x0100</code> 的母本打进分包，例外仅允许显式白名单（如已确认 OFL 许可优先的情形）并记录原因——用程序门禁防止误把商业受限字库切进分发包。另注意 <b>OFL 子集化/改格式 = 修改版必须改名</b>，<code>pyftsubset</code> 本身不会替你改 <code>name</code> 表！
+    </div>
+    <p class="small">关于 GlyphWiki 许可的两份独立证据交叉：HanaMin README 指向 GlyphWiki license，而 GlyphWiki 官方许可文本存档于 Mozilla gecko-dev（2008-10-08 日文原版修订直译，声明以日文原版为准）明确允许自由使用/修改/做成字体且无署名特别限制。Agent 4 因未抓到 8.030 压缩包内独立 LICENSE 文件而保守标「未抓到 8.030 包内 LICENSE 原文」——两者不矛盾：我们按「遵循 GlyphWiki 宽松许可（非 OFL/非 PD）」处理，并把「发版前用浏览器打开现行日文许可页复核一次 + 随包附存档许可证文本与版权字段」列为发布门禁项（见 9.2）。</p>
+  </section>
+
+  <section id="s5">
+    <h2>5. Android / Compose / Web 平台事实（AOSP 源码与字节码核实）</h2>
+    <div class="wrap">
+    <table>
+      <tr><th>主题</th><th>已核实结论</th><th>对方案的决定性影响</th></tr>
+      <tr>
+        <td><b><code>Paint.hasGlyph(String)</code></b><br>API 23 起</td>
+        <td>官方 Javadoc：「Checking is done on the <b>entire fallback chain</b>, not just the immediate font referenced」；对变体选择符序列会查 <code>MinikinUtils::hasVariationSelector</code>；底层跑 <code>MinikinUtils::doLayout</code>（HarfBuzz/Minikin shaping）并检查 <code>layoutContainsNotdef</code>。AOSP <code>libs/hwui/jni/Paint.cpp</code> 源码：遇到孤立尾代理、末尾孤立首代理、首代理后非低代理<b>直接 return false</b>。只有 <code>hasGlyph(String)</code>，没有 <code>hasGlyph(int)</code> 公开方法。</td>
+        <td>① 绝不能用 <code>paint.hasGlyph</code> 来判断「某个字体文件自身有没有这个字」（会被它背后的系统回退链骗到）；② 绝不能传单个 surrogate 给它；③ 它内部跑完整 layout，逐字调成本高。→ <b>单字体覆盖判断用自研 cmap 索引</b>；<code>hasGlyph</code> 仅在确需知道「某条完整链能否画某完整串（含 IVS）」时辅助使用，且必须线程安全（局部/加锁 Paint）。</td>
+      </tr>
+      <tr>
+        <td><b><code>Typeface.createFromFile</code> 自带 sans-serif 链</b></td>
+        <td>AOSP <code>Typeface.java</code>（android-15）：<code>createFromFile</code> 走 <code>Builder(file).build()</code> → 内部包 <code>CustomFallbackBuilder(family)</code>，未设 <code>mFallbackFamilyName</code> 时 <code>getSystemDefaultTypeface(null)</code> 返回 <code>Typeface.DEFAULT</code>（即 <code>sans-serif</code>）；native 把 fallback 链的 families 追加到自定义 family 之后（API 24–28 也走 <code>sFallbackFonts</code>/系统 fallback map 追加）。</td>
+        <td>这就是「宋体/楷体正文缺字后变成黑体」的根因。<code>Typeface.Builder.setFallback("serif")</code> 虽然 Javadoc 写的是「build() 失败时的 fallback」，但 <code>Builder.build()</code> 内部把它传给了 <code>CustomFallbackBuilder.setSystemFallback</code>，因此 API 26+ 可用它指定系统衬线链；API 29+ 直接用 <code>CustomFallbackBuilder.setSystemFallback("serif")</code> 语义最直白。</td>
+      </tr>
+      <tr>
+        <td><b><code>Typeface.CustomFallbackBuilder</code></b><br><b>API 29+</b></td>
+        <td>官方 Javadoc（developer.android.com 原文）：custom font fallback 是<b>有序列表</b>，渲染器先试第一个 family，不支持该字符再试下一个，直到 custom 列表结束；<b>system fallback 只在 custom 全找不到时才处理</b>。<b>最大 64 个 family</b>（含构造参数，超出抛 <code>IllegalArgumentException</code>）。方法：<code>addCustomFallback</code>、<code>setStyle(FontStyle)</code>（选该链最接近字重/斜体）、<code>setSystemFallback(String)</code>（支持 generic 名如 <code>"serif"</code>、<code>"sans-serif"</code> 及 OEM 族名；找不到则退回 default）。<code>build()</code> 返回一个普通 <code>Typeface</code>。</td>
+        <td>API 29+ 只要给 <code>TextPaint</code> / <code>StaticLayout</code> / Compose 设置<b>这一个 Typeface</b>，Minikin 就原生完成跨字库逐字回退，<b>不需要手动拆 run 画字</b>。每个字库文件放进一个<b>独立</b> <code>android.graphics.fonts.FontFamily</code>。</td>
+      </tr>
+      <tr>
+        <td><b>三个极易混淆的「假回退」API</b></td>
+        <td>① <code>android.graphics.fonts.FontFamily.Builder</code>（API 29）把多个字体加进同一 family：官方 Javadoc 明写 <i>"system assumes all fonts bundled in FontFamily have the same coverage... otherwise some character may be shown as tofu"</i>，它是按 weight/style 挑字，<b>覆盖不同时会出豆腐</b>。<br>② <code>res/font</code> XML <code>&lt;font-family&gt;</code> 内多个 <code>&lt;font&gt;</code>：官方字体 XML 文档明确是同一族不同 weight/style 切换，不是字形回退链。<br>③ <code>Typeface.Builder.setFallback(String)</code> 的 Javadoc 首句描述的是加载失败兜底（区别于上面的 builder 内部实际效果）。</td>
+        <td>红线写进代码注释与评审 checklist：<b>「跨字库回退 = 每字库一个 FontFamily + CustomFallbackBuilder.addCustomFallback」</b>，绝不能把不同字库塞进同一个 FontFamily 或同一个 font XML。</td>
+      </tr>
+      <tr>
+        <td><b>Minikin 原生 itemize 与 IVS / NFD</b></td>
+        <td>AOSP <code>platform/frameworks/minikin</code> <code>FontCollection.cpp</code> 源码：<code>itemize</code> 用 <code>U16_NEXT</code> 解码完整 code point（非法孤立代理替换为 U+FFFD）；取下一个码点若为 variation selector 则传 <code>isVariationSelector(nextCh)</code> 给 <code>getFamilyForChar(ch, vs, ...)</code>；相邻字符若同一字体则合并进同一 Run（含 <code>isCombining(ch)</code> sticky 连续性）；无字时尝试 NFD raw decomposition。而 <code>Paint.cpp</code> 的 VS 检查范围同时含 <code>0xFE00..0xFE0F</code> 与 <code>0xE0100..0xE01EF</code>。</td>
+        <td><b>平台原生支持 IVS 和 SVS</b>，前提是：基字和选择符<b>在同一个 shaping run 里相邻输入、不被 Span/手动 drawText 拆开</b>。我们的 run 切分规则必须保证「code point + 其后所有 VS/组合符」作为不可拆原子，且 IVS 覆盖判定用字体的 format 14 数据（不能只查 base 的 format 12）。</td>
+      </tr>
+      <tr>
+        <td><b>Compose 1.6.8 真实字节码行为</b><br>（BOM 2024.06.00）</td>
+        <td>本机 Gradle 缓存 <code>ui-text-android-1.6.8.aar</code> 用 <code>javap</code> 反汇编核实：<br>① <b>无 <code>FontFamilyFallback</code> 类</b>；<br>② <code>FontFamily(f1, f2)</code> / <code>FontFamily(List&lt;Font&gt;)</code> 返回 <code>FontListFontFamily</code>，其 <code>FontListFontFamilyTypefaceAdapter.resolve</code> 调 <code>fontMatcher.matchFont(...)</code> → <code>firstImmediatelyAvailable</code>，<b>只挑出 1 个 Typeface</b>（load 失败兜底，不做字形级回退）！<br>③ <code>FontFamily(typeface: android.graphics.Typeface)</code> 返回 <code>LoadedFontFamily(AndroidTypefaceWrapper(tf))</code>；<code>PlatformFontFamilyTypefaceAdapter</code> 对 <code>LoadedFontFamily</code> 调 <code>getNativeTypeface</code>，而 <code>AndroidTypefaceWrapper.getNativeTypeface</code> 字节码只有 <code>aload_0; getfield typeface; areturn</code> —— <b>原样返回底层 Typeface，不包 Typeface.create，不剥回退链</b>（代价是忽略传入的 fontWeight/style 参数）。</td>
+        <td>在 Compose 1.6.8 里<b>写 <code>FontFamily(Font(f1), Font(f2))</code> 解决不了生僻字回退</b>（必踩坑）。正确做法：API 29+ 先用 <code>CustomFallbackBuilder</code> 把整条链和 <code>setStyle</code> 字重烘进一个 <code>Typeface</code>，再 <code>FontFamily(chainTypeface)</code> 传给 <code>Text</code>；API 24–28 用 <code>AnnotatedString</code> 按 run 区间加 <code>SpanStyle(fontFamily = FontFamily(tf))</code>（每个 run 的 tf 预先按该处字重/斜体构建好）。</td>
+      </tr>
+      <tr>
+        <td><b>API 级别矩阵</b></td>
+        <td><code>Typeface.Builder(File/AssetManager)</code>、<code>setTtcIndex</code>、<code>setWeight</code>、<code>setFontVariationSettings</code>：<b>API 26+</b>；<code>Paint.setFontVariationSettings</code>：API 26+。<br><code>android.graphics.fonts.Font</code> / <code>Font.Builder</code> / <code>FontFamily</code> / <code>Typeface.CustomFallbackBuilder</code> / <code>SystemFonts.getAvailableFonts()</code>：<b>全部 API 29+</b>。<br><code>android.icu.text.BreakIterator</code>：<b>API 24+</b>（<code>setText(CharSequence)</code> 重载 API 29 才有，24–28 用 <code>setText(String)</code>；官方建议复用实例别逐行 new）。<br><code>Font.Builder(ByteBuffer)</code>：<b>只接受 direct ByteBuffer</b>（非 direct 抛 <code>IllegalArgumentException</code>）。</td>
+        <td>项目 <code>minSdk 24</code>（且电纸书常见 Android 8.1/9 即 API 27/28），<code>android.graphics.fonts.Font*</code> 与 <code>CustomFallbackBuilder</code> 的代码必须隔离在 <code>SDK_INT &gt;= 29</code> 分支或独立 <code>object Api29Impl</code> 类里（避免类加载验证失败）。API 26+ 加载 TTC/可变字体用 <code>Typeface.Builder</code> 即可，不必上 <code>Font.Builder</code>。</td>
+      </tr>
+      <tr>
+        <td><b>字体容器与 WOFF2 纠偏</b></td>
+        <td>原生 <code>Typeface</code> 消费 sfnt 系（TTF / OTF(CFF) / TTC；TTC 用 <code>setTtcIndex</code>）。W3C WOFF2 规范：WOFF2 内部是<b>表转换/预处理变换 + Brotli 压缩流</b>——<b>只用一个 Brotli 解压库解 WOFF2 得到的不是合法 TTF/OTF</b>，必须完整 WOFF2 解码器做表反变换。</td>
+        <td><b>不要给原生层发 WOFF2</b>（会逼我们引入 Brotli+WOFF2 解码 <code>.so</code>，违背项目零 .so 原则）。推荐分包统一发 <b>OTF(CFF) 或 TTF</b>：原生 mmap 直接读，WebView 浏览器原生支持 OTF/TTF，loopback 本地 HTTP 或 CDN gzip 传输已足够小，无需维护双格式。</td>
+      </tr>
+      <tr>
+        <td><b>WebView CSS 与 FontFace</b></td>
+        <td>① CSS <code>font-family: A, B, serif</code> 由 Blink 按字符回退（含辅助平面完整代理对），CSS Fonts 4 §5.3 Cluster matching 明确：基字+选择符序列找不到支持完整序列的字体会继续回退，全部都没有则显示基字忽略选择符（不乱画两个豆腐）。<br>② <code>@font-face unicode-range</code>：MDN 原文「If the page doesn't use any character in this range, the font is not downloaded; if it uses at least one, the whole font is downloaded」；它<b>不修改字体文件</b>，只是声明适用码位。若区间与字体真实 cmap 不一致会导致空请求或漏选。<br>③ <code>new FontFace(family, arrayBuffer, { unicodeRange: '...', weight: ... })</code> 描述符支持 <code>unicodeRange</code>（自 2020 起各浏览器广泛支持），ArrayBuffer/TypedArray 源可直接用。<br>④ <code>document.fonts.check(font, text)</code> <b>只检查 unicode-range 与加载状态，官方明确不检查单个字形覆盖</b>。<br>⑤ Web 字体加载受 CORS 限制（非同源需 <code>Access-Control-Allow-Origin</code>）；<code>@font-face</code> 规则属于<b>所在 document</b>，章节 iframe 需要在其自身样式表（paginator <code>setStyles</code> 写入的 <code>&lt;style&gt;</code>）里声明才生效，只往顶层 <code>document.fonts</code> 加对 iframe 不可靠（Koodo 桌面 <code>kookit</code> 就有这个隐患）。<br>⑥ 上游 foliate-js <code>paginator.js</code> 已内置 <code>document.fonts.ready</code> 后触发重排（<code>expand()</code>）逻辑。</td>
+        <td>① 字体放 <code>LocalAssetServer</code> 的 loopback HTTP（与 <code>http://127.0.0.1:port</code> 页面同源，<b>天然免 CORS</b>、无需 base64 过桥、二进制直读）；<br>② 每个分片用<b>独立 family 名</b>（如 <code>'KF_s0042'</code>），避免同名多 face 的 CSS 选择歧义；<code>unicode-range</code> 直接填构建期算好的<b>分片精确覆盖区间</b>，让「range 命中 ⇔ 分片真有该字」严格等价；<br>③ 通过 paginator 的 <code>userStylesheet</code> 注入 iframe 的 style 元素，复用上游 <code>document.fonts.ready</code> 重排；<br>④ CJK 汉字普遍全角 1em 宽，补字后行宽变化小，但仍以当前阅读位置锚点恢复、不跳页。</td>
+      </tr>
+    </table>
+    </div>
+  </section>
+
+
+  <section id="s6">
+    <h2>6. 三套候选方案与推荐</h2>
+    <p class="small">遵循「先明确诉求与历史约束，再给路线对比」：项目 <code>minSdk 24</code>、APK release 基线约 <b>18.78 MB</b>（<code>docs/android-baseline-after.json</code>），历史曾明确「APK 不背大体积字体」「保持离线阅读」「不裁内置正文字体以免生僻字回退导致字形不一致」（ADR-005 与 <code>docs/android-completeness-2026-09-24.md:349-351</code>），并且仓库原则为 <b>不新增 shaping/排版 .so</b>（零 .so 架构）。</p>
+    <div class="wrap">
+    <table>
+      <tr><th>维度</th><th>方案一：最小止血 + 纯系统/本地导入</th><th style="background:#dff0e5"><b>方案二（推荐）：统一分层回退 + 差集分片按需包 + Unihan 注音</b></th><th>方案三：商业 L3 字库/云字库采购 或 服务端动态子集服务</th></tr>
+      <tr>
+        <td><b>核心做法</b></td>
+        <td>只修解析/偏移/绘制/注入硬伤（GB18030、实体、代理对、run 绘制、<code>file://</code> 改同源 HTTP、serif/sans 回退区分）；新增「用户手动选一个备用生僻字字体」槽位 + 支持导入 <code>.ttc</code>（选 ttcIndex）+ 枚举系统生僻字体；<b>不联网发字体包</b>。</td>
+        <td>含方案一全部 P0 修复；把回退执行交给平台（API 29+ <code>CustomFallbackBuilder</code>、WebView CSS、全版本自绘统一 <code>StaticLayout</code>）；自研纯 JVM <code>cmap</code> 覆盖索引 + 复用 <code>LocalePackStore</code> 模式做<b>差集生僻字分片按需下载与本地缓存</b>；内置 Unihan 精简注音索引驱动「拼音/笔画/部首认字卡」；开放本地导入任意大字体自动进回退链；字库源做成可插拔 Provider。</td>
+        <td>向方正/汉仪采购 GB18030-2022 L3（含公安 PUA）嵌入或云字库授权（方正 102,863 字/云免安装，汉仪 TS 标 97,923 字）；或自建服务端接收「单书码位集合」实时调 fonttools 切字体下发（Google Fonts <code>text=</code> 模式）。</td>
+      </tr>
+      <tr>
+        <td><b>APK 体积增量</b></td>
+        <td><b>≈ 0</b>（仅代码与资源字符串）</td>
+        <td><b>约 0.35–0.5 MB</b>（内置 Unihan 紧凑注音索引；字体分片包默认不内置，可另加一个几十 KB 的高频生僻字急救小包可选）</td>
+        <td>自购本地嵌入字库若整包内置可达 <b>15–50+ MB</b>；云字库/动态子集本身不占 APK，但要客户端 SDK 或服务对接代码。</td>
+      </tr>
+      <tr>
+        <td><b>离线能力</b></td>
+        <td><b>100% 离线</b>（但效果取决于系统字库和用户自己导入的字库）</td>
+        <td>下载过的分片永久离线；支持<b>「Wi-Fi 一键全量预下载差集包」</b>（约 40–50 MB OTF，下完彻底离线）满足离线党；无网下拼音/笔画/部首注音卡仍 100% 离线可用。</td>
+        <td>云字库在线依赖强；本地商业字库离线强但体积大。</td>
+      </tr>
+      <tr>
+        <td><b>覆盖上限</b></td>
+        <td>普通设备停在系统 Noto CJK（Ext B 大多仍豆腐）；只有用户自己搞到 simsunb.ttf / 花园明朝等大字体导入才补得上（普通用户做不到）。</td>
+        <td>默认可达 URO+Ext A 全、<b>Ext B 约 99.98%、Ext C–F 99.9%+</b>（HanaMin 源）或选 G 源 BabelStone 补 G/H/I；加可选原样 I.Ming 补充；剩余极冷门字仍有注音卡兜底认识它；随时可接入 G/H/I 补充包或商业字库。</td>
+        <td>商业 L3 + PUA 字库天花板最高（含公安历史一字多码映射），最贴合人名地名与严肃古籍出版。</td>
+      </tr>
+      <tr>
+        <td><b>风格协调性</b></td>
+        <td>区分 serif/sans-serif 系统链 + 用户指定备用字体，改善明显但不可控。</td>
+        <td>差集池剔除常用字（不抢正文风格）+ 书内字体搭配保留 + 按宋/黑风格选包 + 用户可排多字库顺序 + 字库 mmap 本地加载不闪。</td>
+        <td>商业字库 G 源统一度最高；动态子集与正文同源切割时甚至字形完全一致。</td>
+      </tr>
+      <tr>
+        <td><b>服务器 / 持续成本</b></td>
+        <td><b>0</b></td>
+        <td>静态文件托管即可（GitHub Releases / jsDelivr / 对象存储 CDN），<b>零动态计算服务器</b>；分片静态 sha256 可永久强缓存；复用项目现有按需包下载思路。</td>
+        <td>商业字库采购费（按 App/年限/用户量议价，嵌入包含在线下载）或自建后端算子集 + 哈希缓存 + CDN 运维成本。</td>
+      </tr>
+      <tr>
+        <td><b>许可风险</b></td>
+        <td>最低（用户自导入字库由用户自行承担本地使用）</td>
+        <td>可控：内置 Unihan（Unicode License V3）与差集分片母本选许可明确允许子集/再分发的源（如 GlyphWiki 宽松许可源或 OFL 改 RFN），做 fsType 门禁与许可证随附；BabelStone/I.Ming 走原样下载规避子集条款。</td>
+        <td>合同授权理清则最干净，但默认商业协议禁拆分转换，动态子集必须在合同里写明白（额外费用点）。</td>
+      </tr>
+      <tr>
+        <td><b>预估工作量</b>（1 名熟悉本仓库的 Android 工程师，含测试）</td>
+        <td>约 <b>1.5–2.5 周</b>（P0 修复本身就占大头）</td>
+        <td>约 <b>4.5–6.5 周</b>（分 3 个可独立验收阶段：P0 约 1.5–2 周 → P1 分片与注音约 2–3 周 → P2 增强与字库源扩充约 1–1.5 周）</td>
+        <td>客户端对接 + 服务端/采购法务周期不定（法务议价常为数周至数月；服务端动态子集约 2–4 周开发另加运维）。</td>
+      </tr>
+      <tr>
+        <td><b>适用场景</b></td>
+        <td>只想快速消除「代理对豆腐/乱码」、不愿引入任何网络字体功能。</td>
+        <td><b>通用阅读 App 的最佳平衡</b>：普通用户开箱生僻字大幅改善、重度古籍用户可自导入大字体、离线党可全量预下载、APK 不涨。</td>
+        <td>有商业化预算、主攻严肃出版/教育/政企政务/公共服务阅读，或已有成熟对象存储与 CDN 团队。</td>
+      </tr>
+    </table>
+    </div>
+    <div class="callout">
+      <b>推荐结论：选方案二，并把方案三设计成方案二的「可插拔字库源升级路径」而非互斥选项。</b>方案二里的字库层只认统一的 <code>RareFontSourceManifest</code>（描述一组字体分片文件、精确覆盖区间、sha256、许可文本、风格标签），因此未来如果决定采购方正/汉仪 L3 授权，或改用服务端按书子集，<b>只需替换 Provider（从静态预切 manifest 换成商业云字库 API 或动态子集 API），P0 的解码/偏移/run 渲染内核、UI 注音卡和字体管理界面全部原样复用，不返工</b>。
+    </div>
+  </section>
+
+  <section id="s7">
+    <h2>7. 推荐方案（方案二）详细设计</h2>
+
+    <h3>7.1 六条核心设计原则</h3>
+    <ol>
+      <li><b>显示层补字，绝不修改正文码位与偏移契约</b>：正文字符串、DOM 文本、Room 存储、笔记原文保持原样；坐标与偏移统一保持 <b>UTF-16 code unit</b>（与 EPUB CFI §3.1.4、DOM Range、JS String.length、Android <code>Layout</code>、Compose <code>TextRange</code> 完全一致——Ext B 占 2 个 UTF-16 码元本身不是错，拆代理对才是错）。遍历/取字/删字/切片/断行/选区端点一律对齐 <b>codePoint + 其后 VS/组合符（字素簇原子）</b> 边界。检索索引侧如需兼容字互搜，建「原码位 + 规范化码位」双键映射，不改显示原文。</li>
+      <li><b>平台负责 shaping 与逐字回退，自研只做「知道哪个字体真的有这个字」和「按需供给字体」</b>：排版 shaping、字重/字距、bidi、行内 itemize 由 Minikin（<code>StaticLayout</code> / <code>CustomFallbackBuilder</code>）与 Blink（CSS）完成；我们自研的 <code>cmap</code> 解析只负责给出每个字体文件自身的精确覆盖集合（不被系统 fallback 污染），用于决定挂载哪些分片、回退链顺序与下载计划。不内嵌 HarfBuzz/FreeType/Brotli/WOFF2 任何 <code>.so</code>。</li>
+      <li><b>差集字库池，不抢常用字</b>：预切好的在线差集分片池按「扩展生僻字集合」（如 Ext B–F 差集池）构建，不包含 URO 常用字与系统已稳覆盖的 Ext A 常用字（构建时可减去一个基准 CJK 字库的覆盖集，再保留少量高价值补字）。这样回退链里差集分片只会在「正文常用字字体覆盖不到」的地方接手，正文风格不被补丁字体切碎。</li>
+      <li><b>真文字优先，拼音/拆字只做注音辅助，绝不用拼音替代正文</b>（吸取人行 JR/T 0253 实践中「拼音替代导致实名失败」与 Z 字库治理教训）；缺字形时也不把正文换成拼音或图片。</li>
+      <li><b>离线尊重 ADR-005，分片与系统/内嵌字体分层兜底</b>：字库回退顺序 = 用户主字体 → 书籍内嵌字体（保住书内 PUA 和指定字形）→ 已下载的扩展差集分片（按书体风格排序）→ 同 generic 系统链（serif 或 sans-serif）→ 若仍全缺则一致占位 + 离线注音卡。支持一键 Wi-Fi 全量预下载，下完与纯离线阅读器无异。</li>
+      <li><b>许可门禁机器化、随附文本自动化、不打包 GPL 引擎与受限商业字体</b>。</li>
+    </ol>
+
+    <h3>7.2 总体架构与模块划分</h3>
+    <div class="flow">
+      <b>统一决策大脑（纯 Kotlin，可 JVM 单测）</b>：文本（CharSequence） + 主字体/候选字体描述 → <code>CmapIndex</code> 精确覆盖查询（含 format 14 UVS） → <code>FontRun</code> 列表（API 24–28 / Compose Span 用）或 <code>TypefaceChainSpec</code>（API 29+ CustomFallbackBuilder 用）或 <code>CssFontChainSpec</code>（WebView @font-face 列表与 font-family 栈用）<br>
+      ↓ 三个平台适配器消费同一决策结果（互不等价的一律不出现）
+    </div>
+    <pre><code>                        ┌────────────────────────────────────────────┐
+   书籍章节 / UI 文本 ──► │  engine/font 模块（纯 JVM Kotlin，零 Android） │
+                        │  • SfntCmapParser（cmap fmt4/12/14, TTC, 防御） │
+                        │  • CoverageTable（二分查找区间 + UVS 对集合）   │
+                        │  • CodePointCluster（UTF-16 安全步进/吸附/截取） │
+                        │  • FallbackRunPlanner（按簇选字符合并连续 run） │
+                        │  • RareFontManifest / PackIndex / Sha256 校验   │
+                        │  • UnihanIndexCodec（读写紧凑拼音笔画部首表）   │
+                        └───────┬───────────────────┬──────────────────┘
+                                │                   │
+          ┌─────────────────────┘                   └────────────────────────┐
+          ▼ Android 原生侧（app 模块 font/ 包）                               ▼ WebView 侧（Foliate / PDF reflow）
+  RareFontPackStore（filesDir/fonts/rare_packs，原子写+sha256+LRU）      engine.mjs / readest-style.mjs
+  RareFontPackDownloader（接口在 engine/font，OkHttp/HttpURLConnection    • 每章扫 textContent 得 Han 码位集
+    在 app 实现，后台 Dispatchers.IO）                                     上报 Kotlin（或直接查 manifest JSON）
+  RareFontTypefaceFactory                                               • LocalAssetServer 同源 HTTP 字体 URL
+    - API 29+: Font.Builder→每字库一个 FontFamily→CustomFallbackBuilder   • userStylesheet 注入 @font-face：
+      (主字体 + 分片 families + setStyle + setSystemFallback)              font-family:'KF_xxx'; src:url(loopback);
+    - API 24–28: FontRunPlanner→Spannable MetricAffectingSpan /           unicode-range:精确区间; font-display:block
+      AnnotatedString SpanStyle(fontFamily)                              • font-family 栈：
+  StaticLayoutLineRenderer（自绘轨测量+绘制+选区共用同一 StaticLayout）    - 统一字体模式：UserFont + 分片链 + generic
+  Compose Text 轨：主题 FontFamily 或 run AnnotatedString（书架/目录/卡）  - 保留书内模式：CSSOM 每条 font-family 尾部追加链
+  UnihanLookup → 现有词典浮卡 ReaderDictionaryBubble（无 MDX 也能弹）      • 等 paginator 原生 document.fonts.ready 重排</code></pre>
+
+    <p><b>模块放置与命名</b>（贴合仓库现有 <code>:engine:layout</code>、<code>:core:locale</code> 惯例）：
+      <ul>
+        <li>新建 <b><code>:engine:font</code></b>（纯 Kotlin JVM 模块，参照 <code>core/locale/build.gradle</code> 保持无 Android/无协程硬依赖；阻塞 IO 由调用方在 <code>Dispatchers.IO</code> 调用）。负责 cmap 解析、覆盖表、字簇边界、回退 run 规划、分片 manifest/索引校验、Unihan 二进制索引编解码。单测用 <b>JUnit 5</b>（遵循项目约定：断言失败消息参数放在最后一个参数）。</li>
+        <li>App 侧适配放 <code>app/src/main/java/com/koodoreader/reader/font/</code>（与现有 <code>shell/FontManager.kt</code> 协同而不把 Android UI/下载逻辑塞进纯 JVM 内核）；改造现有 <code>FontManager</code>、<code>FontFallbackResolver</code>（保留接口名但重构语义，或标注旧接口废弃迁移，删除死方法 <code>resolve</code> 与 <code>resolveChar(Char)</code>）。</li>
+        <li>构建期工具脚本放 <code>scripts/</code>（仓库已有 Node 与 Python 脚本惯例，Python 侧已有 <code>fontTools 4.65.0</code> 实测可用；建议脚本明确写 <code>requirements</code> 为 <code>fonttools</code>，构建机装 brotli 可选但本方案不需要 WOFF2）。脚本：<code>scripts/build-rare-font-packs.py</code>（切分片+生成 manifest+覆盖区间+许可证）和 <code>scripts/build-unihan-index.py</code>（下载官方 Unihan.zip、解析、清洗、输出紧凑二进制+统计校验）。</li>
+      </ul>
+    </p>
+
+    <h3>7.3 核心组件与接口签名设计（设计级签名，尚未实现）</h3>
+    <h4>（A）单字体精确覆盖解析：<code>SfntCmapParser</code> 与 <code>CoverageTable</code></h4>
+    <ul>
+      <li><b>纯字节解析，不依赖 Android</b>：输入 <code>ByteArray</code> 或 <code>RandomAccessFile</code>/文件通道（对大字体用内存映射或分段读，只读表目录与 <code>cmap</code> 表，不把 60MB TTC 整个读进堆内存）。支持 SFNT tag <code>0x00010000</code> / <code>'OTTO'</code> / <code>'ttcf'</code>（TTC 按 <code>ttcIndex</code> 取对应 offset table）。</li>
+      <li><b>cmap 子表选择</b>：优先 platform 3 encoding 10 或 platform 0（encoding 4/6）的 <b>format 12</b>，退而选其它 format 12，再退 platform 3 encoding 1 的 <b>format 4</b>；同一 subtable offset 去重避免重复解析。枚举格式 12 group 时按 <code>startGlyphID + (cp - firstCode)</code> 检查 <b>glyphId != 0</b>（映射到 0 即缺字必须剔除）；格式 4 完整实现 <code>idDelta</code> 与 <code>idRangeOffset</code>（含 <code>glyphId == 0 → 结果仍 0</code> 规则），跳过 <code>0xFFFF</code> sentinel。</li>
+      <li><b>覆盖集合存为扁平区间数组</b>：相邻且步长为 1 的非零连续映射合并成 <code>[startInclusive, endInclusive]</code>，排序去重后存 <code>IntArray</code>（长 <code>2*nRanges</code>），查询用二分查找（<code>O(log R)</code>，无逐字 <code>hasGlyph</code> layout 开销）。</li>
+      <li><b>format 14（UVS：IVS + SVS）解析</b>（本次用 fontTools 与 OpenType 规范精确核校过布局）：头部 <b>10 字节</b>（<code>format:uint16 = 14</code>，<code>length:uint32</code> 整个子表字节长，<code>numVarSelectorRecords:uint32</code>），仅 platform 0 encoding 5；每条 <code>VarSelectorRecord</code> <b>11 字节</b>（<code>varSelector:uint24</code>、<code>defaultUVSOffset:uint32</code>、<code>nonDefaultUVSOffset:uint32</code>，偏移均<b>相对 format 14 子表起始位置</b>）：<code>defaultUVS</code> 为 <code>numRanges(uint32)</code> + 每项 <code>first:uint24 + additionalCount:uint8</code>（4B，default 项代表该序列映射同基字默认 glyph）；<code>nonDefaultUVS</code> 为 <code>numMappings(uint32)</code> + 每项 <code>unicode:uint24 + glyphID:uint16</code>（<b>5B</b>，注意不是 4B！）。把非默认 UVS 存为可二分的长整型对集合（key = <code>(baseCp.toLong() shl 21) xor vsCp</code> 或排序 <code>LongArray</code> 打包排序），提供 <code>hasVariationSequence(baseCp: Int, vsCp: Int): Boolean</code>（default 项也算支持，前提是 base 本身有映射）。</li>
+      <li><b>防御性解析红线（防恶意/畸形字体崩溃）</b>：任何读字节前检查 <code>offset >= 0 &amp;&amp; offset + size &lt;= limit</code>；subtable length、group 数、record 数与剩余字节数交叉校验；<code>varSelector</code> 合法性区间（UVS 合法选择符范围 <code>FE00..FE0F</code> 或 <code>E0100..E01EF</code>）校验；任何一步失败只把 <b>format 14</b> 部分标记为「不支持 IVS」，<b>不影响已解析成功的 format 12/4 基础覆盖</b>；整体解析抛内部异常时由外层捕获返回 <code>null</code>（字体加载失败安全回退，绝不崩 App）。导入第三方字体先过 <code>Typeface.Builder(file).build() != null</code> 验证，再解析 cmap。</li>
+    </ul>
+    <pre><code>// engine/font —— 纯 JVM Kotlin 接口（设计稿）
+class CoverageTable private constructor(
+    private val intervals: IntArray,        // [s0,e0, s1,e1, ...] 已排序、互不重叠
+    private val nonDefaultUvs: LongArray,   // 排序的 (baseCp &lt;&lt; 32) | vsCp
+    private val defaultUvsBases: IntArray,  // 与 selection 无关的 default 记录另行按键存储见下
+) {
+    fun hasCodePoint(cp: Int): Boolean                       // O(log N) 二分
+    fun hasCluster(baseCp: Int, variationSelectors: IntArray): Boolean
+        // 无 VS：hasCodePoint(baseCp)；有 1 个 VS：查该 (baseCp, vs) 的 default/nonDefault 记录
+    fun collectRangesIntersecting(lo: Int, hi: Int, out: MutableList&lt;IntRange&gt;) // 生成 CSS unicode-range 用
+    companion object {
+        fun build(codePoints: IntArray): CoverageTable
+        fun fromFile(file: File, ttcIndex: Int = 0): CoverageTable?  // 纯 JVM 可单测
+    }
+}</code></pre>
+
+    <h4>（B）字素簇原子与 UTF-16 安全工具：<code>Utf16Clusters</code></h4>
+    <p>统一替代散落的 <code>isIdeograph(Char)</code>、<code>isCjk(Char)</code>、<code>take(n)</code>、<code>pos to pos+1</code>：</p>
+    <ul>
+      <li><b>码位分类唯一口径</b>：汉字判定用 <b><code>Character.isIdeographic(codePoint)</code></b>（Java/ICU Unicode 属性，覆盖 Ext A–J 等全部已编码汉字，且随 Unicode 更新，不用手写 <code>0x20000..0x2FFFF</code> 漏掉 Ext G/H/J；手写 BMP <code>Char</code> 版本全部委托给它：<code>fun isCjkIdeograph(ch: Char) = Character.isIdeographic(ch.code)</code> 兼容老调用点）；CJK 可断行/孤行/Token 统计同步改收 <code>Int</code> 码点。JS 侧用 <code>/\p{Ideographic}/u</code>（Unicode property escapes，正则带 <code>u</code> 标志）。</li>
+      <li><b>字素簇步进规则（汉字阅读最小原子）</b>：一个原子 = <code>1 个 codePoint</code> + 紧跟的所有变体选择符（<code>FE00..FE0F</code>、<code>E0100..E01EF</code>）与组合附加符（Unicode category <code>Nd? 否，为 Mn / Mc / Me</code>），并且若后续出现 <code>U+200D ZERO WIDTH JOINER</code> 则连同下一个 codePoint 一并粘合（避免 emoji/合字在 ZWJ 处断 run）。跨 run 合并时额外规定：绝不拆「相邻两个 codePoint 中间夹着 ZWJ」的序列。这样规则纯 Kotlin 几十行可 JVM 单测，对汉字 IVS/兼容 SVS/常见组合符 100% 安全；完整 emoji 序列交给平台 <code>StaticLayout</code> shaping 处理。</li>
+      <li>提供纯函数：<code>nextClusterStart(text, index)</code>、<code>prevClusterStart(text, index)</code>、<code>snapToClusterStart(text, index)</code>（若落在代理对中间或 VS 起始后，吸附到当前 cluster 开头）、<code>takeSafe(text, maxCodeUnits)</code>（最大不超过 <code>maxCodeUnits</code> 且不切断任何 cluster）、<code>sliceSafe(text, start, end)</code>（两端先对齐边界，返回非孤立代理的安全子串）。</li>
+      <li><b>偏移契约不变</b>：所有返回位置仍是 <b>UTF-16 code unit 下标</b>，不做 code point 序号换算，因此不会引起 CFI 偏移体系重构。</li>
+    </ul>
+
+    <h4>（C）回退链与 run 规划：<code>FallbackChainSpec</code> / <code>FallbackRunPlanner</code></h4>
+    <ul>
+      <li>候选字库按优先级排成列表 <code>List&lt;FontCandidate&gt;</code>，每个候选携带稳定 <code>id</code>、字体文件来源（asset 资源 / 私有目录文件 / 系统文件 + ttcIndex）、<code>weight</code>/<code>italic</code>、<code>CoverageTable</code>、<code>genericRole</code>（<code>SERIF / SANS_SERIF / MONOSPACE</code>）。</li>
+      <li><code>FallbackRunPlanner.plan(text, start, end, candidates)</code>：以字素簇为最小单位顺序扫描，为每个 cluster 找第一个 <code>candidate.coverage.hasCluster(...)</code> 为 true 的候选（PUA 特殊处理见下），把相邻同属一个候选的 cluster 合并成一个连续 <code>FontRun(startUtf16, endUtf16, candidateIndex)</code>。遇到所有候选都不覆盖的 cluster，归入末尾的系统 generic 兜底 run（交给系统链；若系统链也没有，绘制出来是系统一致的 tofu 或我们在自绘行里换成统一占位样式——一期直接交系统链即可，注音卡负责解释）。</li>
+      <li><b>PUA 规则硬编码进 Planner 与 Web 注入器</b>：<code>Character.isSupplementaryCodePoint</code> 之外显式识别 PUA 三段区间（<code>0xE000..0xF8FF</code>、<code>0xF0000..0xFFFFD</code>、<code>0x100000..0x10FFFD</code>）。PUA 字符<b>跳过所有通用生僻字分片包</b>，只在 <code>候选.kind == EMBEDDED_BOOK_FONT 或 USER_PUA_MAPPED</code> 的字体里查覆盖；若用户开启了「手动 PUA 映射表」（P2 可选），在<b>显示层</b>把它映射到指定 Unicode 码位的字体渲染（不修改存储/复制原文，卡片里提示原码位为 PUA）。这样彻底避免 Inter 图标 PUA 或书 A 私用字串到公共生僻字库。</li>
+    </ul>
+
+    <h4>（D）原生 <code>Typeface</code> 链构建（API 29+ 与 API 24–28 双轨统一接口）</h4>
+    <pre><code>interface RareTypefaceProvider {
+    /** 返回可直接交给 TextPaint / StaticLayout 或 Compose FontFamily(typeface) 的 Typeface。 */
+    fun typefaceFor(
+        primaryFontKey: String?,     // 沿用现有 FontManager 的 fontKey；空串代表跟随 generic 主字体
+        genericRole: FontGenericRole, // SERIF / SANS_SERIF / MONOSPACE（决定系统链与回退后缀）
+        weight: Int = 400,
+        italic: Boolean = false,
+        activeSlices: List&lt;RareSliceRef&gt;, // 当前书籍/页面已就绪、需要挂载的分片（通常 0–10 片）
+        bookEmbeddedFonts: List&lt;BookFontRef&gt; = emptyList(), // 书内嵌字体（原生轨 P1 支持文件可提取的嵌入字体）
+    ): Typeface
+}</code></pre>
+    <ul>
+      <li><b>API 29+ 实现（首选路径）</b>：用 <code>android.graphics.fonts.Font.Builder(file)</code>（支持 <code>.setTtcIndex(i)</code>、<code>.setWeight(...)</code>、<code>.setSlant(...)</code>、<code>.setFontVariationSettings(...)</code>）创建 <code>Font</code> → <code>FontFamily.Builder(font).build()</code>。<b>每个字库单独一个 FontFamily</b>，然后：
+        <code>Typeface.CustomFallbackBuilder(primaryFamily).apply { 分片.forEach { addCustomFallback(it.family) } }.setStyle(FontStyle(weight, if (italic) FontStyle.FONT_SLANT_ITALIC else FontStyle.FONT_SLANT_UPRIGHT)).setSystemFallback(if (genericRole == SERIF) "serif" else "sans-serif").build()</code>。<br>
+        注意 <code>setStyle</code> 会把字重意图作用到整条链上（回退字体无对应粗体时由 Minikin 选择最近字重并做 FontFakery 合成粗体）。<b>主字体若本身就是 generic 系统字体（无文件）时</b>：构造 family 用「首选已就绪差集分片」作首 family，其余分片追加，最后 <code>setSystemFallback(generic)</code>；因为差集分片不含常用 URO 汉字，系统 <code>serif</code>/<code>sans-serif</code> 的常用字风格完全保留。<br>
+        严格校验 <code>families.size &lt;= 64</code>（超出截断非必需分片并记 warning）。Typeface 构建结果缓存（key 包含所有分片文件 sha256 摘要 + weight + italic + genericRole），不每次绘制重建（构建 <code>FontCollection</code> 覆盖页表有成本，进程级 LRU 缓存如 16–32 项）。</li>
+      <li><b>API 24–28 实现</b>：没有公开多 family 链 API，走<b>同一决策的 run 化</b>：
+        <ul>
+          <li>自绘轨（<code>StaticLayout</code>）：用 <code>FallbackRunPlanner</code> 对行文本算 <code>List&lt;FontRun&gt;</code>，构造 <code>SpannableString</code>，对每个 run 设置自定义 <code>object : MetricAffectingSpan()</code>（重写 <code>updateMeasureState(tp)</code> 与 <code>updateDrawState(tp)</code> 都执行 <code>tp.typeface = runTypeface</code>；<code>runTypeface</code> 在 API 26–28 用 <code>Typeface.Builder(file).setTtcIndex(...).setWeight(...).setItalic(...).setFallback(genericFamilyName).build()</code>，API 24–25 用缓存的 <code>Typeface.createFromFile</code> 文件字体 Typeface）。因为 run 内每个 cluster 已被 cmap 验证过属于该文件覆盖，<code>runTypeface</code> 必然命中自己的字形，其系统回退链不会抢戏。run 内字符串保持连续多字输入 <code>StaticLayout</code>，kerning/liga/IVS/合字完整保留，只是不同字体交界处切断 run（不同字库之间本来就没有跨字体 kerning）。</li>
+          <li>Compose <code>Text</code>（书架标题/目录/批注）：用 <code>buildAnnotatedString</code> 按同一 <code>FontRunPlanner</code> 输出加 <code>SpanStyle(fontFamily = FontFamily(runTypeface))</code>（<code>LoadedFontFamily</code> 路径已字节码验证原样返回 Typeface；run 的 tf 已带对应 weight/italic 设置）。若行内无回退需求（所有 run 都是同一主字体），直接返回普通 <code>AnnotatedString(text)</code> 走 <code>FontFamily(typeface)</code>，零 span 开销。</li>
+        </ul>
+      </li>
+      <li><b>字重与可变字体</b>：主字体为可变 TTF 且用户设置粗体时，<code>Typeface.Builder</code>（API 26+）与 <code>Font.Builder</code>（API 29+）配 <code>.setFontVariationSettings("'wght' 700")</code> + <code>setWeight(700)</code> 加载，同时 <code>Paint</code> 按字重开启必要的 faux bold（在 Compose 用 <code>FontSynthesis.Weight</code>，自绘轨 <code>tp.isFakeBoldText</code> 在对应 run 缺精确字重时开启）。</li>
+      <li><b>locale 与 <code>locl</code></b>：原生自绘 <code>TextPaint</code> 统一设 <code>setTextLocales(LocaleList.forLanguageTags("zh-CN"))</code>（或用户正文语言 <code>zh-TW</code>/<code>ja</code>，跟随书籍语言或简繁转换设置），保证平台 Minikin/HarfBuzz 的 <code>locl</code> 优先匹配简体中文规范字形；WebView CSS 在章节根/html 设置正确 <code>lang="zh-CN"</code>（不粗暴覆盖书原有的 <code>lang="zh-Hant"</code>，有明确书语言时尊重书语言）。</li>
+    </ul>
+
+    <h3>7.4 自绘 Canvas 轨重构：测量、绘制、选区共用同一个布局对象</h3>
+    <p>当前自绘轨「逐 Char 测量 + 逐 Char 画 + 默认 Paint 量选区 + 测量乘 density 绘制不乘」是多重不一致叠加。推荐改成<b>行级 <code>StaticLayout</code> 内核</b>（公开 API，全版本 API 24+ 可用，正好激活原 <code>StaticLayoutPageEngine</code> 占位设想的精神，但先在 <code>app</code> 层落地不动 <code>engine/layout</code> 接口）：</p>
+    <ul>
+      <li>新建 <code>LineLayoutCache</code>（key = <code>(textBlockHash, lineStartUtf16, lineEndUtf16, textPaintConfigHash)</code>，LRU 缓存当前页±相邻页的 <code>StaticLayout</code> 实例）：
+        <ul>
+          <li>统一 <code>TextPaint</code> 工厂（测量与绘制共用同一个 <code>TextPaint</code> 模板复制，消除 <code>probe</code> 跨线程污染；<code>textSize</code> 只在一个地方乘一次 <code>density</code>，修掉 D7；<code>letterSpacing</code> 设置一致）。</li>
+          <li>用 <code>StaticLayout.Builder.obtain(fullBlockText, start, end, textPaint, availableWidthPx)</code> 构造（传整段 <code>fullBlockText</code> 加 <code>start/end</code>，保留前后 shaping context，让跨行 kerning/阿拉伯上下文正确；或对单行直接 <code>Builder.obtain(lineText, 0, lineText.length, paint, largeWidth)</code>，比较两者后选一种）。行宽取 <code>layout.getLineWidth(0)</code>（或遍历所有由 layout 自然换出的视觉行——若采用它自然换行，可顺带取代自研断行中与 Minikin 不一致的部分，作为 P1 选项；P0 为控制改动范围保持 <code>LayoutEngine</code> 切行边界，只修 <code>isIdeograph</code> 与强制折行代理对齐）。</li>
+          <li><b>绘制</b>：<code>StaticLayout</code> 画到行 Canvas（指定 baselineY 对齐 offset = 基线差），无逐字符临时 String 分配、无每行 new Paint。</li>
+          <li><b>prefixWidth / 选区矩形 / 触点→offset</b>：直接用 <code>layout.getPrimaryHorizontal(alignedOffset)</code>（水平位置与 UTF-16 offset 双向互逆：<code>layout.getOffsetForHorizontal(0, x)</code>），先经 <code>snapToClusterStart</code> 对齐，彻底废掉按比例瞎缩放的做法。行高/ascent/descent 取自同一 layout 的主字体 metrics（避免回退字库字体度量把行高撑爆）。</li>
+          <li><b>两端对齐</b>：保留现有 <code>LayoutLine</code> 的 <code>justifyStretchPx</code> 语义时，基于完整行的 cluster advances（<code>Paint.getTextRunAdvances</code> 或 layout 位置差）在汉字间隙分配拉伸并逐 cluster 段绘制，<b>不再以 <code>Char</code> 下标判断 <code>isIdeograph</code></b>（顺带修 <code>ideographGaps</code> 漏 Ext B 与 surrogate 中间加字距的问题）。若 P0 为简化风险可先对非标准 stretch 走整段 layout 绘制+不做字间拉伸，在 P1 补回精确间隙拉伸。</li>
+          <li><b>书内嵌字体进原生轨</b>：原生轨之前完全丢弃书内嵌字体。EPUB spine 解析处（<code>EpubBook</code> / OPF manifest）识别字体资源（含 IDPF 字体混淆：前 1040 字节与 book UUID SHA-1 异或解混淆，foliate 的 <code>epub.js</code> 已有对应实现可移植纯 JVM 20 行 XOR）解压到临时缓存目录 → 生成带精确 <code>CoverageTable</code> 的 <code>BookFontRef</code> 加入回退候选（位置在主字体之后或差集分片之前——推荐<b>主字体之后、差集分片之前</b>，因为书内嵌字体往往是出版社专门为本书配的字体或含 PUA 自造字，主字体没的字让它优先补）。WOFF/WOFF2 格式的书内嵌字体原生不支持直接加载，跳过并记 debug 日志（EPUB 内嵌多为 ttf/otf，覆盖主路径）。</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>7.5 WebView（Foliate）轨：先修字体通路，再挂差集分片</h3>
+    <h4>Step 1：修通现有 <code>fontKey</code> 注入（前置 P0，生僻字分片也依赖这条通道）</h4>
+    <ul>
+      <li><b>用 <code>LocalAssetServer</code> 同源 HTTP 替代 <code>file://</code></b>：现有 <code>LocalAssetServer</code> 已有 <code>exposeFile(virtualPath, file)</code> 能力、MIME 表已支持 <code>ttf/otf/woff/woff2</code>（<code>LocalAssetServer.kt:365-398</code>），且 Foliate 页面与章节 <code>srcdoc</code> iframe 都源自 <code>http://127.0.0.1:端口</code>。字体文件（用户导入的 <code>filesDir/fonts/xxx.ttf</code>、内置字体拷贝、下载的分片 OTF）只要用固定虚拟路径 <code>/fonts/user/&lt;fontId&gt;.&lt;ext&gt;</code> 和 <code>/fonts/rare/&lt;packId&gt;/&lt;sliceId&gt;.otf</code> 调 <code>exposeFile</code> 映射即可（删除字体或卸载分片时同步移除映射；同一文件无需整份拷进私有目录——修掉 D13 把系统 TTC 复制几十 MB 的行为，系统字体直接读 <code>/system/fonts</code> 路径映射或干脆用 family 名，不复制文件）。注意端口每次启动可能变，CSS 中的 URL 每次由 Kotlin 按当前 <code>LocalAssetServer.baseUrl()</code> 动态拼接，并建议给 <code>LocalAssetServer</code> 对 <code>/fonts/</code> 前缀响应加 <code>Cache-Control: max-age=86400</code>（按分片内容哈希做文件名/URL 参数，天然 immutable）——现有 <code>writeHeader</code> 只写 no-cache，可针对字体路径定制缓存头，同时可补 <code>Access-Control-Allow-Origin: *</code> 兜底跨源 iframe 场景（加了同源不受影响）。</li>
+      <li><b>替换残损的 <code>readest-style.mjs</code> 字体栈生成</b>：Android 当前的 <code>readest-style.mjs:57-85</code> 相比 Readest 上游有明显 bug（<code>defaultFont</code> 非 <code>"serif"</code> 一律进 <code>--sans-serif</code>；sans 栈混入 <code>defaultCJKFont</code> 衬线名；<code>Georgia</code> 重复；<code>monospace</code> 映射 sans；硬编码 <code>Georgia/Arial/Consolas</code> 在 Android 常不存在）。方案：把上游 Readest 的 <code>buildFontFamilyLists</code> 正确逻辑（含 PR #2093 CJK 优先级、只替换裸 generic 项避免 #6047 事故）移植对齐到 <code>readest-style.mjs</code>，并修正三处本地差异：
+        <ul>
+          <li>通用西文默认字体按 Android 可用名设置（serif 用 <code>"Noto Serif", "Noto Serif CJK SC", "serif"</code> 作候选提示名而非写死唯一值；generic 关键词 <code>serif/sans-serif</code> 始终兜底）。</li>
+          <li><code>defaultFont</code> 支持传入具体 family 名（如 <code>"koodo_xxx"</code>）：把它插入 <code>--serif</code> 或 <code>--sans-serif</code>（按其 <code>genericRole</code>）链首并含 CJK 回退位（<code>monospace</code> 也要挂 CJK fallback 链，修 Readest 自身 L71 都漏掉的等宽链 CJK 兜底）。</li>
+          <li><code>overrideFont</code> 不再在 <code>engine.mjs</code> 写死 <code>false</code>：跟随设置项「优先使用阅读器字体 / 跟随书籍字体」；开启覆盖时应用统一的阅读器字体列表（含分片链）而不是只写 <code>body, p</code>，同时排除 <code>pre, code, kbd, samp</code> 等代码块与常见图标字体元素（保护 iconfont/PUA 图标）。</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h4>Step 2：差集分片 CSS 生成与挂载（独立 family 名 + 精确 unicode-range）</h4>
+    <ul>
+      <li><b>每个已就绪分片一个独立 family 别名</b>：避免多个 <code>@font-face</code> 共用同一 <code>font-family</code> 名且 <code>unicode-range</code> 重叠时不同引擎的选择歧义。生成规则示例：
+        <pre><code>@font-face {
+  font-family: 'KF_s0042';
+  src: url('http://127.0.0.1:38123/fonts/rare/glyphwiki-v1/s0042.otf') format('opentype');
+  font-weight: 100 900;      /* 或用静态 400 让浏览器合成粗体；字重 100 900 表示声明为范围字重需字体为可变才稳妥，见下方注 */
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+20024-20027, U+2002C-20035, ...; /* 构建脚本从该分片真实 cmap 精确生成 */
+}</code></pre>
+        <p class="small"><b>注（修正 weight 声明细节）</b>：普通静态 OTF 不应声明 <code>font-weight: 100 900</code>（那是可变字体的范围描述符用法，可能导致浏览器按可变匹配出错）；静态 Regular 分片直接写 <code>font-weight: 400; font-style: normal;</code>。当正文是粗体（700）而栈中引用了分片 family 时，Chromium 对匹配不到 700 的 family 会自动向下匹配该 family 内最接近的 400 face 并合成粗体（CSS font matching 规则保证），因此静态 Regular 分片照样能显示粗体生僻字。</p>
+      </li>
+      <li><b>字体栈组装</b>：完整栈 = <code>&lt;用户主字体（若有）&gt;, &lt;书内嵌字体 family（保留书内字体模式下自然在原列表前）&gt;, &lt;本次挂载的差集分片 families（按风格优先级）&gt;, &lt;系统 Noto Serif/Sans CJK 提示名&gt;, serif 或 sans-serif</code>。因为差集分片不含常用字，即使某分片里也含少量与系统重叠的字，排在系统链前面能让生僻字风格保持一致，排在用户主字体后面保证用户主字体永远优先。</li>
+      <li><b>两种阅读字体模式下的注入点</b>：
+        <ul>
+          <li><b>模式 A：阅读器统一字体覆盖开启（overrideFont=true）</b>：通过 <code>userStylesheet</code>（paginator <code>setStyles</code> 会写进章节 iframe 内的 <code>&lt;style&gt;</code>，<code>readest-style.mjs</code> 也把 <code>userStylesheet</code> 放在 <code>getStyles</code> 末尾）输出 <code>@font-face</code> 列表 + <code>html, body, body *:not(pre):not(code):not(kbd):not(.iconfont):not([class*="icon-"]) { font-family: &lt;完整栈&gt; !important; }</code>（或结合 Readest 上游已有的按类别 override 规则生成器，避免通配 <code>*</code> 误伤特殊组件——推荐只针对常见文本标签白名单 <code>body, p, div, span, section, article, blockquote, li, ul, ol, td, th, h1, h2, h3, h4, h5, h6, em, strong, i, b, u, s, font, ruby, rb, rt</code> 并排除 <code>pre, code</code>，既覆盖标题/列表/表格等非 <code>p</code> 元素，又不误伤图标字体容器）。</li>
+          <li><b>模式 B：保留书内字体（overrideFont=false，默认偏好之一）</b>：纯 CSS 无法在书内已有列表末尾「追加」，但可以直接在样式表处理管道里改每条规则——项目里 <code>readest-style.mjs</code> <b>已经定义并导出了 <code>transformStylesheet</code> 却没有任何调用方</b>（行 1135 定义、1610 导出，全目录无人调用），正好接上它（或在 paginator <code>#transformCSS</code> 遍历 CSSOM 的位置）处理：
+            遍历章节文档 <code>doc.styleSheets</code> 中同源可访问的 <code>CSSStyleSheet.cssRules</code>，对普通 <code>CSSStyleRule</code>（跳过 <code>@font-face</code>、<code>@keyframes</code>）若 <code>style.fontFamily</code> 非空，且 family 名不含 <code>icon</code>/<code>fontawesome</code>/<code>material icons</code>/<code>monospace code</code> 排除特征，则执行 <b><code>rule.style.fontFamily = appendRareFallbacks(rule.style.fontFamily, rareFamilies, genericTail)</code></b>（解析逗号列表需尊重引号内逗号，简单实现按引号状态 split 约 20 行纯 JS 可单测），保留原书内嵌字体在列表前面、把 <code>'KF_s...'</code> 与系统 generic 补到尾部。固定版式 EPUB（fixed-layout）不修改文字版式 CSS，只注入 <code>@font-face</code> 供书内 CSS 引用（和 Readest 一致）。</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h4>Step 3：按「章（spine）」粒度计算分片需求，翻页零等待</h4>
+    <ol>
+      <li>章节文档加载完成（paginator 文档就绪事件）时，在 JS 内扫 <code>doc.body.textContent</code>：用 <code>for (const ch of text)</code>（JS <code>for...of</code> 原生按 code point 迭代，绝不拆 surrogate）收集汉字码位（<code>/\p{Ideographic}/u.test(ch)</code> 或一次性把非 BMP 都加入候选再交 Kotlin 过滤）。一章文本几十万码元扫描耗时在毫秒级。去重后通过桥批量发给 Kotlin（IntArray JSON 或逗号分隔字符串，一章通常几千个唯一码位，&lt;20KB）。</li>
+      <li>Kotlin 侧用主字体的 <code>CoverageTable</code>（主字体覆盖的字不找差集包）与各已安装分片的 <code>unicode-range</code>/覆盖表匹配，算出本章「已就绪应挂载的分片 IDs」和「尚未下载但包含本章生僻字的分片 IDs」。</li>
+      <li>已就绪分片立即生成 <code>@font-face</code> 放入 <code>userStylesheet</code>；未下载分片若用户允许当前网络下载（默认仅 Wi-Fi 自动下载，移动数据弹一次确认或仅手动开启）→ 后台并发限流下载（同一分片单飞去重）→ 落盘校验 sha256 → 更新本地索引 → 通知 JS 把该分片追加进 CSS 栈 → paginator 原生 <code>document.fonts.ready</code> 就绪后自动重排（foliate-js 上游机制），重排后用当前 anchor/CFI 恢复阅读位置（防止任何页数变化跳页）。</li>
+      <li><b>为什么按整章而不是当前可见一页</b>：一章内所需分片通常只有 0–4 片（0–600 KB），一次拉齐后整个章节翻页<b>再也不会边翻边下载</b>；同时顺手预取下一章已安装字库就能覆盖的部分，网络包下载在后台静默进行。对<b>纯本地自绘轨</b>，<code>PagedDocumentSession</code> 本身已持有章节文本 <code>TextBlock.text</code>，直接调纯 JVM <code>Utf16Clusters</code> 提取码位集合即可，无需 JS 扫描。</li>
+      <li><b>差集分片本身的体积与总量</b>（HanaMin Ext B–F 差集池 60,317 字，256 字/片共 236 片）：实测 50 字 OTF 为 38.7 KB、200 字 OTF 为 144 KB，外推 256 字/片约 <b>150–200 KB</b>，服务器端 236 片合计约 <b>36–45 MB</b> OTF；本地缓存配额默认上限建议 <b>200 MB</b>（可设置清理），按最近使用 LRU 淘汰未使用的分片，绝不删当前正在打开书籍引用的分片。</li>
+    </ol>
+  
+    <h3>7.6 差集分片包格式与离线构建管线</h3>
+    <h4>（1）为什么用「预切固定分片」而不是客户端或服务端实时子集</h4>
+    <ul>
+      <li>客户端 Android 跑 Python/fonttools 不可行；手写 CFF 轮廓抽取器成本与风险极高（CFF 子程序调用 Type 2 charstring 解析非常复杂）。</li>
+      <li>服务端「按每本书的码位哈希实时切」需要服务器算力与海量哈希组合缓存；而一本书常见生僻字集合相近，预切固定 256 字分片后静态 CDN 即可分发、可永久强缓存（immutable）、无后端计算、可 SHA-256 预写进 manifest 校验，和 Readest 的 MiSans L3 191 片是同一成熟思路。</li>
+      <li>本地导入的完整大字体（用户自己的 simsunb / 花园明朝 / 天珩 ttf）<b>不做子集化</b>，直接 <code>Typeface.Builder(file).setTtcIndex(i)</code> 挂载 mmap——Android 按需分页读文件页，不整份进堆内存，切片只为了省网络传输，本地 mmap 下完全没必要切。</li>
+    </ul>
+
+    <h4>（2）离线构建脚本 <code>scripts/build-rare-font-packs.py</code>（fontTools，CI/发版前运行）</h4>
+    <ol>
+      <li><b>输入字库母本</b>（配置文件声明来源、URL/本地路径、sha256、许可证 ID 与文本文件）：默认候选如 HanaMin A/B/C 三卷（或经法务确认的其它源）。<b>门禁检查</b>：拒绝 <code>fsType &amp; 0x0002</code>（Restricted）与（做子集时）<code>fsType &amp; 0x0100</code>（No Subsetting）的母本，除非在白名单配置中显式写明许可依据。</li>
+      <li><b>合并 cmap 并确定差集池</b>：用 fontTools 读取各卷最佳 cmap（剔除 glyphId 为 0 的项），合并取并集得到源字库总覆盖集合。再减去「基础常用字池」（默认配置为通用 URO 常用字 + Ext A 基准，例如减去 Noto Sans/Serif SC 已覆盖的 URO+Ext A 或显式配置的码位区间表），只留下「生僻扩展字候选池」；按 Unicode 码位升序排列后切成固定 <b>256 码位/片</b>（<code>SLICE_SIZE = 256</code> 可调）。<br>
+      <b>IVS / SVS 处理</b>：同步收集字库 <code>cmap format 14</code> 中 <code>(base, vs)</code> 关系（本次已实测 fontTools 行为！）：子集输入 <code>unicodes</code> 必须同时包含<b>分片内 base 码位集合 ∪ 这些 base 关联的 VS 选择符码位集合</b>（或直接用 <code>--text</code> 传 <code>base+VS</code> 序列），否则 fontTools 默认会丢掉 format 14 子表。实测确认：<code>unicodes=[base, vs]</code> 时只保留子集 base 集与 VS 集范围内的 UVS 记录。构建后必须用 fontTools 重新打开输出文件断言预期 UVS 对都在（CI 硬断言）。</li>
+      <li><b>子集参数</b>：<code>options.no_hinting = True</code>（高分屏适合，官方说最多省 ~30%）；<code>layout_features</code> 在默认集上<b>显式补 <code>vert, vrt2, palt</code></b>（官方文档指出这三个不在 pyftsubset 默认保留列表中，竖排古籍/直排书必须保留；注意 <code>locl</code>、<code>ccmp</code> 默认已保留）+ <code>ccmp, kern</code>；<code>name_IDs</code> 保留版权 ID 0 与许可 ID 13/14。</li>
+      <li><b>修改 <code>name</code> 表（必做，防 RFN/重名/串用）</b>：fontTools 子集后显式把所有用户可见 family 名相关字段统一改写成自有唯一名：ID 1、16 设 <code>Koodo Rare Han &lt;packId&gt; Slice &lt;n&gt;</code>（保证同名包内 CSS font-family 唯一），ID 4（Full name）同名，ID 6（PostScript name）用无空格合法 ASCII 如 <code>KFRareHan_gw1_s0042</code>，ID 2/17 设 <code>Regular</code>；nameID 0 版权字符串<b>保留原始版权声明</b>；nameID 13 写明许可证类型与 URL。<b>绝不保留 <code>Source</code>、<code>Noto</code>（如母本有 RFN）、<code>I.Ming</code> 等保留名</b>。输出容器保持 OTF(CFF)（不转 TTF，保留 CFF 紧凑编码，CFF→TrueType 转换属于格式修改且可能增加体积，Android 原生 FreeType 与 WebView Chromium 都原生支持 OTF——P0 集成测试需在 API 24 老模拟器与真机 WebView 实测 CFF OTF 加载，若发现特定老设备兼容问题再评估改为 TTF 源母本）。</li>
+      <li><b>生成每片的精确 <code>unicode-range</code> 与覆盖摘要</b>：重新用 fontTools 读<b>输出子集文件本身</b>的 cmap（不是读预期输入，以实际产物为准！），把映射到非零 glyph 的码位合并成区间串如 <code>U+20024-20027, U+2002C-20035</code>，同时输出一份紧凑覆盖区间列表（供 Kotlin 直接 JSON 解析判断该分片能否覆盖某码位——<code>CoverageTable</code> 也能从 manifest 的区间列表直接构造，<b>App 运行期根本不需要去解析下载回来的字体 cmap 文件</b>！这省掉了运行时对下载字体文件做 SFNT 解析的一步，启动更快、更省电）。</li>
+      <li><b>许可证随附与 manifest</b>：每包目录附 <code>LICENSE.txt</code>（对应字库许可证全文与版权归属、修改说明）与原始作者说明链接；生成 <code>manifest.json</code>：
+        <pre><code>{
+  "schemaVersion": 1,
+  "packId": "han-extbf-2026a",
+  "sourceName": "Hanazono Mincho subset (GlyphWiki glyphs)",
+  "sourceVersion": "8.030",
+  "unicodeBase": "16.0",
+  "styleRole": "serif",            // serif（明体/宋）或 sans（黑）或 kai（楷），用于风格优先排序
+  "licenseId": "GlyphWiki-Permissive",
+  "licenseUrl": "https://glyphwiki.org/wiki/GlyphWiki:...",
+  "licenseFile": "LICENSE.txt",
+  "sliceCount": 236,
+  "slices": [
+    {
+      "id": "s0042",
+      "path": "slices/s0042.otf",
+      "bytes": 176432,
+      "sha256": "…64位hex…",
+      "unicodeRange": "U+20024-20027, …",
+      "ranges": [[131108, 131111], [131116, 131125]],
+      "uvsCount": 3
+    }
+  ]
+}</code></pre>
+        <span class="small">注：<code>ranges</code> 区间数组同时给 Kotlin 做精确差集匹配（与服务端下发的 <code>unicodeRange</code> 字符串严格同源生成，CI 断言两者描述的码位集合完全相等）。</span>
+      </li>
+    </ol>
+
+    <h4>（3）App 侧包存储与下载（照搬 <code>core/locale</code> 的端口-适配器模式）</h4>
+    <p>参照 <code>core/locale/src/main/kotlin/com/koodoreader/core/locale/LocalePackStore.kt</code> 的成熟结构（该模块纯 Kotlin、同步 API、索引 <code>&lt;sha256&gt;:&lt;bytes&gt;</code>、模块内部不开 socket）：</p>
+    <ul>
+      <li><b>三端口</b>：<code>RareFontAssetSource</code>（可选内置包，默认只读 manifest 或空实现）/ <code>RareFontPackStore</code>（本地已装分片读写、删除、列举、磁盘占用统计）/ <code>RareFontPackDownloader</code>（接口定义在 <code>engine:font</code>，<code>app</code> 层用 OkHttp/HttpURLConnection 实现，不在纯 JVM 模块里引网络框架）。</li>
+      <li><b>落盘位置</b>：<code>&lt;filesDir&gt;/fonts/rare_packs/&lt;packId&gt;/slices/s0042.otf</code> + 索引文件 <code>installed_index.json</code>（记录已下载分片的 sha256、字节数、最后使用时间、所属 pack 版本）。manifest 存 <code>&lt;filesDir&gt;/fonts/rare_packs/manifest.json</code>，启动时读本地缓存 manifest，联网后异步检查新版本（版本号/etag 比对；已下载分片按文件名内容哈希隔离存放，新版本分片文件名不同，下载新文件完成后原子切换索引，旧文件后台清理，<b>绝不原地覆盖正在被 mmap 的字体文件</b>——这是 Android mmap 安全铁律）。</li>
+      <li><b>原子写与校验</b>：下载写 <code>xxx.otf.tmp-进程号</code> → 流式算 SHA-256 并与 manifest 核对、字节数核对 → 非临时后缀通过 <code>Typeface.Builder</code>（API 26+）试加载非 null 验证 → <code>Files.move(..., ATOMIC_MOVE, REPLACE_EXISTING)</code> 原子改名入库 → 更新索引。任何失败删 <code>.tmp</code>，不动旧版本可用文件。</li>
+      <li><b>并发与配额</b>：单分片并发下载去重（单飞锁/Deferred map）；下载并发数限制（如 2–3）；总缓存配额默认 200 MB（用户可在设置改），空间不足时先按「最后使用时间」LRU 清理不在当前打开书籍引用列表中的分片；磁盘满或清理后仍不够则跳过下载，保留当前可用字库继续阅读。</li>
+      <li><b>设置页 UI（放在「我的 → 字体管理」与「设置 → 阅读设置 → 字体」内）</b>：
+        <ul>
+          <li>「生僻字补全」总开关（默认开启：优先使用已下载分片；联网下载开关默认「仅 Wi-Fi」可选「Wi-Fi 与移动数据」「仅手动下载」「关闭联网下载（纯离线）」）。</li>
+          <li>「生僻字补充字库」管理行：显示已用空间（如 <code>已下载 12 片 · 2.3 MB</code>），点击进入详情页（复用现有 Reeden 风列表）：
+            <ul>
+              <li><b>一键预下载常用生僻字全量包</b>（说明文字写明大约体积，如「约 40–50 MB，下载后完全离线可读，不含常用字不影响正文字体」）→ 进度条 → 支持暂停/取消；</li>
+              <li><b>导入本地生僻字字库</b>：扩展原字体导入支持 <b><code>.ttc</code>（弹窗选 face，用中文 locale 智能预选 SC face）</b>，导入的字体自动进入「生僻字回退候选列表」；</li>
+              <li><b>自定义回退顺序</b>：展示有序候选列表（内置差集包 / 用户导入的生僻字字体 / 原样扩展包如 I.Ming），支持上移/下移（解决 KOReader 官方只能设 1 个、Readest 只能 Custom CSS 的痛点，但保持默认全自动无需用户配置）；</li>
+              <li><b>清理缓存 / 恢复默认</b>按钮与许可查看入口。</li>
+            </ul>
+          </li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>7.7 全汉字离线「注音认字卡」：Unihan 精简索引（把「缺字」变成「可认识」）</h3>
+    <p>字库再多也不可能 100% 覆盖 Unicode 18 的 10 万+ 汉字与未来新编码字（连 Ext G/H/I 在免费字库都有大量空洞）。主流阅读器普遍只查用户词典，未收录就只回英文「Word not found in dictionary」。我们可以用极小代价做到：<b>即便没有下载任何 MDX 词典、完全离线、屏幕上真没字形，用户选中一个生僻字也能立刻看到它的拼音、笔画、部首和 Unicode 区块</b>。</p>
+    <ul>
+      <li><b>数据源与许可</b>：Unicode 官方 <code>Unihan.zip</code>（本方案基准用 Unicode 16.0，覆盖 98,682 个码位；发布前也可一键升级到 18.0，字段名一致），<b>Unicode License V3</b>（类 MIT，只要求附版权与许可声明，无传染性）。本次已实测 Unihan.zip（8.38 MB）真实字段：
+        <ul>
+          <li><code>kMandarin</code>：官方定义最常用的主读音（如 <code>U+30EDE</code> 𰻞 → <code>biáng</code>，<code>U+4DAE</code> 䶮 → <code>yǎn</code>，<code>U+2A6A5</code> 𪚥 → <code>zhé</code>，<code>U+4A3B</code> 䨻 → <code>bèng</code>）；部分生僻字没有该字段（实测如 𠮷 U+20BB7 无 kMandarin，属正常，UI 留空显示「暂无读音」）。</li>
+          <li><code>kTotalStrokes</code>：总笔画（如 58、64、52 画）。</li>
+          <li><code>kRSUnicode</code>：部首+余画——<b>数据里存在脏/特殊写法</b>（实测如 <code>212'.4</code> 带撇号、<code>56.-1 62.-2</code> 带负数余画、多值空格分隔）。<b>清洗规则：只取第一项小数点前的数字部分（正则提取数字），落在 1..214 才映射到内置 214 康熙部首中文名表（第 1 部「一」、第 162 部「辵」等）；总笔画只用 <code>kTotalStrokes</code>，绝不解析余画做加减</b>（避免把 <code>.0</code> 或 <code>.-1</code> 的特殊归部约定算错总笔画展示给用户）。</li>
+        </ul>
+      </li>
+      <li><b>紧凑二进制格式（可直接二分查找）</b>：<code>UnihanCompact</code> 文件 = 头 12B（magic <code>'KUH1'</code> + version uint32 + count uint32）+ 拼音字符串池（<code>poolCount uint16</code> + 每项 <code>len uint8 + UTF-8 bytes</code>，全表去重后拼音音节含声调约千余种，池本身仅约 15KB）+ <b>按 codePoint 升序排列的定长 7 字节记录</b>：<code>codePoint:uint24 LE</code>（Unicode 最大 0x10FFFF &lt; 0x1000000，3 字节足够）+ <code>pinyinPoolIndex:uint16</code>（0xFFFF 表示无拼音）+ <code>strokes:uint8</code> + <code>radical:uint8</code>（0 表示无/未知）。<br>
+        固定 7 字节步长意味着对 98,682 条记录直接内存二分查找 <code>O(log N)</code>（17 次比较），零解压字符串分配。估算体积：98,682 × 7 ≈ <b>675 KiB raw</b>，打进 APK 经 deflate 后预计约 <b>0.35–0.45 MB</b>（最终以打包实测为准；放在 <code>assets/font/unihan_kuh1.bin</code>，启动按需 mmap/读取一次入内存常驻或按需文件随机访问 <code>RandomAccessFile</code>——用文件随机读不占常驻堆内存更好，配合极小的 512 槽拼音查询缓存，单查 &lt;1ms）。</li>
+      <li><b>UI 接入点（完全复用现有选词卡与词典浮卡，不新造模态弹窗）</b>：
+        <ul>
+          <li>现有选词交互：双击或长按选中单字（先修好选区不再切半代理）→ Reeden 选词浮卡 / 词典浮卡（<code>ReaderDictionaryBubble</code>，<code>ReaderSelectionOverlay.kt:486</code> 附近）。</li>
+          <li>查词顺序：先查用户已安装启用的本地 MDX 词典（先修掉 <code>SelectionLookupPolicy</code> 对 Ext B 判非字母导致双击不查词的问题；再修 <code>ReaderDictionaryLookup</code> 不解码数字实体的问题——直接复用修好后的 <code>HtmlEntities.decode</code> 或 Android <code>Html.fromHtml</code> 解析后再取纯文本）。<b>当 MDX 未命中、未安装词典或该词条只有拼音信息时，自动在浮卡内追加/切换显示「字音字形卡」</b>：
+            <ul>
+              <li>头部大字显示原字符本身（若所有字库都缺字它会是方框，这时<b>右边并列大字号彩色拼音</b>如 <code>biáng</code>，让用户不靠字形也能认）+ 标签「主读音」。</li>
+              <li>信息行：<code>部首：辵（162） · 笔画：58 画</code>（按解析结果有则显示） + <code>Unicode：U+30EDE（CJK Ext G）</code>。</li>
+              <li>特殊提示（按需）：若 <code>unicodedata NFC</code> 后码位改变（兼容字）：显示「兼容字：部分环境规范化为 U+XXXX」；若是 PUA：显示「私用区字符（PUA），字形由原书私有字体定义，非通用编码」；若查无 Unihan 记录：显示码位所属 Unicode 区块名（内置精简区块区间表）。</li>
+              <li>操作按钮：<b>复制原字 / 复制拼音 / 复制码位</b>，以及复用现有「翻译」「加入生词本（WordBank）」「百科/搜索」（新增可选外部百科跳转按钮时 URL 必须用 <code>URLEncoder.encode</code>/百分号编码，修复桌面未编码拼接的同款问题）。</li>
+              <li>朗读辅助（可选小喇叭按钮）：系统 TTS 对生僻字词库常不支持。可复用 Unihan 拼音：由于 Android TTS 直接读字母串效果差，稳妥做法是提供一个明确的「试读音」功能（若 TTS 引擎支持拼音则传拼音文本，否则在 UI 提示「当前语音引擎不支持该字朗读」，<b>不静默把原书文本替换成同音字</b>——同音字替换只作为 TTS 播放队列里的临时替换选项由用户手动开启，绝不动存储文本）。</li>
+            </ul>
+          </li>
+          <li>词条释义里若含 HTML 数字实体（<code>&amp;#x20000;</code>）必须先解码成真实汉字再显示（修复 <code>ReaderDictionaryLookup</code> 正则只删字母实体的 bug），解码后显示所需字库若也走统一回退链，词典释义里的生僻字同样能显示出来！</li>
+        </ul>
+      </li>
+      <li><b>IDS 结构信息（P2 可选增强，非一期必需）</b>：若需要给完全无字形的字显示「由哪些部件组成」（例如显示「⿰⿱…」结构说明），只用 <b>MIT 许可的 <code>yi-bai/ids</code></b> 数据离线构建「码位 → 精简 IDS 字符串」小表（按需做成第 2 个可选资源或包含在注音包的可选段中，许可 MIT 清晰）。<b>只把 IDS 字符串作为文本显示在注音卡里供用户阅读部件构成</b>，绝不去拼 DOM、绝不把正文汉字替换成 IDS 串、绝不打包 GPLv2 的 <code>cjkvi-ids</code> 或 GPLv3 的 Kage 引擎。</li>
+    </ul>
+
+    <h3>7.8 解析、编码、偏移与选词安全修复清单（P0，字体方案的地基）</h3>
+    <p>这些不修，后面接再好的字库也看不见字或选不中字。全部给出纯 JVM 单测（除 Android 类外）。</p>
+    <div class="wrap">
+    <table>
+      <tr><th>优先级</th><th>修复点与位置</th><th>具体改法</th><th>验收测试</th></tr>
+      <tr><td>P0</td><td><b>HTML 数字实体</b>（<code>HtmlEntities.kt:26-45</code>）</td><td>删除 <code>this &gt; 0xFFFF → '\uFFFD'</code>；合法 Unicode 标量值（<code>0..0x10FFFF</code> 且不在代理区 <code>0xD800..0xDFFF</code>）用 <code>String(Character.toChars(this))</code> 输出；XML 非法字符（如 <code>0x0</code>、非字符值按原规则保留原文或替换，保持既有容错策略但绝不把合法 &gt;0xFFFF 变 U+FFFD）；解析失败保留原样实体文本。</td><td>JUnit5 测 <code>&amp;#x20000;</code>、<code>&amp;#131072;</code>、<code>&amp;#x30EDE;</code>、<code>&amp;#xD800;</code>（非法代理码位）、<code>&amp;#x110000;</code>（超上限）、十进制/十六进制/大小写 X。</td></tr>
+      <tr><td>P0</td><td><b>GB18030 TXT 解码</b>（<code>Charsets.kt</code>、<code>CharsetDetector</code>、<code>TextDecoder.kt</code>、<code>StreamingTextIndex.kt</code>、<code>FormatChapterLoaders.kt</code>）</td><td>Legacy 枚举与映射增加 <code>GB18030</code>，Java/Kotlin <code>Charset.forName("GB18030")</code> 解码；字节级扫描器在 GBK 双字节之外识别 GB18030 四字节序列（<code>81..FE</code> + <code>30..39</code> + <code>81..FE</code> + <code>30..39</code>），统计四字节命中率与非法序列率辅助区分 GBK/GB18030（标准 Unicode 概率高优先，四字节序列出现即强提示 GB18030 而非 GBK）；在 TXT 阅读设置里补一个手动「文本编码」入口（UTF-8 / UTF-16 / GB18030 / GBK / Big5…）。</td><td>构造 GB18030 编码的 <code>𠀀𠮷䶮</code> 字节数组文件，验证解码后得到原码位字符串而非 U+FFFD；真机测试 Android ICU <code>Charset.forName("GB18030")</code> 输出一致。</td></tr>
+      <tr><td>P0</td><td><b>断行不劈代理 / 不把 Ext B 当胶水</b>（<code>BreakOpportunities.kt</code>、<code>LayoutEngine.kt:481-494,624</code>、<code>ReaderScript.kt</code>）</td><td><code>isIdeograph</code> 增加 <code>Int</code> codePoint 重载（用 <code>Character.isIdeographic</code>）并扩展可接受位置扫描按码点步进；<code>decideBreak</code> 的 <code>BREAK_WORD</code> 二分候选 <code>mid</code> 先 <code>snapToClusterStart</code> 对齐到 cluster 起点（若对齐后等于 <code>start</code> 则推进到下一个 cluster 保证至少一个完整字，绝不返回孤立代理切点）；最终 <code>trimmedEnd</code> 再校验一次安全切点；<code>ReaderScript</code> 孤行寡行统计按 <code>codePoint</code> 遍历；<code>countIdeographGaps</code> 同步改 cluster 边界计数。</td><td>JUnit5 用含 <code>𠀀</code>、<code>𰻞</code>（Plane 3 高代理 D880+，连 <code>WordSegmentation</code> 那种只看 <code>D840..D87F</code> 的错误也避免）与窄宽度强制折行，断言所有行 <code>line.text</code> 不含孤立 surrogate 且拼接回原文逐字符相等、行末不在代理中间。同步修库级 <code>WordSegmentation.kt</code> 为 codePoint 步进。</td></tr>
+      <tr><td>P0</td><td><b>选区/手柄/摘录对齐与跨块坐标</b>（<code>SelectionGeometry.kt</code>、<code>LineSelectionController.kt</code>、<code>LayoutSelection.kt</code>、<code>LayoutModel.kt:256-264</code>）</td><td><code>initialWordRange</code> 用字素簇原子选汉字（<code>pos</code> 先吸附到所在 cluster 起点，选 <code>[clusterStart, clusterEnd)</code>，自动包含紧跟的 VS！）；所有触点 offset 经 <code>snapToClusterStart</code>；手柄最小步进 1 个 cluster；<code>LineSelectionController</code> 与 <code>LayoutSelection</code> 统一加 <code>layout.blocks[line.blockIndex].globalStart</code>（与 <code>PageRenderer.kt:108,123</code> 的算法一致，消除同页跨段选区串块）；选区测量改用与正文相同的字体/尺寸 Paint 或共享 <code>StaticLayout</code>；<code>excerpt</code> 拼接按文档顺序对区间 <code>sliceSafe</code>。</td><td>含多个段落、每段含 Ext B 与 IVS 序列的测试文本：长按 Ext B 断言选区恰好是该完整字（长度 2 UTF-16）且高亮行数正确；跨段选中拼接 excerpt 不含 U+FFFD/孤立代理、不串入邻段未选部分。</td></tr>
+      <tr><td>P0</td><td><b>其它主动切半位置</b>（B/C 级切片清单）</td><td>统一提供 <code>String.takeSafe(n)</code> / <code>substringSafe(a,b)</code> 并替换关键路径：<br>• 书脊竖排 <code>ReedenLibraryScreen.kt:2215</code>：改按字素簇取前 10 个字再按字素簇 join <code>"\n"</code>；<br>• RSVP <code>SpeedReading.kt:110</code> 与 <code>NativeEpubScreen.kt:4653</code>：<code>orpIndex</code> 吸附到 cluster 起点且 pivot 取完整 cluster（修 <code>"𠀀"</code> 时 pivot 取到低代理的问题）；<br>• <code>SelectionLookupPolicy.kt</code>：长度按 codePoint 计，字符判定改 <code>text.codePoints().anyMatch { Character.isIdeographic(it) || Character.isLetterOrDigit(it) }</code>（恢复双击生僻字自动查词）；<br>• <code>QuoteCard.kt:33</code>、<code>ChapterLoaderProgress.kt:52-57</code>、<code>IncrementalBookSearch.kt:26-33</code>、<code>SearchIndex.kt:107</code>、<code>PdfSearchEngine.kt:175</code>、<code>OcrSearchRepository.kt:319</code>、<code>search.js</code> 摘要 <code>slice(-50)</code>、<code>engine.mjs</code> 重锚定 <code>slice(0,80)</code> 改按 codePoint 安全截取（JS 用 <code>[...s].slice(...).join('')</code> 或工具函数，注意性能只处理短摘要）；<code>MobiChapterLoader</code> 20,000 切点改为在 HTML 块级标签边界切，若必须硬切则对齐 codePoint 且不跨未闭合标签（优先用块边界）；<code>TtsChunking.kt</code> 硬切 <code>take</code> 吸附 codePoint 边界。</td><td>对上述每个公开函数做「含 surrogate pair 在边界 ±1 位置」参数化 JUnit5 测试；RSVP 测 <code>"𠀀"</code> pivot 等于 <code>"𠀀"</code>。</td></tr>
+      <tr><td>P1</td><td><b>词典释义实体与 OCR Token</b>（<code>ReaderDictionaryLookup.kt</code>、<code>OcrEngine.kt:151-217</code>）</td><td>词典展示文本改走完整 HTML 文本抽取+数字/命名实体解码；OCR 分词与换行合并的 <code>isCjk</code> 改 codePoint 遍历并判 <code>Character.isIdeographic(cp)</code>（或 <code>Character.UnicodeScript.of(cp) == HAN</code>），使 Ext B 生僻字产生单字 token 且换行两侧是汉字时不插多余空格。</td><td>含 <code>&amp;#x20000;</code> 的 MDX 模拟词条展示为真实汉字；OCR 纯 Ext B 查询 <code>OcrTextNormalizer.tokens</code> 非空，能命中含该字的 OCR 页。</td></tr>
+      <tr><td>P1</td><td><b>Web 选词/偏移保护</b>（<code>engine.mjs:161-188</code>、<code>paginator.js</code> <code>uncollapse</code>/<code>bisectNode</code>、<code>epubcfi.js</code>）</td><td><code>wordRangeAtPoint</code> 的汉字判定改用 <code>\p{Ideographic}</code>（带 <code>u</code>）且按 codePoint 步进获取区间，选中区间自动向右吞并紧跟的 VS（<code>\uFE00-\uFE0F\u{E0100}-\u{E01EF}</code>）；拖拽手柄与分页可见 Range 端点做「若处于 surrogate 中间则吸附到该代理对边界」对齐（统一向前或向后保持对称）；重锚定正则在尾部切到代理半字时裁掉孤立代理尾部。</td><td><code>scripts/</code> 下的 Node 测试脚本（仓库已有 <code>scripts/test-pdfengine.js</code> 等 Node 测试传统，本机可用 nvm v24 node 绝对路径运行）对含 Ext B 的 DOM 样本测 <code>wordRangeAtPoint</code> 返回区间文本严格等于该完整字。</td></tr>
+    </table>
+    </div>
+    <div class="callout warn">
+      <b>JVM 单测的已知陷阱（必须遵守）</b>：项目 <code>app/build.gradle:153</code> 设了 <code>unitTests.returnDefaultValues = true</code>，且未引入 Robolectric——本地 JVM 单测里调 <code>Paint.hasGlyph</code>、<code>StaticLayout</code> 不会报错而是<b>返回默认 false/0/null</b>！所以：<b>cmap 解析、覆盖表、字素簇切分、run 规划、包校验、Unihan 编解码、实体/GB18030/断行偏移逻辑全部设计成纯 JVM 单测</b>；凡涉及 <code>Typeface</code>/<code>Paint</code>/<code>StaticLayout</code>/<code>Canvas</code> 渲染正确性的验证必须写在 <code>androidTest</code> 真机/模拟器仪器测试里（或用自建真实字体探针位图比对）。
+    </div>
+
+    <h3>7.9 PDF 轨、Compose UI 与其它模式的接入方案</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>入口</th><th>接入动作</th><th>效果与物理边界</th></tr>
+      <tr>
+        <td><b>PDF 重排（reflow）</b></td>
+        <td>① <code>engine.mjs:248</code> 去掉硬编码 <code>Georgia,serif</code>，改用 CSS 变量 <code>var(--koodo-pdf-font, serif)</code>；② Kotlin 给 ReflowWebView 注入完整 <code>@font-face</code>（用户字体 + 已就绪生僻字分片，同源 loopback URL）和 <code>font-family</code> 栈；③ ReflowWebView 的 <code>loadDataWithBaseURL</code> baseUrl 从 <code>null</code> 改为 <code>LocalAssetServer.baseUrl() + "/reflow/"</code>（同源 HTTP，彻底规避跨源字体 CORS 与 opaque origin 限制）；④ <code>pageText</code>/reflow 拼 <code>&lt;p&gt;</code> 时相邻汉字 item 之间不插空格（仅相邻西文之间插空格），改善中文复制和选词；⑤ Reflow 选词菜单补上「词典」（复用统一注音卡/词典卡）。</td>
+        <td>重排文字完全享有用户字体、生僻字分片回退、词典和拼音认字卡。<b>推荐把 PDF 生僻字阅读的主推路径引到重排模式</b>（原图模式字体由 PDF 本身决定）。</td>
+      </tr>
+      <tr>
+        <td><b>PDF 常规视图</b><br>（pdf.js 栅格 PNG）</td>
+        <td>① 补 <code>standardFontDataUrl</code>：在 <code>scripts/stage-pdf-engine-assets.js</code> 的 <code>RECOMMENDED</code> 加入 <code>'standard_fonts'</code>，<code>getDocument</code> 传 <code>standardFontDataUrl</code>（这些字体都在包内 <code>webapp/lib/pdfjs/standard_fonts</code>，移过去或直接指 webapp 路径均可，体积仅 ~762 KiB）。② P2 可选维护一个脚本化小补丁 <code>scripts/patch-pdfjs-extb.js</code>（在本地 pdf.js 4.7.76 打包产物上可重现打补丁，附修改声明保留 Apache-2.0 LICENSE）：修 worker 内 <code>fallbackToSystemFont</code> 的 <code>charCodeAt(0)</code> 截断 Ext B 代理对（让 <code>toFontChar</code> 支持完整 code point 或字符串映射，且不覆盖抽取用 <code>toUnicode</code>）；并把系统替代字体的 fallback CSS 链接入我们的分片字体 CSS family（在隐藏引擎 WebView <code>document.head</code> 注入分片 <code>@font-face</code> 并等待就绪再渲染）。</td>
+        <td><b>明确边界（必须如实告知用户）</b>：PDF 内嵌子集字体<b>本身没有某个生僻字的字形（glyphId 缺失）</b>时，页面内容流已经指向不存在的字形，pdf.js 绘制层会留白——<b>任何字体回退都救不了已固化的 PDF 原页</b>（微信读书/掌阅同样如此），只能依赖重排文本层或 OCR 补显；对<b>未嵌入字体</b>的 PDF，补 <code>standardFontDataUrl</code> 与系统/分片替代字体链后可显著改善生僻字缺字与复制半字问题。</td>
+      </tr>
+      <tr>
+        <td><b>书架/目录/批注/弹窗 Compose UI</b></td>
+        <td>修好书脊/RSVP 切代理 bug 后，在 <code>KoodoTypography</code> 提供增强版 <code>UiFamily</code>：API 29+ 构建「当前已安装生僻字分片 family 列表 + <code>setSystemFallback("sans-serif")</code>」的 <code>Typeface</code>（差集分片不含常用字，因此 UI 常用字 100% 仍是系统默认字体风格，生僻字被分片救活），用 <code>FontFamily(uiTypeface)</code> 赋给主题文本样式；为了节省开销，UI 常驻挂载的高频分片限制在少量几片（或只挂用户开启「全局生僻字增强」时的分片，设置中可关）。API 24–28 的 UI <code>Text</code> 继续用系统默认（系统链完整码位安全），含生僻字详情展示处（如批注详情单字预览）可用 <code>AnnotatedString</code> run span。</td>
+        <td>书架书名、作者、目录、注释列表里的生僻人名/异体字显示能力随分片字库提升，且不改变整体 UI 字体风格。</td>
+      </tr>
+      <tr>
+        <td><b>引用卡分享图片</b><br>（<code>QuoteCard.kt</code>）</td>
+        <td><code>QuoteCardRenderer</code> 的 <code>quotePaint</code> 改用 <code>RareTypefaceProvider.typefaceFor(主字体或 serif, ...)</code>（带分片链），文本截断用 <code>takeSafe(599)</code>；也可把用户选择的 <code>fontKey</code> 或指定「引用卡衬线字体」设为主字体。</td>
+        <td>分享出去的生僻字摘要不变成图片里的豆腐块。</td>
+      </tr>
+      <tr>
+        <td><b>段落模式 / 阅读脚注原生 TextView / OCR 结果展示</b></td>
+        <td>原生 <code>TextView</code>（<code>NativeEventDispatcher.kt:429</code>）和段落模式 Compose <code>Text</code> 显式设置 <code>RareTypefaceProvider</code> 生成的增强 <code>Typeface</code>（API 29+）或 <code>TypefaceSpan</code>。</td>
+        <td>消除不同入口字体行为不一致。</td>
+      </tr>
+    </table>
+    </div>
+
+    <h3>7.10 字库源策略与风格协调（用户最看重的阅读体验一致性）</h3>
+    <ul>
+      <li><b>默认字库源定位：分层组合、不赌单一字库</b>：
+        <ol>
+          <li><b>主力差集分片源（覆盖 Ext B–F + IVS）</b>：以 <b>HanaMin B、C（以及 A 中系统链缺的补集，如需要）</b>构建 Ext B–F 差集分片（约 60,317 字、236 片，明体风格）——合规路径走 GlyphWiki 宽松许可（附许可与版权文本 + 发版前浏览器人工复核日文原版页）。<b>风格诚实提示</b>：HanaMin 是明体（宋体系）风格、源自 GlyphWiki（部分字形偏日/传承）；正因为我们把它定位成<b>只补主字体没有的字</b>的差集分片，正文 99.9% 的字仍由用户主字体渲染，只有极少数无字可画的位置出现明体补字——比混进系统黑体协调得多，但不在文首夸口它 100% 等于大陆 G 源宋体。</li>
+          <li><b>G 源字形与 Ext G/H/I 补充源（可选/可切换）</b>：<b>BabelStone Han</b>（G 源中国大陆规范优先，Ext I 100%、Ext G 70.2%、Ext H 56.8%，原版 APL 允许商业使用）。提供方式两种：<br>• <b>零修改原样包下载</b>（最省心合规）：直接托管/链接官方原包 TTF 下载到本地缓存挂载（原生 mmap，Web 配精确 <code>unicode-range</code> 只在用到 G/H/I 区间字时浏览器才下载），只附 APL 文本；49.56 MiB 较大，适合 Wi-Fi 用户或手动下载。<br>• 切片差集包：若确认包内 APL 全文对修改版源文件形式无额外障碍（集成前人工读一遍 zip 内 LICENSE），也可按 APL 改名规则切 G/H/I 差集小片与 HanaMin 合并成同一个差集 manifest。</li>
+          <li><b>传承明体补充源（原样整包下载，可选）</b>：<b>I.Ming 8.10</b>（IPA 3.2 原样不改名不改文件附协议），适合喜欢传承明体/繁体古籍字风的读者或繁体书缺字。绝不对它做切片。</li>
+          <li><b>商业 G 源 L3 升级源（预留配置接口，不写死在客户端）</b>：若项目后续商业化/上架国内政企教育渠道采购了方正 L3 或汉仪 TS 嵌入授权，字库源直接换成商业字库切片（合同允许前提下）——此时它 G 源规范统一、含修改单新增 9,793 字与公安 PUA 映射支持，作为默认源，前面的开源源退为用户自选项。</li>
+        </ol>
+      </li>
+      <li><b>书内嵌字体的优先级</b>：
+        <ul>
+          <li>非 PUA 普通汉字：用户主动选了主字体 → <b>用户主字体永远第一优先</b>，其次是书内嵌字体（仅补用户主字体没有的字），再是生僻字差集分片；用户没选特定主字体（跟随默认）→ 书内嵌字体优先、差集分片其次。</li>
+          <li>PUA 私用区字符：<b>书内嵌字体最高优先</b>（普通公共分片包已跳过 PUA 码位，不会抢也不会污染）。原生轨要把书内嵌字体真正加载成 <code>Typeface</code>（含解混淆与写临时文件），不再像当前自绘轨那样丢弃。</li>
+        </ul>
+      </li>
+      <li><b>横排/竖排、边距与字号协调</b>：回退字体只通过平台 <code>StaticLayout</code>/<code>CustomFallbackBuilder</code> 与 Chromium 参与排版，行高统一取主字体的 <code>FontMetrics</code>（<code>StaticLayout</code> 默认基于首字族 metrics，保持稳定），不为生僻字单独加大行距；生僻字大小与正文字号相同（1em 方块字），不做特殊缩放（Readest 的 #1555/#7373 是专门处理书内<b>图片外字</b>的，我们的方案不引入图片外字，故没有那些缩放与深色反色问题）。</li>
+    </ul>
+
+    <h3>7.11 核心数据流与状态失效规则</h3>
+    <div class="flow">
+      <b>打开一本书 → 首次显示 → 后台补齐 → 切换设置 的端到端流程</b>
+      <ol style="margin-bottom:0">
+        <li>读全局 <code>fontKey</code> 与新的生僻字偏好（总开关、联网策略、字库源与顺序、是否跟随书内字体）。</li>
+        <li><b>开书同步准备（主线程 &lt;10ms）</b>：从 <code>RareFontPackStore</code> 读已下载分片索引与本地缓存 manifest，构建主字体 <code>CoverageTable</code>（文件字体一次读 cmap，毫秒级；进程内按 <code>(文件 sha256 摘要/长度/修改时间)</code> 缓存）。首屏先用<b>已就绪</b>分片组好 Typeface/CSS 链立即排版，<b>绝不为等网络下载而白屏</b>。</li>
+        <li><b>章节码位收集（后台线程/JS）</b>：自绘轨直接扫 <code>TextBlock.text</code>；Foliate 轨 JS 扫章节 <code>textContent</code> 上报 Han 码位集合。用主字体 <code>CoverageTable</code> 过滤出主字体不含的码位集合 <code>M</code>。</li>
+        <li><b>分片匹配</b>：对 <code>M</code> 中码位去查已就绪分片的区间索引（已由 manifest <code>ranges</code> 构建成纯内存覆盖区间，无需打开字体文件）与系统链——得到本章需要的分片集合 <code>S_need</code> 和未下载集合 <code>S_missing</code>。</li>
+        <li><b>立即生效已就绪分片</b>：若当前激活链的 <code>activeSlices</code> 与包含 <code>S_need</code> 的集合不同，原子更新当前渲染链（自绘换缓存的 Typeface/重建受影响行 StaticLayout 缓存；WebView 更新 <code>userStylesheet</code>）。</li>
+        <li><b>后台下载 <code>S_missing</code>（受网络策略约束）</b>：Wi-Fi 默认自动；移动数据按用户开关；纯离线直接跳过。下完校验入库 → 把对应分片加入该章激活链 → WebView 等待字体 ready 由 paginator 重排并用当前 anchor 恢复位置；自绘轨在后台重建当前页行缓存后刷新（保持当前页码/进度，不跳页）。</li>
+        <li><b>注音能力常开</b>：无论字体是否下载完，只要长按/双击选中生僻字，词典浮卡就能展示 Unihan 拼音/笔画/部首。</li>
+      </ol>
+    </div>
+    <ul>
+      <li><b>触发重算并安全刷新的状态变化</b>：切换 <code>fontKey</code>、字重设置、简繁转换开关（转换后文本变了，必须对转换后的文本重扫分片需求，复用现有 <code>textTransform</code> 输出结果）、主题切换（若用户开启了按主题记忆字体 <code>FontThemeScope</code>）、手动切换生僻字回退顺序/开关、分片下载完成。</li>
+      <li><b>清理与保护</b>：清理字体缓存或卸载字库时，先失效对应的 <code>CoverageTable</code> 缓存与 <code>Typeface</code> 链缓存（修现有 <code>FontManager</code> 只按路径缓存的隐患：改用文件指纹做 key 或在覆盖/删除/恢复备份时统一调用 <code>invalidate(fontId)</code>，补全 <code>DesktopBridge</code> 恢复后刷新 FontPrefs 元数据的缺口）；当前正在阅读页引用的分片文件加入「活跃保护集」，LRU 清理跳过它们。</li>
+    </ul>
+
+    <h3>7.12 边界与异常场景</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>异常场景</th><th>预期行为（绝不崩溃、绝不清空正文）</th></tr>
+      <tr><td>离线 / 弱网 / 下载超时 / 非 200 响应</td><td>只使用本地已就绪分片 + 系统链立即排版；后台下载失败指数退避（本次会话内单分片最多重试 2 次），UI 不弹打断阅读的 toast，状态在字库管理页显示「未下载 / 下载失败可重试」。注音卡照常离线可用。</td></tr>
+      <tr><td>SHA-256 不符 / 字节数不符 / 文件非合法 SFNT</td><td>删除临时文件拒绝入库，不加入 Typeface 链与 CSS，不上报伪可用状态；若本地已装文件读取时加载失败（Typeface.Builder 返回 null），降级跳过该分片并在下次空闲时清理损坏文件重新下载。</td></tr>
+      <tr><td>cmap 表损坏/越界（恶意或打包坏字体）</td><td>解析器边界检查捕获内部异常：format 14 坏只丢 IVS 表；基础 cmap 坏则该候选覆盖标为「未知」，不走自绘拆 run 但可交给平台系统链兜底（不把坏 Typeface 强塞给用户），全程 try/catch 不抛到 UI 主线程。</td></tr>
+      <tr><td>一章生僻字极端多，分片数 &gt; 64</td><td>API 29+ <code>CustomFallbackBuilder</code> 上限 64 family：优先保留优先级最高/覆盖本章码位最多的前若干 family（控制在 ≤60 留余量），其余分片不挂链但仍可由注音卡补充；统计指标记录超链截断次数（正常一章不会接近 64）。</td></tr>
+      <tr><td>用户导入重复/同名不同内容的字体（如 Foo-Bar 与 Foo Bar）</td><td>自定义字体内部 key 改用内容哈希（如 MD5/SHA-256 前 12 位）替代仅靠 <code>normalizeFontName</code> 字符串（修掉 <code>Foo_Bar</code> 互相静默覆盖）；<code>FontPrefs</code> 键继续兼容旧数据并去重（当前工作区已在做 distinctBy）。</td></tr>
+      <tr><td>PUA 码位且书内未提供字体</td><td>不用通用字库瞎渲染（避免画出错误意思的字）；保留原 PUA 字符交系统默认（可能豆腐），注音卡明确告知「私用区字符 U+XXXX（原书未附对应字体或使用了旧 PUA 编码）」，提供「手动指定对应汉字」的 P2 高级入口（只影响当前书显示映射与注音卡显示，保留原码位复制）。</td></tr>
+      <tr><td>简繁转换后生僻字变化 / 标题与正文 weight 差异</td><td>分片需求扫描基于 <code>textTransform</code> 之后的最终文本；字重变化时用新的 weight 参数重新组 Typeface 链并清对应排版缓存（不沿用旧字重 Typeface）。</td></tr>
+      <tr><td>旧设备 / 电纸书（API 24–28，无 CustomFallbackBuilder）</td><td>走同一 <code>FallbackRunPlanner</code> 产出的连续多字 run（自绘用 <code>MetricAffectingSpan</code> + <code>StaticLayout</code>，Compose 用 <code>AnnotatedString</code> span），shaping 完整、UTF-16 偏移一致、IVS 不拆；若未下载任何生僻字分片，行为退化为「按 run 在系统链与用户主字体之间选」，不会比原生差。</td></tr>
+      <tr><td>低内存设备 / mmap 压力</td><td>同一时刻挂载的分片 family 数只限当前章节所需；Typeface 链 LRU 设小（如 8–16 条链），淘汰链对象释放引用即可由 GC/Native 回收；不一次性把全部字库加载成 Bitmap/ByteArray 常驻内存。</td></tr>
+    </table>
+    </div>
+
+    <h3>7.13 许可证与开源合规执行（对齐仓库 AGPL 与附录 C 要求）</h3>
+    <ul>
+      <li>仓库本体为 <b>AGPL-3.0</b>，但第三方组件再分发仍需遵守各自许可证（<code>docs/appendix-c-agpl-compliance.md</code> C.2.3 已点名 APK 内第三方许可文本不全需补 NOTICE）。</li>
+      <li><b>随包携带许可文本</b>：凡随分包下发的字体（哪怕不是内置在 APK 而是下载），每个字库包目录内都包含完整 <code>LICENSE.txt</code>（OFL 全文 / GlyphWiki 许可全文与版权 / IPA 英文协议全文 / APL 全文）与来源 URL；App 内「关于 → 开源许可 / 第三方许可」页面同步列出字体与 Unihan 声明（可点击阅读），满足 OFL 条件 2、IPA 3.2(3)、Unicode License V3 与 Apache/APL 声明要求。</li>
+      <li><b>OFL RFN 与名称隔离</b>：所有子集分片在构建脚本里强制重写 <code>name</code> 表主 family/typographic/PS/full name 为 <code>KFRare…</code> 自有名，CI 用 fontTools 断言 <code>name</code> 表不含母本 RFN（如 <code>Source</code>）或禁用的原名，且保留原始 <code>nameID 0</code> 版权声明。</li>
+      <li><b>IPA 严格分流</b>：I.Ming 只做 3.2 原样整包分发（文件哈希与官方发布包 SHA-256 完全一致才允许下发——<b>构建脚本下载官方 TTF 时校验固定 sha256</b>，防止 CDN 或构建环节意外改动一个字节破坏「未修改」前提），附 IPA 1.0 英文正式文本；客户端也不对它做格式转换。</li>
+      <li><b>不引入 GPL 传染源</b>：不把 Kage JS 引擎（GPL-3.0）、CHISE/cjkvi-ids（GPLv2）数据打进客户端；IDS 数据如需则只用 MIT 来源并附 MIT 文本。构建期 Python 工具脚本在开发/CI 机器运行 fontTools（fontTools 本身 BSD 类宽松许可，MIT/BSD 风格无 copyleft 问题——官方为 MIT 许可证），脚本随仓库开源符合 AGPL 仓库自身要求。</li>
+      <li><b>用户本地导入字库的边界文案</b>：字体管理页导入按钮下方加一行轻提示「导入的字体仅在您本机用于个人阅读；第三方商业字库的版权归属原厂商」。我们不提供 Windows 中易字库或天珩字库的下载链接。</li>
+    </ul>
+
+    <h3>7.14 测试与验收矩阵</h3>
+    <h4>（1）纯 JVM 单元测试（JUnit 5，消息参数在最后；放 <code>:engine:font</code>、<code>:engine:layout</code>、<code>:engine:text</code>、<code>:app</code> 测试集）</h4>
+    <ul>
+      <li><b>cmap 解析器测试夹具（真实二进制小文件入 <code>src/test/resources/fonts/</code>）</b>：用构建期 fontTools 脚本预生成几份小测试字体（每份几 KB–几十 KB）提交进仓库：① 含 format 4 BMP 字 + glyphId=0 映射项；② 含 format 12 Ext B/Ext H/Ext J 码位（如 U+323B0）；③ 含 format 14 的 default UVS 与 nonDefault UVS 对；④ 双 face TTC（face 0 和 face 1 覆盖不同字）；⑤ 人为截断字节/篡改 length 字段的坏表。断言覆盖集合与 fontTools 生成清单逐码位一致、glyphId=0 排除、<code>hasVariationSequence</code> 正确、TTC index 选择正确、坏文件返回 null 不抛异常。注：真机字体文件不入库（避免版权与仓库膨胀），CI 可跑脚本在线拉取许可字体做全量核对。</li>
+      <li><b>UTF-16 与字素簇安全</b>：对包含高代理 <code>D840..D880+</code>、低代理、VS1/VS17、组合符、IVS 混排的字符串做全下标扫描测试：所有对外切片/截断/take 函数返回值中，<code>Character.isSurrogate</code> 的每个 char 都成对合法出现（写通用断言函数 <code>assertNoUnpairedSurrogates(s)</code>，全仓测试共享）。</li>
+      <li><b>FallbackRunPlanner</b>：假覆盖表模拟主字体/书内嵌/分片1/分片2/系统链，验证优先级、连续 run 合并、不拆 VS、PUA 跳过公共分片、最大候选截断逻辑。</li>
+      <li><b>包存储与下载</b>：假 Downloader 模拟 200 成功、中途断流、sha256 不匹配、字节不符、并发重复请求同一分片（断言只下载一次）、磁盘配额 LRU 清理跳过活跃分片、原子切换后旧版缓存仍可清理。</li>
+      <li><b>Unihan 编解码</b>：测 98,682 条全量生成与二分读取往返一致；对真实脏 <code>kRSUnicode</code> 样本（<code>212'.4</code>、<code>56.-1 62.-2</code>）测试清洗后只得到合法主部首号或安全回退，笔画取自 <code>kTotalStrokes</code> 原值。</li>
+      <li><b>实体/GB18030/断行/选词/摘要/TTS 切片</b>：见 7.8 表逐行对应断言；<code>StaticLayout</code> 不在本地 JVM 测（避开 returnDefaultValues 陷阱）。</li>
+    </ul>
+    <h4>（2）构建期与 Node 脚本测试（CI 守护）</h4>
+    <ul>
+      <li><code>scripts/verify-rare-font-packs.py</code>：用 fontTools 逐个打开产出的分片 OTF，断言：① 每个分片真实 cmap 非零映射集合 == manifest <code>ranges</code> 描述的集合 == <code>unicodeRange</code> 字符串解析出的集合（三方严格相等！）；② 各分片之间码位互不重叠（差集分片间 disjoint）；③ <code>name</code> 表字体名符合 <code>KFRare…</code> 规则且不含 RFN；④ 版权字段非空、同目录存在 <code>LICENSE.txt</code>；⑤ 声明支持 IVS 的分片 cmap format 14 存在且包含预期 UVS 对。</li>
+      <li>Node 脚本测试（参照现有 <code>scripts/test-pdfengine.js</code> 方式）测 <code>engine.mjs</code> 选词（含 Ext B 的 DOM 节点长按返回完整代理对 Range）、<code>appendRareFallbacks</code> CSS font-family 引号列表拼接（带引号逗号字体名、已有 serif 时去重排在末尾、跳过 iconfont）。</li>
+    </ul>
+    <h4>（3）真机/模拟器仪器测试（androidTest，渲染像素级验收，不靠肉眼）</h4>
+    <ul>
+      <li><b>探针字串位图法</b>：用与正文相同的 <code>RareTypefaceProvider</code> + <code>StaticLayout</code> 把测试字串画到 <code>Bitmap</code>；与「已知保证缺字的私造码位（如未映射 PUA 码）画出的 tofu 位图」做像素对比，同时检查目标字的水平 advance 区间（用 layout <code>getPrimaryHorizontal</code> 或 Canvas 绘制步进宽度）接近 <b>1 个汉字宽而非 2 个豆腐宽</b>，证明画出了真实字形且没被拆半。测试串覆盖：URO 外字（彧/翀/垚）、Ext A（䶮 U+4DAE、㐂 U+3402、䨻 U+4A3B）、Ext B（𠮷 U+20BB7、𠀀 U+20000、𪚥 U+2A6A5）、Ext C/D/E/F 代表字、Ext I（𮯰 U+2EBF0）、Ext G（𰻞 U+30EDE）、Ext H（𱍐 U+31350）、兼容字（U+FA0C、U+F900）与含 <code>&amp;#x20000;</code> 的 HTML 渲染链路。</li>
+      <li><b>IVS 仪器测试</b>：选 HanaMin format 14 有 nonDefault UVS 的已知 <code>(base, U+E01xx)</code> 对（如本次实测 HanaMinA 里大量 E0100+ 对，挑非标点汉字对并在构建期固定进测试清单），渲染「base 不带 VS」与「base + VS」两张位图，断言像素<b>确实不同</b>（证明 cmap14 生效且基字+VS 没被拆开画）；再测「主字体不支持该 IVS 但回退字库支持」时回退链能画出该异体（CSS 簇匹配规范行为）。</li>
+      <li><b>Compose Text 集成测试</b>：<code>createAndroidComposeRule</code> 测 <code>Text(text, fontFamily = FontFamily(customChainTypeface), fontWeight = FontWeight.Bold)</code>：截图/语义 + Paint 检查回退字形非豆腐且粗体合成表现正常（验证 <code>AndroidTypefaceWrapper</code> 忽略 weight 参数时 Bold 依然生效或按预期 faux bold）。</li>
+      <li><b>WebView Foliate 集成</b>：真机 WebView 打开内嵌探针字的测试 EPUB：分别测「统一字体模式」和「保留书内模式」；JS 侧用 <code>Range</code> 取单字 <code>getClientRects().width</code> 确认约 1em 而非双豆腐宽，再返回原生记录非 tofu；长按 Ext B 断言选区字符串完整等于该字；模拟分片下载中途失败与断网冷启动，确认不白屏、已下载分片离线可用。</li>
+      <li><b>性能与稳定性门禁</b>：
+        <ul>
+          <li>1 MB 章节文本码位扫描（纯 JVM）平均耗时 &lt; 15ms；命中缓存的 <code>CoverageTable.hasCodePoint</code> 调用每百万次开销毫秒级；</li>
+          <li>无每帧 <code>String</code> 分配在自绘静止页（<code>draw</code> 循环不再产生 <code>text[i].toString()</code>）；翻页动画期间旧页字体、颜色与新页一致；</li>
+          <li>字体分片后加载触发重排时，阅读位置恢复锚点误差为 0 页跳动（按 CFI/页首文本锚点断言）；</li>
+          <li>峰值内存增幅在 <code>docs/android-baseline-after.json</code> 的 <code>memoryPeakMb = 350</code> 预算内（不额外增加超过 10 MB 常驻堆）；APK 增量实测 ≤ 0.6 MB。</li>
+        </ul>
+      </li>
+    </ul>
+
+    <h3>7.15 分期实施计划与代码触点</h3>
+    <div class="wrap">
+    <table>
+      <tr><th>阶段</th><th>目标与交付</th><th>主要触点文件（新增 / 修改）</th><th>预估工作量</th></tr>
+      <tr>
+        <td><b>P0 地基止血</b><br>（做完即可独立上线，不生硬依赖网络字库）</td>
+        <td>① 修数字实体、GB18030 解码与手动编码入口；② 自绘轨废掉逐 <code>Char</code> 拆代理测量绘制，改统一 <code>StaticLayout</code> 内核 + 一致 density 口径 + run 字体回退（兼容 24–28 与 29+）；③ 断行与选区/手柄/摘录 codePoint 对齐并修跨段偏移；④ 修 Foliate <code>file://</code> 字体为 <code>LocalAssetServer</code> 同源 HTTP 字体路由 + 对齐上游 <code>readest-style</code> 字体栈（修 body,p 覆盖不全、sans 混衬线、monospace 等）+ 接通 <code>overrideFont</code> 设置；⑤ 修书脊/RSVP/引文卡/搜索摘要/TTS 切半与双击生僻字查词策略；⑥ 支持导入 <code>.ttc</code>（选 face）与系统字体不整份复制。</td>
+        <td>新增：<code>engine/font/</code>（Utf16Clusters、CoverageTable、SfntCmapParser 部分先行）与测试；<code>app/.../font/StaticLayoutLineRenderer.kt</code>、<code>RareTypefaceProvider.kt</code>。<br>修改：<code>FontFallbackResolver.kt</code>（重构/替换）、<code>FontManager.kt</code>、<code>FontItem.kt</code>、<code>AndroidTextMeasurer.kt</code>、<code>MemoizingTextMeasurer.kt</code>、<code>TextLineRenderer.kt</code>、<code>TextLayoutDraw.kt</code>、<code>TextPageView.kt</code>、<code>TextScrollView.kt</code>、<code>NativeEpubScreen.kt</code>、<code>NativeTextReaderScreen.kt</code>、<code>HtmlEntities.kt</code>、<code>Charsets.kt</code>、<code>LayoutEngine.kt</code>、<code>BreakOpportunities.kt</code>、<code>SelectionGeometry.kt</code>、<code>LineSelectionController.kt</code>、<code>LayoutSelection.kt</code>、<code>SelectionLookupPolicy.kt</code>、<code>SpeedReading.kt</code>、<code>QuoteCard.kt</code>、<code>TtsChunking.kt</code>、<code>FoliateHostBridge.kt</code>、<code>LocalAssetServer.kt</code>、<code>ReadestViewSettings.kt</code>、<code>assets/foliate/engine.mjs</code>、<code>readest-style.mjs</code>、<code>paginator.js</code>、<code>epubcfi.js</code>、<code>search.js</code>、<code>ReedenLibraryScreen.kt</code>。</td>
+        <td>约 <b>1.5–2.5 人周</b>（范围较大但多为小切口确定性修复，逐条带单测）</td>
+      </tr>
+      <tr>
+        <td><b>P1 生僻字核心能力</b><br>（差集分片 + 注音认字，方案主体）</td>
+        <td>① <code>:engine:font</code> 完整回退 run 规划与包 manifest/索引/存储模块；② 构建脚本 <code>build-rare-font-packs.py</code> 与 CI 校验脚本产出首套差集分片包（先选许可已闭环的字库源发布到静态托管/CDN）；③ App 下载器、Wi-Fi 默认策略、单飞、原子写、LRU 与「生僻字补充字库」设置页；④ 自绘轨 API 29+ <code>CustomFallbackBuilder</code> 链与 24–28 run 链接入；⑤ WebView <code>@font-face</code> 精确 unicode-range 注入 + 两种字体模式（统一覆盖 / 保留书内 CSS 尾部追加接通 transformStylesheet 或 CSSOM 管道）+ 按章收集码位与重排锚点恢复；⑥ Unihan 二进制索引内置与词典浮卡注音认字视图；⑦ PDF 重排接入统一字体栈与生僻字链、补 <code>standardFontDataUrl</code>。</td>
+        <td>新增：<code>engine/font/.../{CoverageTable,SfntCmapParser,FallbackRunPlanner,RareFontManifest,RareFontPackStore,UnihanIndex}.kt</code>、<code>app/.../font/{RareFontPackDownloader,RareFontPackRepository,LocalFontWebBridge,UnihanLookup}.kt</code>、设置页 <code>RareFontPackScreen.kt</code>、<code>scripts/build-rare-font-packs.py</code>、<code>scripts/build-unihan-index.py</code>、<code>scripts/verify-rare-font-packs.py</code>、<code>assets/font/unihan_kuh1.bin</code>。<br>修改：<code>settings.gradle</code>、<code>app/build.gradle</code>、<code>ReaderFeatureState/Prefs</code>（生僻字偏好键）、<code>FontManageScreen.kt</code>、<code>ReaderControlCenterSections.kt</code>、<code>NativeEpubScreen.kt</code>、<code>engine.mjs</code>、<code>readest-style.mjs</code>、<code>paginator.js</code>、<code>ReaderSelectionOverlay.kt</code>（词典/注音卡 UI）、<code>ReaderDictionaryLookup.kt</code>、<code>KoodoTypography.kt</code>、<code>assets/pdfengine/engine.mjs</code>、<code>NativePdfScreen.kt</code>、<code>scripts/stage-pdf-engine-assets.js</code>、locale <code>zh-CN.json</code>/<code>en.json</code>（及 <code>src/assets/locales</code> 同步规则脚本 <code>scripts/sync-locales-android.js</code>）。</td>
+        <td>约 <b>2–3 人周</b></td>
+      </tr>
+      <tr>
+        <td><b>P2 增强与扩展源</b><br>（可按价值选做）</td>
+        <td>① IVS 全链路打磨与专属探针回归（含用户自选 IVS 字库）；② 字库源扩充：BabelStone Han G 源/G–H–I 原样包或子集包、I.Ming 原样包下载（IPA 3.2）、自定义多字库排序 UI；③ 书内嵌字体（含 IDPF 解混淆）进入原生自绘轨回退链；④ PDF 常规视图 pdf.js 4.7.76 小补丁（<code>charCodeAt(0)</code> 截断修复与系统替代 fallback 链接入）与渲染脚本 CI；⑤ OCR 搜索 codePoint token 化、兼容字双键检索索引、PUA 手动映射表；⑥ IDS 部件文本说明（MIT <code>yi-bai/ids</code>，仅注音卡文本展示）；⑦ 商业字库源适配接口（若届时已采购方正/汉仪 L3）。</td>
+        <td><code>engine/font</code>（PUA 映射/IDS 表读取/扩展 manifest）、<code>app/.../epubhost/</code>（EPUB 内嵌字体提取与解混淆）、<code>feature/ocr</code>（OcrEngine token）、<code>scripts/patch-pdfjs-extb.js</code>、<code>assets/pdfengine/pdf.worker.mjs</code> 与 <code>pdf.mjs</code>（脚本化补丁产物）、合规 NOTICE 页。</td>
+        <td>约 <b>1–2 人周</b>（视勾选子项增减；pdf.js 补丁与 PUA 映射可分别单独排期）</td>
+      </tr>
+    </table>
+    </div>
+
+    <h3>7.16 与历史 ADR-005 和既有文档的关系</h3>
+    <ul>
+      <li><b>不冲突、反而是兑现初衷</b>：2026-09-24 文档决定「内置字体不做子集化，因为子集化会让生僻字回退系统字体导致字形不一致」，理由完全正确——我们<b>也不裁剪用户主字体（霞鹜文楷等完整保留）</b>，我们是<b>额外补充</b>差集字库，把原本「回落到系统默认 sans-serif 黑体」的字改由同风格差集字体补位，减少风格不一致。建议在落地 PR 中同步更新 <code>docs/adr/ADR-005-font-strategy.md</code> 或新增一篇 ADR（如 <code>docs/adr/ADR-0xx-cjk-rare-character-fallback.md</code>）记录新决策，替代 ADR-005 中「回退链留占位」「在线字体下载一律不做」的旧边界。</li>
+      <li><b>更正 ADR-005 里已过时的判断</b>：ADR-005 认为「woff 在 WebView 兜底岛自洽，无需原生 /fonts 桥」，这只对 React 兜底岛成立；默认原生壳里的 Foliate WebView 接了原生 <code>FontManager</code>，必须有自己的字体 HTTP 供给通道（本方案用现成 <code>LocalAssetServer</code>）。</li>
+      <li><b>字形预览与字体管理文档同步</b>：目前字体选择列表项不用该字体渲染预览（<code>ReadingSettingsRoute.kt:280-296</code>、<code>FontManageScreen.kt</code>），用户选字体看不见字形。顺手把字体列表 label 的 <code>Text</code> 用该字体的 <code>FontFamily(typeface)</code> 渲染（并在字体名旁用小字预览 <code>汉 字 䶮 𠮷</code>），让用户一眼看出某字库是否含生僻字和它的字形风格——这是一个极低成本的体验加分项。</li>
+    </ul>
+  </section>
+
+  <section id="s8">
+    <h2>8. 交互式生僻字测试台（离线可用）</h2>
+    <p class="small">下面每个样本的码位、UTF-16 码元数、NFC 目标码位与拼音/笔画/英文释义均取自 <b>Unicode 16.0 官方 Unihan 数据库实测提取</b>（不是手抄）。预览列的显示效果取决于<b>当前这台设备已安装的字体</b>以及你填写的 font-family 栈；它同时也是将来真机验收时要自动化的同一组探针字。</p>
+
+    <div class="controls">
+      <label>区块分组：
+        <select id="spGroup">
+          <option value="">全部</option>
+        </select>
+      </label>
+      <label>主字体（CSS font-family，留空默认）：
+        <input type="text" id="spPrimary" placeholder="例如 LXGW WenKai / Noto Serif SC / SimSun" style="width:210px" />
+      </label>
+      <label>回退链（追加在主字体后）：
+        <input type="text" id="spFallback" value="SimSun-ExtB, HanaMinB, HanaMinC, I.Ming, Noto Sans CJK SC, serif" style="width:320px" />
+      </label>
+      <label>字号：<input type="range" id="spSize" min="20" max="56" value="32" /> <span id="spSizeVal">32px</span></label>
+      <label><input type="checkbox" id="spSplitSim" /> 模拟当前自绘轨「逐码元绘制」</label>
+      <button class="btn" id="spApply">刷新预览</button>
+      <button class="btn ghost" id="spPreset">填入大字库回退预设</button>
+    </div>
+
+    <div class="wrap">
+      <table id="spTable">
+        <thead>
+          <tr><th>分组</th><th>字形预览</th><th>码位</th><th>UTF-16<br>码元数</th><th>NFC 结果</th><th>拼音（主读音）</th><th>笔画</th><th>Unihan 英文释义参考</th></tr>
+        </thead>
+        <tbody id="spBody"></tbody>
+      </table>
+    </div>
+
+    <h3>8.1 自由字符诊断小工具（理解 UTF-16 与拆代理后果）</h3>
+    <div class="controls">
+      <label style="flex:1">粘贴或输入任意含生僻字的文本：
+        <input type="text" id="diagInput" value="刘䶮与𠮷野家、𰻞面与兀字" style="width:100%; margin-top:4px" />
+      </label>
+      <button class="btn" id="diagBtn">分析</button>
+    </div>
+    <div id="diagOut" style="font-size:13px; line-height:1.8"></div>
+    <p class="small">提示：勾选上方「模拟当前自绘轨逐码元绘制」或在分析区看「按 Char 拆开的效果」——当一对 surrogate 之间插入 <code>&lt;wbr&gt;</code>/换行或被分别包裹成独立绘制单元时，一个 Ext B 汉字就会变成两个坏字符，这正是目前自绘轨的真实机制。</p>
+  </section>
+
+  <section id="s9">
+    <h2>9. 证据来源与发版前人工复核清单</h2>
+    <h3>9.1 关键证据入口汇总</h3>
+    <details class="sub-block" open>
+      <summary>Unicode / GB 18030 / 许可证官方来源</summary>
+      <ul>
+        <li>Unicode Blocks.txt（16.0）：<a href="https://www.unicode.org/Public/16.0.0/ucd/Blocks.txt" target="_blank" rel="noopener">16.0 Blocks.txt</a>；最新（18.0）：<a href="https://www.unicode.org/Public/UCD/latest/ucd/Blocks.txt" target="_blank" rel="noopener">latest Blocks.txt</a>；UnicodeData.txt 与 DerivedGeneralCategory.txt / DerivedAge.txt / DerivedNormalizationProps.txt（同目录）。</li>
+        <li>Unicode 15.1 发布说明（Ext I 622 字）：<a href="https://www.unicode.org/versions/Unicode15.1.0/" target="_blank" rel="noopener">Unicode 15.1</a>；17.0（Ext J）：<a href="https://www.unicode.org/versions/Unicode17.0.0/" target="_blank" rel="noopener">Unicode 17.0</a>。</li>
+        <li>Unihan 与许可：UAX #38 <a href="https://www.unicode.org/reports/tr38/" target="_blank" rel="noopener">tr38</a>；Unicode License V3 <a href="https://www.unicode.org/license.txt" target="_blank" rel="noopener">license.txt</a>；UTS #37（IVS）<a href="https://www.unicode.org/reports/tr37/" target="_blank" rel="noopener">tr37</a>；IVD 数据与统计 <a href="https://www.unicode.org/ivd/data/latest/IVD_Stats.txt" target="_blank" rel="noopener">IVD_Stats.txt</a>；StandardizedVariants（SVS）在 UCD 目录；UAX #15 <a href="https://www.unicode.org/reports/tr15/" target="_blank" rel="noopener">tr15</a>。</li>
+        <li>GB 18030-2022 标准信息：<a href="https://openstd.samr.gov.cn/bzgk/gb/newGbInfo?hcno=A1931A578FE14957104988029B0833D3" target="_blank" rel="noopener">openstd</a>；官方一图读懂 <a href="https://www.samr.gov.cn/xw/tp/art/2023/art_851ce0ae0b3b4926942b0fb200c749cb.html" target="_blank" rel="noopener">SAMR 页面</a>；工信部建议答复 <a href="https://www.miit.gov.cn/zwgk/jytafwgk/art/2023/art_c07e0b97df7349408521ec87328bebd0.html" target="_blank" rel="noopener">工信建议〔2023〕165号</a>；2024 第 23 号公告 <a href="https://openstd.samr.gov.cn/bzgk/std/nd?no=2242" target="_blank" rel="noopener">openstd nd?no=2242</a>；UTC/USNB PUA 与修改单文件 <a href="https://www.unicode.org/L2/L2023/23003r-gb18030-recommendations.pdf" target="_blank" rel="noopener">L2/23-003R</a>、<a href="https://www.unicode.org/L2/L2023/23057-gb18030-amendment-feedback.pdf" target="_blank" rel="noopener">L2/23-057</a>。</li>
+        <li>十二部门民委发〔2016〕33 号 <a href="https://www.gov.cn/zhengce/zhengceku/2016-04/15/content_5537604.htm" target="_blank" rel="noopener">gov.cn</a>；金融 JR/T 0253—2022 <a href="https://tianjin.pbc.gov.cn/fzhtianjin/2927296/3872243/4654961/index.html" target="_blank" rel="noopener">人民银行天津分行</a> 与青岛实践 <a href="https://qingdao.pbc.gov.cn/qingdao/126141/5099797/index.html" target="_blank" rel="noopener">青岛分行</a>。</li>
+      </ul>
+    </details>
+    <details class="sub-block">
+      <summary>平台 API / AOSP / Compose 源码</summary>
+      <ul>
+        <li>Android 官方参考：<a href="https://developer.android.com/reference/android/graphics/Typeface.CustomFallbackBuilder" target="_blank" rel="noopener">Typeface.CustomFallbackBuilder</a>、<a href="https://developer.android.com/reference/android/graphics/Typeface.Builder" target="_blank" rel="noopener">Typeface.Builder</a>、<a href="https://developer.android.com/reference/android/graphics/fonts/Font.Builder" target="_blank" rel="noopener">Font.Builder</a>、<a href="https://developer.android.com/reference/android/icu/text/BreakIterator" target="_blank" rel="noopener">android.icu.text.BreakIterator</a>。</li>
+        <li>AOSP 源码（android-15.0.0_r1 与 main）：<code>graphics/java/android/graphics/Typeface.java</code>、<code>graphics/java/android/graphics/Paint.java</code>、<code>graphics/java/android/graphics/fonts/FontFamily.java</code>、<code>libs/hwui/jni/Paint.cpp</code>（hasGlyph 实现）、<code>libs/hwui/jni/Typeface.cpp</code>，以及 <code>platform/frameworks/minikin</code> <code>libs/minikin/FontCollection.cpp</code>（itemize / getFamilyForChar / NFD 分解回退）、<code>data/fonts/fonts.xml</code>。均在 <code>raw.githubusercontent.com/aosp-mirror/...</code> 与 <code>android.googlesource.com</code> 可直接核对。</li>
+        <li>Compose 1.6.8：本机 Gradle 缓存 <code>ui-text-android-1.6.8</code> 的 AAR 字节码 <code>javap</code> 核实（<code>FontListFontFamilyTypefaceAdapter</code>、<code>PlatformFontFamilyTypefaceAdapter</code>、<code>AndroidTypefaceWrapper</code>、<code>AndroidTypeface_androidKt</code>）。</li>
+        <li>Web 标准与 MDN：<a href="https://developer.mozilla.org/en-US/docs/Web/CSS/@font-face/unicode-range" target="_blank" rel="noopener">CSS unicode-range</a>、<a href="https://developer.mozilla.org/en-US/docs/Web/API/FontFace/FontFace" target="_blank" rel="noopener">FontFace 构造器</a>、<a href="https://developer.mozilla.org/en-US/docs/Web/API/FontFaceSet/check" target="_blank" rel="noopener">FontFaceSet.check 不查字形</a>、<a href="https://drafts.csswg.org/css-fonts-4/#cluster-matching" target="_blank" rel="noopener">CSS Fonts 4 §5.3 Cluster matching</a>、微软 cmap 规范 <a href="https://learn.microsoft.com/en-us/typography/opentype/spec/cmap" target="_blank" rel="noopener">cmap format 4/12/14</a>、fontTools subset 文档 <a href="https://fonttools.readthedocs.io/en/latest/subset/index.html" target="_blank" rel="noopener">fonttools subset</a>、W3C WOFF2 <a href="https://www.w3.org/TR/WOFF2/" target="_blank" rel="noopener">WOFF2</a>。</li>
+      </ul>
+    </details>
+    <details class="sub-block">
+      <summary>字体与许可证一手来源</summary>
+      <ul>
+        <li>GlyphWiki 官方许可存档（日英双语）：<a href="https://raw.githubusercontent.com/mozilla/gecko-dev/master/layout/reftests/fonts/glyphwiki-license.txt" target="_blank" rel="noopener">gecko-dev glyphwiki-license.txt</a>；现行日文原版入口 <code>https://glyphwiki.org/wiki/GlyphWiki:%E3%83%87%E3%83%BC%E3%82%BF%E3%83%BB%E8%A8%98%E4%BA%8B%E3%81%AE%E3%83%A9%E3%82%A4%E3%82%BB%E3%83%B3%E3%82%B9</code>。</li>
+        <li>HanaMin 仓库与发布：<a href="https://github.com/cjkvi/HanaMinAFDKO" target="_blank" rel="noopener">cjkvi/HanaMinAFDKO</a>（README 明确家族分工 A/B/C/I、IVD、GSUB ccmp、遵循 GlyphWiki license）与 release 8.030 各 OTF。</li>
+        <li>Noto/Source Han：<a href="https://raw.githubusercontent.com/adobe-fonts/source-han-serif/release/LICENSE.txt" target="_blank" rel="noopener">SourceHan LICENSE（RFN Source）</a>、<a href="https://raw.githubusercontent.com/adobe-fonts/source-han-serif/release/README.md" target="_blank" rel="noopener">SourceHan README（Language-specific vs Region-specific Subset）</a>、<a href="https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/LICENSE" target="_blank" rel="noopener">noto-cjk Serif LICENSE</a>。</li>
+        <li>I.Ming：<a href="https://github.com/ichitenfont/I.Ming" target="_blank" rel="noopener">仓库</a> 与 <a href="https://raw.githubusercontent.com/ichitenfont/I.Ming/master/LICENSE.md" target="_blank" rel="noopener">LICENSE.md（IPA 1.0 英日全文）</a>。</li>
+        <li>BabelStone Han：<a href="https://www.babelstone.co.uk/Fonts/Han.html" target="_blank" rel="noopener">官网覆盖表与原版 APL 说明</a>；新版 APL 限非营利对比说明同页。</li>
+        <li>MiSans：<a href="https://hyperos.mi.com/font/zh/" target="_blank" rel="noopener">小米字体主站</a> 与 <a href="https://hyperos.mi.com/font/download" target="_blank" rel="noopener">下载页（60,340 字与禁改编/再分发条款）</a>；MiSans L3 webfont CSS <a href="https://cdn.jsdelivr.net/npm/misans-webfont@1.0.4/misans-l3/misans-l3/result.min.css" target="_blank" rel="noopener">jsDelivr 191 片 CSS</a>。</li>
+        <li>天珩：<a href="http://cheonhyeong.com/Traditional/download.html" target="_blank" rel="noopener">官方下载页许可原文</a>；微软 SimSun 与再分发 FAQ：<a href="https://learn.microsoft.com/en-us/typography/font-list/simsun" target="_blank" rel="noopener">simsun</a>、<a href="https://learn.microsoft.com/en-us/typography/fonts/font-faq" target="_blank" rel="noopener">font-faq</a>。</li>
+        <li>文泉驿 Debian copyright：<a href="https://sources.debian.org/data/main/f/fonts-wqy-zenhei/0.9.45-8/debian/copyright" target="_blank" rel="noopener">Zen Hei</a>、<a href="https://sources.debian.org/data/main/f/fonts-wqy-microhei/0.2.0-beta-4/debian/copyright" target="_blank" rel="noopener">Micro Hei</a>；CNS11643 镜像与 release.txt <a href="https://github.com/rypervenche/cns11643-fonts" target="_blank" rel="noopener">rypervenche/cns11643-fonts</a>。</li>
+      </ul>
+    </details>
+    <details class="sub-block">
+      <summary>阅读器与行业方案一手源码 / Issue / 商业页</summary>
+      <ul>
+        <li>Readest：<a href="https://github.com/readest/readest/blob/main/apps/readest-app/src/utils/style.ts" target="_blank" rel="noopener">style.ts 字体栈</a>、<a href="https://github.com/readest/readest/blob/main/apps/readest-app/src/styles/fonts.ts" target="_blank" rel="noopener">styles/fonts.ts 字体挂载</a>、<a href="https://github.com/readest/readest/issues/145" target="_blank" rel="noopener">#145 生僻字/PUA 讨论</a>、<a href="https://github.com/readest/readest/pull/6047" target="_blank" rel="noopener">#6047 Serif 误替换修复</a>、<a href="https://github.com/readest/readest/pull/2093" target="_blank" rel="noopener">#2093 CJK 优先级</a>、<a href="https://github.com/readest/readest/issues/7373" target="_blank" rel="noopener">#7373 gaiji 深色模式</a>、<a href="https://github.com/readest/readest/issues/1555" target="_blank" rel="noopener">#1555 外字图比例</a>、<a href="https://github.com/readest/readest/issues/7580" target="_blank" rel="noopener">#7580 离线字体缓存</a>。</li>
+        <li>KOReader：<a href="https://github.com/koreader/koreader/wiki/Fonts" target="_blank" rel="noopener">官方 Fonts Wiki</a>、<a href="https://github.com/koreader/koreader/blob/master/frontend/ui/font.lua" target="_blank" rel="noopener">ui/font.lua</a>、<a href="https://github.com/koreader/koreader/blob/master/frontend/document/credocument.lua" target="_blank" rel="noopener">credocument.lua</a>、<a href="https://github.com/koreader/crengine/blob/master/FONTMANAGER_REFACTOR.md" target="_blank" rel="noopener">FONTMANAGER_REFACTOR.md（缺字不看 CSS 列表）</a>、<a href="https://github.com/koreader/koreader/issues/13275" target="_blank" rel="noopener">#13275 多大汉字字体回退请求</a>；字体仓库 <a href="https://github.com/koreader/koreader-fonts" target="_blank" rel="noopener">koreader-fonts</a>。</li>
+        <li>其它开源：<a href="https://github.com/koodo-reader/koodo-reader/blob/dev/src/constants/dropdownList.tsx" target="_blank" rel="noopener">Koodo 上游 dropdownList（subFontFamily）</a>、<a href="https://github.com/edrlab/thorium-reader/blob/develop/src/utils/fontList.ts" target="_blank" rel="noopener">Thorium fontList</a>、<a href="https://librera.mobi/faq/customize-text-fonts-and-styles/" target="_blank" rel="noopener">Librera FAQ</a>、<a href="https://fbreader.org/en/faq/question/preferences/fonts" target="_blank" rel="noopener">FBReader FAQ</a>、<a href="https://bookfere.com/post/1061.html" target="_blank" rel="noopener">多看/Kindle 合并字体社区实测</a>。</li>
+        <li>行业与商业：<a href="https://github.com/alipay/Z-RareCharacterSolution" target="_blank" rel="noopener">蚂蚁 Z-RareCharacterSolution（Apache-2.0）</a>（含 <code>font-loader.ts</code>、<code>server/index.md</code> SQL 映射表、<code>transfer.md</code> 转码）；<a href="https://pinyin.sogou.com/help.php?list=3&amp;q=8" target="_blank" rel="noopener">搜狗 U 模式帮助</a>；方正 <a href="https://www.foundertype.com/UncommonWords.html" target="_blank" rel="noopener">生僻字专题（102,863 字含 PUA）</a>、<a href="https://www.foundertype.com/index.php/About/solvegj.html" target="_blank" rel="noopener">古籍出版方案（70,244 字）</a>、<a href="https://www.foundertype.com/index.php/News/newsdetails/id/114.html" target="_blank" rel="noopener">新闻（个税 App / 中信银行案例）</a>、<a href="https://www.foundertype.com/index.php/About/powerAllowPro.html" target="_blank" rel="noopener">默认许可协议</a>、<a href="https://shop.foundertype.com/index.php/BuyAuth/index/bid/80.html" target="_blank" rel="noopener">电子阅读器嵌入授权页</a>；汉仪 <a href="https://www.hanyi.com.cn/license" target="_blank" rel="noopener">license（S/TS 规格与嵌入定义）</a>、<a href="https://www.hanyi.com.cn/faq" target="_blank" rel="noopener">faq</a>；华康 <a href="https://www.dynacw.com.cn/business/licensing_usage.aspx" target="_blank" rel="noopener">授权范围表</a> 与 <a href="https://www.dynacw.com.cn/business/business_embedded.aspx" target="_blank" rel="noopener">嵌入式方案</a>。</li>
+        <li>IDS / Kage 许可参考：<a href="https://github.com/kurgm/kage-engine" target="_blank" rel="noopener">@kurgm/kage-engine（GPL-3.0）</a>、<a href="https://github.com/cjkvi/cjkvi-ids#licenses" target="_blank" rel="noopener">cjkvi-ids 许可节（含 GPLv2 文件）</a>、<a href="https://github.com/yi-bai/ids" target="_blank" rel="noopener">yi-bai/ids（MIT）</a>、<a href="https://gitee.com/sinriv/ids.js" target="_blank" rel="noopener">ids.js（zlib）</a>；Google Fonts 动态子集 <code>text=</code> 官方文档 <a href="https://developers.google.com/fonts/docs/css2" target="_blank" rel="noopener">CSS2 API</a>。</li>
+      </ul>
+    </details>
+
+    <h3>9.2 发布前必须人工复核 / 真机确认的事项（诚实边界，不打包进「已保证」）</h3>
+    <ol>
+      <li><b>GlyphWiki 现行日文许可页人工复核</b>：脚本直连现行 <code>glyphwiki.org</code> 页面遇到 403 反爬、旧 <code>license.html</code> 短链 404；本方案依据 HanaMin README 声明 + Mozilla gecko-dev 收录的完整官方日英许可文本（允许自由修改/做成字体、署名无特别限制，排除第三方引用内容）交叉判定。发布默认分包前，请用普通浏览器打开现行日文原版页面核对是否有后续修订，并解包检查官方 8.030 发布压缩包内是否另有 LICENSE 文件一并随附。</li>
+      <li><b>BabelStone Han 包内 APL 全文</b>：官网已明确原版 APL 允许商业/个人自由使用分发及修改（改字体名不含 BabelStone、继续 APL），但若选择子集切片分发，打包前人工读一遍 zip 内 LICENSE 全文确认对「可编辑源文件/源码形式」有无额外条款；选择「原样整包下载」则只需固定官方 sha256、不改名不改文件、附 APL 文本。</li>
+      <li><b>GB 18030-2022 第 1 号修改单正式文本口径</b>：修改后 L3 合计 <b>97,680</b> 个汉字是由原版 87,887 + 新增 9,793 推算（9,793 分项与 Unicode 官方区块编码数据一致，但 openstd 正式 PDF 下载有验证限制未逐页直读）。发布涉及「符合国标级别」的宣传文案时，请以正式标准文本 PDF 复核一次具体字表与附录 D PUA 兼容条款，不要把推算数当官方原文直接引用。另外「免费/公开字库覆盖全部 L3」目前没有一款开源字库能兑现（HanaMin 缺 G/H/I 与 45 个尾字，BabelStone Ext B 只有 39.5%），产品文案应表述为「覆盖主流生僻字扩展区并支持按需扩展」。</li>
+      <li><b>真机字体兼容验证</b>：本环境调研时无 adb 设备连接，未做真机像素截图。需在有设备的构建阶段验证：
+        <ul>
+          <li>CFF 格式的 OTF 子集在最低 API 24（Android 7.0）与旧电纸书 API 27/28 上的 <code>Typeface</code> 加载与 <code>StaticLayout</code> 绘制（若老设备对 CID-keyed CFF 有兼容问题，改为选 TTF(glyf) 母本切 TTF 子集即可，管线参数不变）；</li>
+          <li>Android ICU 上 <code>Charset.forName("GB18030")</code> 对全部四字节能区的解码行为与手动编码 UI 联动；</li>
+          <li>Compose 1.6.8 下 <code>Text(fontFamily = FontFamily(customChainTypeface), fontWeight = Bold)</code> 的 faux-bold 表现（因 <code>AndroidTypefaceWrapper</code> 原样返回 typeface，必要时对粗体单独预建 <code>setStyle</code> 字重的 Typeface 或设 <code>isFakeBoldText</code>）；</li>
+          <li>WebView 章节 <code>srcdoc</code> iframe 内通过 <code>userStylesheet</code> 注入的 <code>@font-face</code> 与 book 内 CSS 优先级实测，以及分片下载后重排时当前位置恢复无闪烁/不跳页；</li>
+          <li>多字重自定义链在 API 24–28 上 <code>MetricAffectingSpan</code> 的测量/绘制一致性。</li>
+        </ul>
+      </li>
+      <li><b>TTS 与词典收录不在本方案内作「包读包查」承诺</b>：Unihan 保证提供的是<b>文字层面的主读音（部分字本身无 kMandarin 字段，如 𠮷）、笔画与部首</b>；TTS 引擎能不能发音取决于所选语音引擎自身字库；释义内容丰富度取决于用户安装的 MDX 词典。方案保证这些能力<b>正确、不串码、可查可显示拼音信息</b>，且全程不破坏正文码位。</li>
+      <li><b>商业字库采购条款核实</b>：若升级走方正/汉仪/华康商业授权，合同中须书面明确覆盖「Android App 内置 + 在线分包下载分发（如采用）+ 是否允许子集切片/格式转换」三项；厂商网页上的「全媒体发布授权」「免费字」均不包含嵌入使用。</li>
+    </ol>
+  </section>
+
+  <div class="small" style="text-align:center; margin-top:20px">
+    本文件为调研与设计方案文档，生成于 2026-12-24；未修改仓库任何业务代码。内嵌测试样本数据来自 Unicode 16.0 Unihan 官方文件实测。
+  </div>
+</main>
+
+<script>
+const SPECIMENS = [{"group":"基准常用","cp":"U+6C49","char":"汉","utf16Len":1,"nfcCp":"U+6C49","kTotalStrokes":"5","kDefinition":"Chinese people; Chinese language","kMandarin":"hàn"},{"group":"基准字形locl","cp":"U+9AA8","char":"骨","utf16Len":1,"nfcCp":"U+9AA8","kTotalStrokes":"9 10","kDefinition":"bone; skeleton; frame, framework; Kangxi radical 188","kMandarin":"gǔ"},{"group":"基准字形locl","cp":"U+5173","char":"关","utf16Len":1,"nfcCp":"U+5173","kTotalStrokes":"6","kDefinition":"frontier pass; close; relation","kMandarin":"guān"},{"group":"URO生僻","cp":"U+5F67","char":"彧","utf16Len":1,"nfcCp":"U+5F67","kTotalStrokes":"10","kDefinition":"refined, cultured, polished","kMandarin":"yù"},{"group":"URO生僻","cp":"U+7FC0","char":"翀","utf16Len":1,"nfcCp":"U+7FC0","kTotalStrokes":"10","kDefinition":"fly upward","kMandarin":"chōng"},{"group":"URO生僻","cp":"U+579A","char":"垚","utf16Len":1,"nfcCp":"U+579A","kTotalStrokes":"9","kDefinition":"mound, roundish mass","kMandarin":"yáo"},{"group":"Ext A","cp":"U+4DAE","char":"䶮","utf16Len":1,"nfcCp":"U+4DAE","kTotalStrokes":"9","kDefinition":"used in personal names","kMandarin":"yǎn"},{"group":"Ext A","cp":"U+3402","char":"㐂","utf16Len":1,"nfcCp":"U+3402","kTotalStrokes":"6","kDefinition":"(non-standard Japanese variant of 喜), to like, love, enjoy; a joyful thing"},{"group":"Ext A","cp":"U+4A3B","char":"䨻","utf16Len":1,"nfcCp":"U+4A3B","kTotalStrokes":"52","kDefinition":"roar of thunders; thunderpeal, very loud sounds","kMandarin":"bèng"},{"group":"Ext B","cp":"U+20BB7","char":"𠮷","utf16Len":2,"nfcCp":"U+20BB7","kTotalStrokes":"6"},{"group":"Ext B","cp":"U+20000","char":"𠀀","utf16Len":2,"nfcCp":"U+20000","kTotalStrokes":"2","kDefinition":"the sound made by breathing in; oh! (see ㄛ BOPOMOFO LETTER O)","kMandarin":"hē"},{"group":"Ext B","cp":"U+2A6A5","char":"𪚥","utf16Len":2,"nfcCp":"U+2A6A5","kTotalStrokes":"64","kDefinition":"verbose","kMandarin":"zhé"},{"group":"Ext C","cp":"U+2A700","char":"𪜀","utf16Len":2,"nfcCp":"U+2A700","kTotalStrokes":"3"},{"group":"Ext D","cp":"U+2B740","char":"𫝀","utf16Len":2,"nfcCp":"U+2B740","kTotalStrokes":"3"},{"group":"Ext E","cp":"U+2B820","char":"𫠠","utf16Len":2,"nfcCp":"U+2B820","kTotalStrokes":"2"},{"group":"Ext F","cp":"U+2CEB0","char":"𬺰","utf16Len":2,"nfcCp":"U+2CEB0","kTotalStrokes":"2"},{"group":"Ext I","cp":"U+2EBF0","char":"𮯰","utf16Len":2,"nfcCp":"U+2EBF0","kTotalStrokes":"4"},{"group":"Ext G","cp":"U+30EDE","char":"𰻞","utf16Len":2,"nfcCp":"U+30EDE","kTotalStrokes":"58","kDefinition":"biangbiang noodles","kMandarin":"biáng"},{"group":"Ext H","cp":"U+31350","char":"𱍐","utf16Len":2,"nfcCp":"U+31350","kTotalStrokes":"5","kMandarin":"qí"},{"group":"兼容字","cp":"U+FA0C","char":"兀","utf16Len":1,"nfcCp":"U+5140","kTotalStrokes":"3","kDefinition":"duplicate of Big Five A461"},{"group":"兼容字","cp":"U+F900","char":"豈","utf16Len":1,"nfcCp":"U+8C48","kTotalStrokes":"10","kDefinition":"how? what?"},{"group":"PUA私用区","cp":"U+E001","char":"","utf16Len":1,"nfcCp":"U+E001"}];
+(function () {
+  const groups = [];
+  SPECIMENS.forEach(s => { if (!groups.includes(s.group)) groups.push(s.group); });
+  const sel = document.getElementById('spGroup');
+  groups.forEach(g => {
+    const opt = document.createElement('option');
+    opt.value = g; opt.textContent = g;
+    sel.appendChild(opt);
+  });
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function familyStack() {
+    const p = document.getElementById('spPrimary').value.trim();
+    const f = document.getElementById('spFallback').value.trim();
+    return (p ? p + ', ' : '') + f;
+  }
+  function isBareSurrogate(str) {
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      if (c >= 0xD800 && c <= 0xDBFF) {
+        if (i + 1 < str.length) {
+          const c2 = str.charCodeAt(i + 1);
+          if (c2 >= 0xDC00 && c2 <= 0xDFFF) { i++; continue; }
+        }
+        return true;
+      }
+      if (c >= 0xDC00 && c <= 0xDFFF) return true;
+    }
+    return false;
+  }
+
+  function renderSpecimens() {
+    const g = sel.value;
+    const ff = familyStack();
+    const size = document.getElementById('spSize').value;
+    const splitSim = document.getElementById('spSplitSim').checked;
+    document.getElementById('spSizeVal').textContent = size + 'px';
+    const body = document.getElementById('spBody');
+    const rows = [];
+    SPECIMENS.forEach(s => {
+      if (g && s.group !== g) return;
+      let previewHtml;
+      if (splitSim) {
+        // Simulate per-UTF-16-code-unit drawing: each code unit isolated in its own block span.
+        const parts = [];
+        for (let i = 0; i < s.char.length; i++) {
+          parts.push('<span style="display:inline-block; font-family:' + esc(ff) + '; font-size:' + size + 'px;">' + esc(s.char.charAt(i)) + '</span>');
+        }
+        previewHtml = '<span title="模拟逐 UTF-16 码元独立排版/绘制">' + parts.join('') + '</span>';
+      } else {
+        previewHtml = '<span style="font-family:' + esc(ff) + '; font-size:' + size + 'px;" class="glyph">' + esc(s.char) + '</span>';
+      }
+      const nfcDiff = s.nfcCp !== s.cp;
+      rows.push('<tr class="spec-row"><td>' + esc(s.group) + '</td>' +
+        '<td style="text-align:center">' + previewHtml + '</td>' +
+        '<td><code>' + esc(s.cp) + '</code></td>' +
+        '<td>' + s.utf16Len + '</td>' +
+        '<td>' + (nfcDiff ? '<span class="tag warn">' + esc(s.nfcCp) + '（会被折叠）</span>' : '<span class="small">不变</span>') + '</td>' +
+        '<td>' + (s.kMandarin ? '<b>' + esc(s.kMandarin) + '</b>' : '<span class="small">—</span>') + '</td>' +
+        '<td>' + (s.kTotalStrokes ? esc(s.kTotalStrokes) : '<span class="small">—</span>') + '</td>' +
+        '<td class="small">' + esc(s.kDefinition || '') + '</td></tr>');
+    });
+    body.innerHTML = rows.join('');
+  }
+
+  document.getElementById('spApply').addEventListener('click', renderSpecimens);
+  sel.addEventListener('change', renderSpecimens);
+  document.getElementById('spSize').addEventListener('input', renderSpecimens);
+  document.getElementById('spSplitSim').addEventListener('change', renderSpecimens);
+  document.getElementById('spPreset').addEventListener('click', function () {
+    document.getElementById('spPrimary').value = '';
+    document.getElementById('spFallback').value = 'Noto Serif CJK SC, Noto Sans CJK SC, SimSun-ExtB, HanaMinB, HanaMinC, BabelStone Han, I.Ming, serif';
+    renderSpecimens();
+  });
+
+  function runDiag() {
+    const s = document.getElementById('diagInput').value;
+    let codePoints = 0;
+    const cps = [];
+    for (const ch of s) {
+      codePoints++;
+      cps.push('U+' + ch.codePointAt(0).toString(16).toUpperCase());
+    }
+    // Per-code-unit simulation with separators between code units:
+    const units = [];
+    for (let i = 0; i < s.length; i++) units.push(s.charAt(i));
+    const brokenJoin = units.join(' ');
+    const ff = familyStack();
+    const unpairedBroken = isBareSurrogate(brokenJoin.replace(/ /g, '')) || brokenJoin.indexOf(' ') >= 0;
+    const html =
+      '<div><b>总字符码位数量（code point 数）</b>：<code>' + codePoints + '</code> ；<b>JS/UTF-16 长度（<code>s.length</code>，code unit 数）</b>：<code>' + s.length + '</code></div>' +
+      '<div>逐码位序列：' + cps.map(c => '<code>' + esc(c) + '</code>').join(' ') + '</div>' +
+      '<div style="margin-top:6px"><b>正确整串排版显示</b>（浏览器按 cluster 处理）：<span style="font-size:24px; font-family:' + esc(ff) + '">' + esc(s) + '</span></div>' +
+      '<div><b>模拟当前自绘轨逐 Char 独立 drawText</b>（每个 UTF-16 码元独立排版）：<span style="font-size:24px;">' + units.map(u => '<span style="font-family:' + esc(ff) + '; display:inline-block;">' + esc(u) + '</span>').join('') + '</span>' +
+      '<div class="small">（若上面出现成对相邻的 � / 方框，就是一个 Ext B 被拆成高、低两个孤立代理分别绘制的结果）</div></div>';
+    document.getElementById('diagOut').innerHTML = html;
+  }
+  document.getElementById('diagBtn').addEventListener('click', runDiag);
+  renderSpecimens();
+  runDiag();
+})();
+</script>
+</body>
+</html>
