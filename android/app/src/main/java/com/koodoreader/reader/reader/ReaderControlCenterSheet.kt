@@ -31,6 +31,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.koodoreader.core.designsystem.SpaceTokens
 import com.koodoreader.core.designsystem.ThemeKind
@@ -74,6 +78,8 @@ fun ReaderControlCenterSheet(
     val context = LocalContext.current
     val appearance = remember { ShellAppearancePrefs(context) }
     val appMode by appearance.appThemeModeFlow.collectAsStateWithLifecycle()
+    val accentPalette by appearance.accentPaletteFlow.collectAsStateWithLifecycle()
+    androidx.compose.runtime.DisposableEffect(appearance) { onDispose { appearance.close() } }
     val appDark = appMode.darkThemeOf(isSystemInDarkTheme())
     val tabs = remember(format) { ReaderControlCenterTabs.forFormat(format) }
     var selectedTab by remember(format, initialTab) {
@@ -81,13 +87,18 @@ fun ReaderControlCenterSheet(
     }
     val maxSheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.78f
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    KoodoTheme(darkTheme = appDark) {
+    val paperScheme = com.koodoreader.reader.shell.rememberReaderColorScheme(
+        readerThemeKind,
+        state.customBackgroundArgb,
+    )
+    androidx.compose.material3.MaterialTheme(colorScheme = paperScheme) {
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
             scrimColor = Color.Black.copy(alpha = 0.55f),
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp,
+            containerColor = paperScheme.background,
+            contentColor = paperScheme.onBackground,
+            tonalElevation = 0.dp,
             dragHandle = { BottomSheetDefaults.DragHandle() },
         ) {
             Column(
@@ -98,23 +109,21 @@ fun ReaderControlCenterSheet(
                     .padding(horizontal = SpaceTokens.READER_HORIZONTAL_DEFAULT.dp)
                     .padding(bottom = SpaceTokens.md.dp),
             ) {
-                Text(t("Reading options"), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    t("Reading options"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = paperScheme.onBackground,
+                )
                 Spacer(Modifier.height(SpaceTokens.sm.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(SpaceTokens.sm.dp),
-                ) {
-                    tabs.forEach { tab ->
-                        FilterChip(
-                            selected = tab == selectedTab,
-                            onClick = { selectedTab = tab },
-                            label = { Text(t(tab.titleKey())) },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(SpaceTokens.md.dp))
+                PaperSegmented(
+                    options = tabs.map { t(it.titleKey()) },
+                    selectedIndex = tabs.indexOf(selectedTab).coerceAtLeast(0),
+                    onSelect = { selectedTab = tabs[it] },
+                )
+                Spacer(Modifier.height(SpaceTokens.sm.dp))
+                androidx.compose.material3.HorizontalDivider(color = paperScheme.onBackground.copy(alpha = 0.08f))
+                Spacer(Modifier.height(SpaceTokens.sm.dp))
                 when (selectedTab) {
                     ReaderControlCenterTab.APPEARANCE -> AppearanceSection(
                         format = format,
@@ -141,6 +150,8 @@ fun ReaderControlCenterSheet(
                             onFeatureChange(state.copy(customBackgroundArgb = null))
                         },
                         pdfReflow = state.pdfReflow,
+                        brightness = state.brightness,
+                        onBrightness = { onFeatureChange(state.copy(brightness = it)) },
                     )
                     ReaderControlCenterTab.LAYOUT -> LayoutSection(
                         format = format,
@@ -201,5 +212,45 @@ private fun PageInfoBarSection(
             checked = settings.doubleTapLookup,
             onChange = { onChange(settings.copy(doubleTapLookup = it)) },
         )
+    }
+}
+
+/** Track + white/surface selected pill selector following reader paper colours. */
+@Composable
+private fun PaperSegmented(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+            .background(scheme.onBackground.copy(alpha = 0.08f))
+            .padding(4.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(if (selected) scheme.background else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 14.sp,
+                    color = if (selected) scheme.onBackground else scheme.onBackground.copy(alpha = 0.65f),
+                    fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }

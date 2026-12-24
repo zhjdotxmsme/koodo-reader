@@ -247,9 +247,32 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── P1-7 私密书 ────────────────────────────────────────────────────────
 
-    /** 私密书显示开关（默认隐藏；书架菜单切换，开启需生物识别解锁）。 */
-    private val _showPrivate = MutableStateFlow(prefs.showPrivate)
+    /** 私密书显示开关（默认隐藏；冷启动必须同时满足会话已解锁，防杀进程后绕过生物识别）。 */
+    private val gate: PrivateBooksGate by lazy { PrivateBooksGate.shared(prefs) }
+    private val _showPrivate = MutableStateFlow(prefs.showPrivate && gate.mayShowPrivate())
     val showPrivate: StateFlow<Boolean> = _showPrivate
+
+    private val libraryPrefsSp = getApplication<Application>()
+        .getSharedPreferences("library_prefs", android.content.Context.MODE_PRIVATE)
+    private val privateSwitchListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == "showPrivateBooks") {
+            _showPrivate.value = prefs.showPrivate && gate.mayShowPrivate()
+        }
+    }
+
+    init {
+        libraryPrefsSp.registerOnSharedPreferenceChangeListener(privateSwitchListener)
+        viewModelScope.launch {
+            gate.unlockedFlow.collect { unlocked ->
+                _showPrivate.value = prefs.showPrivate && unlocked
+            }
+        }
+    }
+
+    override fun onCleared() {
+        libraryPrefsSp.unregisterOnSharedPreferenceChangeListener(privateSwitchListener)
+        super.onCleared()
+    }
 
     /**
      * 解锁成功回调（LibraryScreen 收集后弹 BiometricPrompt）。
@@ -329,29 +352,63 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPrivate(key: String, private: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            val book = db.bookDao().getByKey(key)
-            db.bookDao().setPrivate(key, private)
-            val path = book?.path?.takeIf { it.isNotBlank() } ?: return@launch
-            val booksDir = File(getApplication<Application>().filesDir, "books")
-            val rel = path.removePrefix(booksDir.absolutePath).removePrefix("/")
-            val plain = File(booksDir, rel)
-            if (private && plain.isFile) {
-                // 明文 → 密文（失败不改标记：私密但未加密好过标记丢失）。
-                BookCipher.encryptFile(plain).onSuccess {
-                    db.bookDao().upsert(
-                        (book).copy(isPrivate = true, path = it.name),
-                    )
-                }
-            } else if (!private) {
-                // 密文 → 明文。
-                val enc = File(booksDir, BookCipher.encryptedName(rel))
-                if (enc.isFile) {
-                    BookCipher.decryptFile(enc).onSuccess { bytes ->
-                        val out = File(booksDir, rel)
-                        out.writeBytes(bytes)
-                        enc.delete()
-                        db.bookDao().upsert(book.copy(isPrivate = false, path = rel))
+            val book = db.bookDao().getByKey(key) ?: return@launch
+            val appFiles = getApplication<Application>().filesDir
+            val booksDir = File(appFiles, "books")
+            fun File.canonicalOrNull(): File? = runCatching { canonicalFile }.getOrNull()
+            val booksCanonical = booksDir.canonicalOrNull()
+            val candidates = LinkedHashSet<File>()
+            // 1) 以 DB path 为线索（支持绝对路径、相对 books/ 路径、纯文件名、子目录）
+            book.path?.takeIf { it.isNotBlank() }?.let { raw ->
+                val f = File(raw)
+                listOfNotNull(
+                    f.canonicalOrNull(),
+                    File(booksDir, raw).canonicalOrNull(),
+                    File(appFiles, raw).canonicalOrNull(),
+                    File(booksDir, f.name).canonicalOrNull(),
+                ).forEach { cand ->
+                    if (cand.isFile && (booksCanonical == null || runCatching {
+                            cand.canonicalPath.startsWith(booksCanonical.canonicalPath)
+                        }.getOrDefault(true))) {
+                        candidates.add(cand)
                     }
+                }
+            }
+            // 2) 递归扫描 books 目录（含子文件夹中的 <key>.* 与 <key>.<ext>.enc）
+            booksDir.walkTopDown().maxDepth(6).forEach { f ->
+                if (f.isFile && f.name.startsWith("$key.")) candidates.add(f)
+            }
+            val all = candidates.toList()
+            if (private) {
+                val plain = all.firstOrNull { !it.name.endsWith(BookCipher.SUFFIX) }
+                val enc = all.firstOrNull { it.name.endsWith(BookCipher.SUFFIX) }
+                when {
+                    plain != null -> {
+                        BookCipher.encryptFile(plain).onSuccess { encFile ->
+                            db.bookDao().upsert(book.copy(isPrivate = true, path = encFile.absolutePath))
+                        }
+                    }
+                    enc != null -> db.bookDao().upsert(book.copy(isPrivate = true, path = enc.absolutePath))
+                }
+            } else {
+                val enc = all.firstOrNull { it.name.endsWith(BookCipher.SUFFIX) }
+                if (enc != null) {
+                    BookCipher.decryptFile(enc).onSuccess { bytes ->
+                        val plainName = enc.name.removeSuffix(BookCipher.SUFFIX)
+                        val plain = File(enc.parentFile ?: booksDir, plainName)
+                        plain.writeBytes(bytes)
+                        enc.delete()
+                        db.bookDao().upsert(book.copy(isPrivate = false, path = plain.absolutePath))
+                    }
+                } else {
+                    // 已是明文，只修正 DB 标记与路径
+                    val existingPlain = all.firstOrNull { !it.name.endsWith(BookCipher.SUFFIX) }
+                    db.bookDao().upsert(
+                        book.copy(
+                            isPrivate = false,
+                            path = existingPlain?.absolutePath ?: book.path?.let { File(it).absolutePath },
+                        ),
+                    )
                 }
             }
         }
@@ -403,7 +460,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
      * the two can never disagree about which books are on the shelf.
      */
     private val visibleEntities: StateFlow<List<BookEntity>> =
-        combine(books, _shelf, recentMillis, progressFractions, _showPrivate) { list, s, recent, progress, showPrivate ->
+        combine(
+            books,
+            _shelf,
+            recentMillis,
+            progressFractions,
+            combine(_showPrivate, gate.unlockedFlow) { want, unlocked -> want && unlocked },
+        ) { list, s, recent, progress, showPrivate ->
             val byKey = list.associateBy { it.key }
             // P1-7：私密书默认从书架隐藏（显式开关打开才显示）。
             val onShelf = if (showPrivate) list else list.filterNot { it.isPrivate }
@@ -519,7 +582,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectAllVisible() {
-        _selection.value = _selection.value.selectAll(libraryBooks.value.map { it.key })
+        selectVisibleKeys(libraryBooks.value.map { it.key })
+    }
+
+    /** 只全选当前界面实际可见/过滤后的 key 集合（防止搜索后全选误伤整库）。 */
+    fun selectVisibleKeys(keys: Collection<String>) {
+        _selection.value = _selection.value.selectAll(keys)
     }
 
     fun clearSelection() {
@@ -530,10 +598,70 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val pendingTrash = mutableSetOf<String>()
 
     fun deleteSelected() {
-        pendingTrash += _selection.value.selected
-        _selection.value.selected.toList().forEach(::moveToTrash)
-        clearSelection()
+        trashBooks(_selection.value.selected)
     }
+
+    /**
+     * Soft-delete a batch of keys in ONE prefs write and return the immutable
+     * batch. Callers undo/commit with [undoTrashBatch] / [commitTrashBatch]
+     * passing their captured batch so concurrent snackbars never cross-undo
+     * or clobber each other's pending sets.
+     */
+    fun trashBooks(keys: Collection<String>): Set<String> {
+        val batch = keys.toSet()
+        if (batch.isEmpty()) return emptySet()
+        pendingTrash += batch
+        val t = LibraryLogic.softDelete(batch.toList(), _shelf.value.trashed, _shelf.value.favorites)
+        prefs.setFavorites(t.favorites)
+        prefs.setTrashed(t.trashed)
+        updateShelf { it.copy(favorites = t.favorites, trashed = t.trashed) }
+        clearSelection()
+        return batch
+    }
+
+    /** Restore exactly this batch from trash (independent of any other snackbar). */
+    fun undoTrashBatch(batch: Set<String>) {
+        if (batch.isEmpty()) return
+        pendingTrash -= batch
+        val t = LibraryLogic.restore(batch.toList(), _shelf.value.trashed)
+        prefs.setTrashed(t.trashed)
+        updateShelf { it.copy(trashed = t.trashed) }
+    }
+
+    /** Confirm a batch: only drops that batch from the legacy pending set. */
+    fun commitTrashBatch(batch: Set<String>) {
+        pendingTrash -= batch
+    }
+
+    /** Delete a named shelf without touching [ShelfUiState.activeShelf]. */
+    fun deleteShelf(title: String) {
+        if (title.isBlank() || title !in _shelf.value.shelves) return
+        val c = ShelfLogic.delete(_shelf.value.shelves, title)
+        prefs.setShelves(c.shelves)
+        updateShelf {
+            it.copy(shelves = c.shelves, activeShelf = it.activeShelf?.takeIf { name -> name != title })
+        }
+    }
+
+    /** Replace the full shelf map (reordering categories / cover-priority edits). */
+    fun replaceShelves(map: Map<String, List<String>>) {
+        prefs.setShelves(map)
+        updateShelf { it.copy(shelves = map) }
+    }
+
+    /** Re-read shelf prefs edited by other screens (分类管理 / 详情页) on return. */
+    fun refreshShelfFromPrefs() {
+        val sp = prefs.shelves()
+        updateShelf {
+            it.copy(
+                shelves = sp,
+                pinned = prefs.pinned(),
+                trashed = prefs.trashed(),
+                favorites = prefs.favorites(),
+            )
+        }
+    }
+
 
     /** Undo a pending delete: restore every pending key, then drop the batch. */
     fun undoDelete() {
@@ -860,6 +988,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                     progressPrefs.clear(k)
                     recentBooks.remove(k)
                 }
+                com.koodoreader.reader.shell.org.BookOrgStore.get(app).pruneDeletedBooks(targets)
             }
             // P1-5：删除完成 → 通知同步层立即上传（无论 autoSync 是否开启）。
             _bookDeletions.emit(targets)
@@ -946,7 +1075,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             val sources = FolderEnumerator
                 .enumerate(resolver, treeUri, BookRules.FOLDER_DEPTH, BookRules.MAX_FILES)
                 .mapNotNull { file ->
-                    if (!BookRules.isLibraryImportName(file.name)) {
+                    if (BookRules.getExt(file.name) !in BookRules.LIBRARY_IMPORT_EXTENSIONS) {
                         skipped++
                         return@mapNotNull null
                     }
@@ -982,7 +1111,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                         skipped++ // reported in the result, never silently dropped
                         return@mapNotNull null
                     }
-                    if (!BookRules.isLibraryImportName(name)) {
+                    if (BookRules.getExt(name) !in BookRules.LIBRARY_IMPORT_EXTENSIONS) {
                         skipped++
                         return@mapNotNull null
                     }

@@ -250,7 +250,11 @@ data class TtsVoiceOption(
  * @return the voice to hand to `TextToSpeech.setVoice`, or `null` when the engine
  *   exposes no voices (then the service falls back to `setLanguage`).
  */
-fun pickVoice(voices: List<TtsVoiceOption>, config: TtsConfig): TtsVoiceOption? {
+fun pickVoice(
+    voices: List<TtsVoiceOption>,
+    config: TtsConfig,
+    defaultLocaleTag: String = "",
+): TtsVoiceOption? {
     if (voices.isEmpty()) return null
     val wantedName = config.voiceName.trim()
     if (wantedName.isNotEmpty()) {
@@ -258,13 +262,17 @@ fun pickVoice(voices: List<TtsVoiceOption>, config: TtsConfig): TtsVoiceOption? 
         // The engine may qualify names with the package; accept a suffix match.
         voices.firstOrNull { it.name.endsWith(wantedName, ignoreCase = true) }?.let { return it }
     }
-    val wantedLocale = config.voiceLocale.trim()
+    val wantedLocale = config.voiceLocale.trim().ifEmpty { defaultLocaleTag.trim() }
     if (wantedLocale.isNotEmpty()) {
         voices.firstOrNull { it.locale.equals(wantedLocale, ignoreCase = true) }?.let { return it }
         val wantedLanguage = wantedLocale.substringBefore('-').substringBefore('_')
-        voices.firstOrNull {
-            it.locale.substringBefore('-').substringBefore('_').equals(wantedLanguage, ignoreCase = true)
-        }?.let { return it }
+        if (wantedLanguage.isNotEmpty()) {
+            voices.firstOrNull {
+                it.locale.isNotBlank() &&
+                    it.locale.substringBefore('-').substringBefore('_').equals(wantedLanguage, ignoreCase = true)
+            }?.let { return it }
+        }
     }
-    return voices.first()
+    // Never land on an undetermined/empty-locale voice when a real one exists.
+    return voices.firstOrNull { it.locale.isNotBlank() && !it.locale.startsWith("und") } ?: voices.first()
 }

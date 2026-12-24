@@ -23,18 +23,34 @@ import com.koodoreader.core.designsystem.MotionTokens
 fun rememberAnimatedScheme(target: ColorScheme): ColorScheme {
     val fraction = remember { Animatable(1f) }
     var from by remember { mutableStateOf(target) }
+    var to by remember { mutableStateOf(target) }
+    // Key by structural Color values, NEVER by ColorScheme reference. Several
+    // Compose M3 versions keep reference equality on ColorScheme, so keying
+    // LaunchedEffect(target) with a freshly constructed ColorScheme restarts
+    // the effect on every animation frame, snapping fraction back to 0 forever
+    // (theme stuck on start colour + UI never idle). List<Color> equals compares
+    // packed colour values structurally.
+    fun keyOf(c: ColorScheme) = listOf(
+        c.primary, c.onPrimary, c.primaryContainer, c.onPrimaryContainer,
+        c.secondary, c.onSecondary, c.secondaryContainer, c.onSecondaryContainer,
+        c.background, c.onBackground, c.surface, c.onSurface,
+        c.surfaceVariant, c.onSurfaceVariant, c.surfaceContainer, c.surfaceContainerHigh,
+        c.outline, c.outlineVariant, c.error, c.onError, c.scrim, c.surfaceTint,
+    )
+    val targetKey = keyOf(target)
+    var toKey by remember { mutableStateOf(targetKey) }
 
-    LaunchedEffect(target) {
-        if (target != from) {
-            // Freeze whatever is currently on screen as the new start point, so
-            // an interrupted transition continues from where it stopped.
-            from = lerpSchemes(from, target, fraction.value)
+    LaunchedEffect(targetKey) {
+        if (targetKey != toKey) {
+            from = lerpSchemes(from, to, fraction.value)
+            to = target
+            toKey = targetKey
             fraction.snapTo(0f)
             fraction.animateTo(1f, tween(MotionTokens.SLOW, easing = KoodoMotion.Standard))
         }
     }
 
-    return lerpSchemes(from, target, fraction.value)
+    return lerpSchemes(from, to, fraction.value)
 }
 
 /**

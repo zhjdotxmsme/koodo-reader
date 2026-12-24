@@ -190,19 +190,37 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
 
     // ------------------------------------------------------------ TextToSpeech
 
+    private var queueLoading = false
+    private var pendingAutoPlay = false
+
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
-            session.onEngineReady()
             val engine = tts
             if (engine != null) {
                 applyVoice(engine, lastConfig)
                 engine.setSpeechRate(lastConfig.voiceSpeed)
                 engine.setPitch(lastConfig.pitch)
             }
+            session.onEngineReady()
+            tryFlushPendingPlay()
         } else {
+            pendingAutoPlay = false
             // Desktop parity: `toast.error(t("Audio loading failed, stopped playback"))`.
             session.onEngineError("TextToSpeech initialisation failed (status=$status)")
         }
+        refreshUi()
+    }
+
+    /** Starts playback only once BOTH the TTS engine and the chapter queue are ready. */
+    private fun tryFlushPendingPlay() {
+        if (!pendingAutoPlay) return
+        if (!session.isEngineReady || queueLoading) return
+        if (session.utterances.isEmpty()) return
+        pendingAutoPlay = false
+        if (session.state == TtsPlaybackState.PREPARING) session.onEngineReady()
+        requestAudioFocus()
+        ensureForeground()
+        session.play()
         refreshUi()
     }
 
@@ -287,10 +305,22 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
                 enginePackage = config.enginePackage,
             )
         }
-        val picked = pickVoice(options, config)
+        val picked = pickVoice(
+            options,
+            config,
+            defaultLocaleTag = java.util.Locale.getDefault().toLanguageTag(),
+        )
         val voice = voices.firstOrNull { it.name == picked?.name }
         if (voice != null) {
-            engine.voice = voice
+            try {
+                engine.voice = voice
+            } catch (_: Exception) {
+                // Fall through to language sync below.
+            }
+            val vl = voice.locale
+            if (vl != null && vl.language.isNotBlank()) {
+                runCatching { engine.language = vl }
+            }
             return
         }
         val locale = config.voiceLocale.takeIf { it.isNotBlank() }?.let { Locale.forLanguageTag(it) }
@@ -331,19 +361,21 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         val command = TtsMediaCommandMapper.resolveToggle(raw, session.state)
         when (command) {
             TtsMediaCommand.PLAY -> {
-                if (session.utterances.isEmpty()) {
-                    // Nothing loaded: let the host open the reader and load a chapter.
+                pendingAutoPlay = true
+                tryFlushPendingPlay()
+                if (pendingAutoPlay && session.utterances.isEmpty() && !queueLoading && session.isEngineReady) {
+                    // Engine ready and no chapter loading: let the host supply text.
                     hostCommandListener?.invoke(TtsMediaCommand.PLAY)
-                } else {
-                    requestAudioFocus()
-                    ensureForeground()
-                    session.play()
                 }
             }
 
-            TtsMediaCommand.PAUSE -> session.pause()
+            TtsMediaCommand.PAUSE -> {
+                pendingAutoPlay = false
+                session.pause()
+            }
 
             TtsMediaCommand.STOP -> {
+                pendingAutoPlay = false
                 session.stop()
                 abandonAudioFocus()
                 stopForegroundCompat()
@@ -379,7 +411,10 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         utterances: List<TtsUtterance>,
         startIndex: Int = 0,
     ) {
+        queueLoading = false
         session.load(bookKey, bookTitle, chapterTitle, utterances, startIndex)
+        if (session.utterances.isEmpty()) pendingAutoPlay = false
+        tryFlushPendingPlay()
         refreshUi()
     }
 
@@ -394,6 +429,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         text: String,
         startIndex: Int = AUTO_RESUME,
     ) {
+        queueLoading = true
         scope.launch {
             val config = configRepository.current()
             lastConfig = config
@@ -411,6 +447,9 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
                 startIndex
             }
             session.load(bookKey, bookTitle, chapterTitle, utterances, start)
+            queueLoading = false
+            if (session.utterances.isEmpty()) pendingAutoPlay = false
+            tryFlushPendingPlay()
             refreshUi()
         }
     }
@@ -427,6 +466,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         decode: (ByteArray) -> String,
         autoResume: Boolean = true,
     ) {
+        queueLoading = true
         scope.launch {
             val config = configRepository.current()
             lastConfig = config
@@ -435,6 +475,9 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             val utterances = applyMultiRole(sentenceSource.utterances(), config)
             val start = if (autoResume) resumeController.restore(bookKey, sentenceSource).sentenceIndex else 0
             session.load(bookKey, bookTitle, chapterTitle, utterances, start)
+            queueLoading = false
+            if (session.utterances.isEmpty()) pendingAutoPlay = false
+            tryFlushPendingPlay()
             refreshUi()
         }
     }
@@ -496,6 +539,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             session.applyConfig(config)
             tts?.setSpeechRate(config.voiceSpeed)
             tts?.setPitch(config.pitch)
+            tts?.let { applyVoice(it, config) }
             // A changed engine package needs a fresh synthesizer.
             if (config.enginePackage != lastAppliedEnginePackage) {
                 lastAppliedEnginePackage = config.enginePackage

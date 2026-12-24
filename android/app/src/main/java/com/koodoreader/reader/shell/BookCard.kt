@@ -357,18 +357,29 @@ private suspend fun decodeCover(
     cover: String?,
     coverFile: java.io.File?,
 ): ImageBitmap? = withContext(Dispatchers.IO) {
-    if (!cover.isNullOrBlank()) {
-        val decoded = runCatching {
-            val base64 = cover.substringAfter("base64,", "")
-            if (base64.isBlank()) return@runCatching null
-            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
-        if (decoded != null) return@withContext decoded
-    }
-    if (coverFile != null && coverFile.isFile && coverFile.length() > 0) {
-        runCatching { BitmapFactory.decodeFile(coverFile.path)?.asImageBitmap() }.getOrNull()
-    } else {
-        null
-    }
+    // Reuse the shared thumbnail cache/sampler; avoid full-size uncached decodes on scroll.
+    val key = "${coverFile?.absolutePath ?: "base64"}:${cover?.hashCode() ?: 0}:${coverFile?.lastModified() ?: 0L}"
+    val cached = com.koodoreader.reader.shell.CoverBitmapCache.peek(key)
+        ?: run {
+            val bytes: ByteArray? = when {
+                !cover.isNullOrBlank() -> runCatching {
+                    android.util.Base64.decode(cover.substringAfter("base64,", ""), android.util.Base64.DEFAULT)
+                }.getOrNull()
+                coverFile != null && coverFile.isFile && coverFile.length() > 0L -> coverFile.readBytes()
+                else -> null
+            }
+            if (bytes == null) null else {
+                // Sample to ~480 px long edge
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 480) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ?.also { bmp ->
+                        com.koodoreader.reader.shell.CoverBitmapCache.put(key, 0L, bmp)
+                    }
+            }
+        }
+    cached?.asImageBitmap()
 }

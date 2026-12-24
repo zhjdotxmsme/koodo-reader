@@ -77,9 +77,55 @@ function main() {
     console.error('[check-locale-parity] add the missing translations (or remove the stale reference key).');
     process.exit(2);
   }
+
+  // Code-level guard: en/zh parity alone cannot catch a t("...") literal whose
+  // key is absent from BOTH locale files (it silently renders raw English).
+  const codeMissing = findCodeLiteralKeysMissingFromReference(reference);
+  if (codeMissing.length > 0) {
+    console.error(
+      `[check-locale-parity] ${codeMissing.length} literal t("...") key(s) used in code ` +
+        `are missing from ${REFERENCE} (they would render raw English):`,
+    );
+    for (const item of codeMissing) console.error(`    - ${item}`);
+    process.exit(2);
+  }
+
   console.log(
-    `[check-locale-parity] OK — ${REQUIRED.join(', ')} cover all ${reference.size} keys of ${REFERENCE}`,
+    `[check-locale-parity] OK — ${REQUIRED.join(', ')} cover all ${reference.size} keys of ${REFERENCE}` +
+      '; all literal code t() keys present',
   );
+}
+
+/** Scan Kotlin main-source sets for literal t("...") / localization.t("...") keys. */
+function findCodeLiteralKeysMissingFromReference(referenceKeys) {
+  const roots = [
+    path.join(ROOT, 'android', 'app', 'src', 'main', 'java'),
+    path.join(ROOT, 'android', 'feature'),
+    path.join(ROOT, 'android', 'core'),
+    path.join(ROOT, 'android', 'engine'),
+  ];
+  const skipDirs = new Set(['build', 'bin', 'test', 'androidTest', 'testFixtures']);
+  const callRe = /\b(?:t|localization\.t)\(\s*"((?:[^"\\]|\\.)*)"/g;
+  const used = new Set();
+
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirs.has(entry.name)) walk(full);
+      } else if (entry.name.endsWith('.kt') && full.includes(`${path.sep}src${path.sep}main${path.sep}`)) {
+        const text = fs.readFileSync(full, 'utf8');
+        let m;
+        while ((m = callRe.exec(text)) !== null) {
+          const key = m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+          used.add(key);
+        }
+      }
+    }
+  }
+  roots.forEach(walk);
+  return [...used].filter((key) => !referenceKeys.has(key)).sort();
 }
 
 if (require.main === module) main();

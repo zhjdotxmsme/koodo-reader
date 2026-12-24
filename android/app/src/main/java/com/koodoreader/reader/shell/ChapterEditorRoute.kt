@@ -1,14 +1,15 @@
 package com.koodoreader.reader.shell
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -20,39 +21,120 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.koodoreader.core.importer.BookSource
+import androidx.core.content.FileProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.koodoreader.core.importer.EpubWriter
-import com.koodoreader.core.importer.ImportOutcome
-import com.koodoreader.core.importer.ImportPipeline
 import com.koodoreader.engine.text.ChapterSplitter
 import com.koodoreader.reader.shell.t
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+internal fun defaultEditedBookTitle(bookTitle: String): String =
+    if (bookTitle.isBlank()) "" else "$bookTitle (edited)"
+
+internal fun canSaveEditedBook(title: String, text: String, saving: Boolean): Boolean =
+    !saving && title.trim().isNotEmpty() && text.isNotBlank()
 
 /**
- * Chapter editor (D-EDIT-03): edit a chapter's text, split it into chapters
- * (custom regex from [TxtChapterRules], or the built-in title rules), and
- * save the result as a NEW EPUB book through the normal import pipeline.
+ * Runs a freshly generated EPUB through [LibraryViewModel.importFiles] so the
+ * file is copied into `filesDir/books` AND written to Room `books` (with MD5,
+ * size, cover and measured stats) by the normal import pipeline.
  *
- * The original book file is never modified: the output is a fresh EPUB whose
- * MD5 necessarily differs, so it lands as a separate library entry — that is
- * what makes "reopen and it still reads" hold by construction.
+ * The staging file is placed under `cacheDir/data-export` (exposed by the app's
+ * FileProvider) outside `filesDir/books`, so `AtomicBookStore.reconcile` never
+ * treats the staging copy as an orphan. Deletes only the staging copy after the
+ * import finishes; the original source file passed in is left untouched.
+ *
+ * @return null on success, or an error detail string on failure/timeout.
+ */
+internal suspend fun importEditedEpubIntoLibrary(
+    context: Context,
+    libraryViewModel: LibraryViewModel,
+    epubFile: File,
+): String? {
+    var staged: File? = null
+    return try {
+        val exportDir = File(context.cacheDir, "data-export").apply { mkdirs() }
+        val baseName = epubFile.nameWithoutExtension
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(60)
+            .ifBlank { "book" }
+        val stagedFile = File(exportDir, "$baseName-${System.currentTimeMillis()}.epub")
+        staged = stagedFile
+        withContext(Dispatchers.IO) {
+            epubFile.copyTo(stagedFile, overwrite = true)
+        }
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            stagedFile,
+        )
+
+        // Never attach to a different batch's state: wait until idle first.
+        val idleBefore = withTimeoutOrNull(60_000L) {
+            libraryViewModel.importState.first { it !is ImportState.Running }
+        } ?: return "Timed out waiting for the previous import to finish"
+
+        // Launch on Main. viewModelScope uses Main.immediate, so importFiles sets
+        // state to a fresh Running instance before returning on Main.
+        withContext(Dispatchers.Main.immediate) {
+            libraryViewModel.importFiles(listOf(uri))
+        }
+
+        // Match a state instance emitted strictly after our call (all Running /
+        // Finished emissions allocate fresh data instances), avoiding stale
+        // Finished values from an earlier import.
+        val terminal = withTimeoutOrNull(300_000L) {
+            libraryViewModel.importState.first { state ->
+                state !== idleBefore && (state is ImportState.Finished || state is ImportState.Idle)
+            }
+        } ?: return "Import timed out"
+
+        when (terminal) {
+            is ImportState.Finished -> {
+                if (terminal.error == null && (terminal.imported > 0 || terminal.overwritten > 0)) {
+                    null
+                } else {
+                    terminal.error
+                        ?: terminal.failures.firstOrNull()?.reason
+                        ?: "Import produced no new book"
+                }
+            }
+            else -> "Import was interrupted"
+        }
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        t.message ?: t.javaClass.simpleName
+    } finally {
+        staged?.delete()
+    }
+}
+
+/**
+ * Chapter editor route (ShellNav.CHAPTER_EDITOR):
+ * - when opened from a chapter with [initialText] present, edits that text and
+ *   saves it as a NEW EPUB imported into Room (original file never modified);
+ * - when opened from Settings with an empty holder, shows a friendly hint and
+ *   lets the user type a new book title + text manually, then saves it as a new
+ *   EPUB into the library.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,15 +142,23 @@ fun ChapterEditorRoute(
     bookTitle: String,
     initialText: String,
     onBack: () -> Unit,
+    libraryViewModel: LibraryViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val defaultTitle = remember(bookTitle) { defaultEditedBookTitle(bookTitle) }
+    var bookNameInput by remember { mutableStateOf(defaultTitle) }
     var text by remember { mutableStateOf(initialText) }
     var saving by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
+    var saveFailed by remember { mutableStateOf(false) }
+
+    val savedOkLabel = t("Saved as a new book on your bookshelf (original book unchanged)")
+    val saveFailedLabel = t("Save failed")
+    val untitledLabel = t("Untitled")
+    val holderEmpty = initialText.isBlank()
 
     // 拆分预览：与保存时的切分完全一致（同一 ChapterSplitter + 用户正则）。
-    // t() 是 Composable：remember 的计算块里只算原始标题，本地化在组合层做。
     val parserRegex = TxtChapterRules(context).parserRegex
     val splitRawTitles = remember(text, parserRegex) {
         ChapterSplitter.split(
@@ -76,65 +166,44 @@ fun ChapterEditorRoute(
             ChapterSplitter.Options(parserRegex = parserRegex),
         ).map { it.title }
     }
-    val splitTitles = splitRawTitles.map { it.ifEmpty { "Untitled" } }
+    val splitTitles = splitRawTitles.map { it.ifEmpty { untitledLabel } }
 
     fun save() {
-        if (saving || text.isBlank()) return
+        if (!canSaveEditedBook(bookNameInput, text, saving)) return
         saving = true
         scope.launch {
-            // t() 是 Composable，不能进 try-catch：保存的是原始串/键，本地化
-            // 在组合层完成。
-            var outcomeText: String? = null
-            var failureKey: String? = null
+            var errorDetail: String? = null
+            var outFile: File? = null
             try {
-                val out = File(
-                    context.cacheDir,
-                    "repack-${System.currentTimeMillis()}.epub",
-                )
-                withContext(Dispatchers.IO) {
-                    EpubWriter.write(
-                        out,
-                        title = "$bookTitle (edited)",
-                        author = null,
-                        chapters = splitTitles.mapIndexed { i, title ->
-                            // Titles carry the split text via Chapter.extract;
-                            // rebuild the body from the split offsets instead.
-                            EpubWriter.Chapter(title, bodyFor(text, parserRegex, i))
-                        },
-                    )
+                val cleanTitle = bookNameInput.trim()
+                val out = withContext(Dispatchers.IO) {
+                    val stagingDir = File(context.cacheDir, "chapter-editor").apply { mkdirs() }
+                    File(stagingDir, "manual-edited-${System.currentTimeMillis()}.epub").also { target ->
+                        EpubWriter.write(
+                            target,
+                            title = cleanTitle,
+                            author = null,
+                            chapters = splitTitles.mapIndexed { i, title ->
+                                EpubWriter.Chapter(title, bodyFor(text, parserRegex, i))
+                            },
+                        )
+                    }
                 }
-                val booksOut = File(context.filesDir, "books")
-                val pipeline = ImportPipeline()
-                val outcome = withContext(Dispatchers.IO) {
-                    pipeline.importBook(
-                        BookSource(
-                            name = out.name,
-                            openStream = { out.inputStream() },
-                            size = out.length(),
-                        ),
-                        booksOut,
-                    )
-                }
-                when (outcome) {
-                    is ImportOutcome.Success -> outcomeText =
-                        "Saved as a new book" + ": " + outcome.record.name.orEmpty()
-                    is ImportOutcome.Failure -> failureKey = "Save failed"
-                    else -> failureKey = "Save failed"
-                }
-                out.delete()
+                outFile = out
+                errorDetail = importEditedEpubIntoLibrary(context, libraryViewModel, out)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                failureKey = "Save failed"
-                outcomeText = e.message ?: e.javaClass.simpleName
+                errorDetail = e.message ?: e.javaClass.simpleName
             } finally {
+                outFile?.delete()
                 saving = false
-                // t() 是 Composable，不能出现在 launch/try-catch 里：这里只
-                // 存原始键/文本，本地化发生在下面的组合层。
-                savedMessage = when {
-                    outcomeText != null && failureKey == null -> "SAVED: $outcomeText"
-                    failureKey != null -> "FAILED: $failureKey" +
-                        (outcomeText?.let { ": $it" } ?: "")
-                    else -> null
-                }
+            }
+            saveFailed = errorDetail != null
+            savedMessage = if (errorDetail == null) {
+                savedOkLabel
+            } else {
+                "$saveFailedLabel: $errorDetail"
             }
         }
     }
@@ -144,7 +213,7 @@ fun ChapterEditorRoute(
             TopAppBar(
                 title = { Text(t("Chapter editor")) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, enabled = !saving) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = t("Back"))
                     }
                 },
@@ -159,9 +228,44 @@ fun ChapterEditorRoute(
                 .verticalScroll(rememberScrollState()),
         ) {
             Spacer(Modifier.height(8.dp))
+            if (holderEmpty) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            text = t("No chapter text was passed from a book. You can enter a book title and text below to create a brand-new EPUB in your library, or go back."),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = onBack, enabled = !saving) {
+                                Text(t("Back"))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+            OutlinedTextField(
+                value = bookNameInput,
+                onValueChange = {
+                    bookNameInput = it
+                    savedMessage = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text(t("Book title")) },
+            )
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it },
+                onValueChange = {
+                    text = it
+                    savedMessage = null
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(360.dp),
@@ -184,7 +288,7 @@ fun ChapterEditorRoute(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TextButton(
                     onClick = { save() },
-                    enabled = !saving && text.isNotBlank(),
+                    enabled = canSaveEditedBook(bookNameInput, text, saving),
                 ) {
                     if (saving) {
                         CircularProgressIndicator(
@@ -195,30 +299,32 @@ fun ChapterEditorRoute(
                         Text(t("Save as new book"))
                     }
                 }
-                TextButton(onClick = { text = initialText; savedMessage = null }) {
+                TextButton(
+                    onClick = {
+                        text = initialText
+                        bookNameInput = defaultTitle
+                        savedMessage = null
+                    },
+                    enabled = !saving,
+                ) {
                     Text(t("Reset"))
                 }
             }
             savedMessage?.let { message ->
-                val localized = if (message.startsWith("SAVED: ")) {
-                    t("Saved as a new book") + ": " + message.removePrefix("SAVED: ")
-                } else if (message.startsWith("FAILED: ")) {
-                    t("Save failed") + message.removePrefix("FAILED: ")
-                } else {
-                    message
-                }
                 Spacer(Modifier.height(8.dp))
-                Text(localized, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (saveFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                text = t(
-                    "Saving creates a new EPUB book in the library — the " +
-                        "original file is never modified.",
-                ),
+                text = t("Saving creates a new EPUB book in the library — the original file is never modified."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(16.dp))
         }
     }
 }

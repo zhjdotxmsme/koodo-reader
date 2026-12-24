@@ -4,6 +4,9 @@ import com.koodoreader.core.data.dao.BookmarkDao
 import com.koodoreader.core.data.dao.NoteDao
 import com.koodoreader.core.data.entity.BookmarkEntity
 import com.koodoreader.core.data.entity.NoteEntity
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +30,7 @@ class BookAnnotationsViewModel(
     suspend fun editNote(noteKey: String, content: String): NoteEntity {
         val existing = noteDao.getByKey(noteKey)
             ?: throw NoSuchElementException("note $noteKey not found")
-        val updated = existing.copy(notes = content)
+        val updated = existing.copy(notes = content.trim())
         noteDao.upsert(updated)
         return updated
     }
@@ -47,14 +50,19 @@ class BookAnnotationsViewModel(
         chapter: String? = null,
         cfi: String? = null,
         color: Long? = null,
+        chapterIndex: Long? = null,
+        percentage: String? = null,
     ): NoteEntity {
         val entity = NoteEntity(
             key = System.currentTimeMillis().toString(),
             bookKey = bookKey,
+            date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
             chapter = chapter,
+            chapterIndex = chapterIndex,
             text = excerpt,
             cfi = cfi,
-            notes = content,
+            notes = content.trim(),
+            percentage = percentage,
             color = color,
         )
         noteDao.upsert(entity)

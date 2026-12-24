@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.koodoreader.core.designsystem.SpaceTokens
 import com.koodoreader.core.designsystem.ThemeKind
 import com.koodoreader.feature.translate.FullTextTranslationMode
@@ -102,15 +103,45 @@ fun AppearanceSection(
     /** Clears the custom page colour (back to the theme's). */
     onResetCustomBackground: () -> Unit = {},
     pdfReflow: Boolean,
+    brightness: Float = -1f,
+    onBrightness: (Float) -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+        Text(
+            text = if (brightness < 0f) {
+                t("Brightness") + " · " + t("Follow system")
+            } else {
+                t("Brightness") + " · " + (brightness * 100).toInt().toString() + "%"
+            },
+            style = MaterialTheme.typography.labelLarge,
+        )
+        DebouncedSlider(
+            value = if (brightness < 0f) 1f else brightness.coerceIn(0.05f, 1f),
+            onPreview = { it },
+            onCommit = onBrightness,
+            valueRange = 0.05f..1f,
+            steps = 0,
+        )
+        Spacer(Modifier.height(SpaceTokens.xs.dp))
         if (format != ReaderFormatKind.PDF && FoliateAppearance.showInReaderSheet(useFoliate)) {
-            Text(t("Theme"), style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.height(SpaceTokens.sm.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(t("Theme"), style = MaterialTheme.typography.labelLarge)
+                TextButton(
+                    onClick = { onTheme(if (readerThemeKind == ThemeKind.NIGHT) ThemeKind.PAPER else ThemeKind.NIGHT) },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text(t("Night"), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Spacer(Modifier.height(SpaceTokens.xs.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 READER_THEME_OPTIONS.forEach { kind ->
                     val preset = kind.builtInPreset()
@@ -120,28 +151,41 @@ fun AppearanceSection(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .clickable { onTheme(kind) }
-                            .padding(SpaceTokens.sm.dp),
+                            .weight(1f)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                            .clickable { onTheme(kind) },
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
+                                .fillMaxWidth()
+                                .height(52.dp)
                                 .background(bg)
-                                .then(
-                                    if (active) Modifier.border(2.dp, fg, CircleShape) else Modifier,
+                                .border(
+                                    width = if (active) 1.5.dp else 0.5.dp,
+                                    color = if (active) MaterialTheme.colorScheme.primary else fg.copy(alpha = 0.2f),
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
                                 ),
-                        )
-                        Spacer(Modifier.height(SpaceTokens.xs.dp))
-                        Text(
-                            t(FoliateAppearance.themeLabelKey(kind)),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = t(FoliateAppearance.themeLabelKey(kind)),
+                                fontSize = 12.sp,
+                                fontWeight = if (active) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal,
+                                color = fg,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .background(if (active) fg else bg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (active) {
+                                Text("✓", fontSize = 11.sp, color = bg, maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
@@ -227,10 +271,10 @@ fun AppearanceSection(
                 // Four independent margins (a single one cannot express an
                 // edge-to-edge page). Values in dp, committed once per drag.
                 Text(t("Margin"), style = MaterialTheme.typography.titleMedium)
-                MarginSlider(t("Margin") + " · " + t("Top"), marginTop) { onMargins(it, marginRight, marginBottom, marginLeft) }
-                MarginSlider(t("Margin") + " · " + t("Right"), marginRight) { onMargins(marginTop, it, marginBottom, marginLeft) }
-                MarginSlider(t("Margin") + " · " + t("Bottom"), marginBottom) { onMargins(marginTop, marginRight, it, marginLeft) }
-                MarginSlider(t("Margin") + " · " + t("Left"), marginLeft) { onMargins(marginTop, marginRight, marginBottom, it) }
+                MarginSlider(t("Margin top"), marginTop) { onMargins(it, marginRight, marginBottom, marginLeft) }
+                MarginSlider(t("Margin right"), marginRight) { onMargins(marginTop, it, marginBottom, marginLeft) }
+                MarginSlider(t("Margin bottom"), marginBottom) { onMargins(marginTop, marginRight, it, marginLeft) }
+                MarginSlider(t("Margin left"), marginLeft) { onMargins(marginTop, marginRight, marginBottom, it) }
                 // Paragraph gap sits next to the line height: both are vertical
                 // rhythm, and it used to be buried in the Advanced tab.
                 Text(t("Paragraph spacing"), style = MaterialTheme.typography.labelLarge)
@@ -266,7 +310,26 @@ fun LayoutSection(
     state: ReaderFeatureState,
     onChange: (ReaderFeatureState) -> Unit,
 ) {
+    val headingHaptics = LocalHapticFeedback.current
     Column {
+        Text(
+            t("Heading size") + " · ${"%.2f".format(ReaderFeatureCodec.clampedHeadingScale(state))}×",
+            style = MaterialTheme.typography.titleMedium,
+        )
+        DebouncedSlider(
+            value = ReaderFeatureCodec.clampedHeadingScale(state),
+            onPreview = { raw ->
+                val snapped = ReaderFeatureCodec.snappedHeadingScale(raw)
+                if (snapped != state.headingScale) {
+                    headingHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                snapped
+            },
+            onCommit = { onChange(state.copy(headingScale = it)) },
+            valueRange = ReaderFeatureCodec.HEADING_SCALE_MIN..ReaderFeatureCodec.HEADING_SCALE_MAX,
+            steps = 13,
+        )
+        Spacer(Modifier.height(SpaceTokens.sm.dp))
         if (format != ReaderFormatKind.PDF && useFoliate) {
             Text(t("Layout"), style = MaterialTheme.typography.labelLarge)
             Row(
@@ -685,21 +748,22 @@ fun HeaderChromeSection(
 }
 
 /**
- * One of the four page margins: −40..80 dp in 5 dp steps, committed once per
- * drag (each commit re-paginates).
+ * One of the four page margins: 0..48 dp in 2 dp steps. The label prints the
+ * snapped stop value so the number always matches the thumb position.
  */
 @Composable
 private fun MarginSlider(label: String, value: Float, onChange: (Float) -> Unit) {
+    val snappedValue = ReaderFeatureCodec.snappedMargin(value)
     Text(
-        "$label · ${value.toInt()} dp",
+        "$label · ${snappedValue.toInt()} dp",
         style = MaterialTheme.typography.labelLarge,
     )
     DebouncedSlider(
-        value = value,
-        onPreview = { it },
+        value = snappedValue,
+        onPreview = { raw -> ReaderFeatureCodec.snappedMargin(raw) },
         onCommit = onChange,
         valueRange = ReaderFeatureCodec.MARGIN_MIN..ReaderFeatureCodec.MARGIN_MAX,
-        // 5 dp increments: (80 − (−40)) / 5 − 1 interior stops.
+        // 24 intervals over 0..48 dp = 2 dp steps (23 interior stops).
         steps = 23,
     )
 }

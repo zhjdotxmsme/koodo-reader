@@ -1443,7 +1443,7 @@ fun LibraryScreen(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ImportFailureSheet(
+internal fun ImportFailureSheet(
     error: String?,
     failedCount: Int,
     failures: List<ImportFailure>,
@@ -1721,7 +1721,7 @@ private fun skipReasonLabel(reason: SkipReason): String = when (reason) {
  * “试一试”实时预览归一后的比较结果。
  */
 @Composable
-private fun ImportSettingsDialog(
+internal fun ImportSettingsDialog(
     strategy: ImportStrategy,
     ignoreRules: String,
     onStrategy: (ImportStrategy) -> Unit,
@@ -1832,7 +1832,7 @@ private fun StrategyOption(
  * Running 显示进度，Failed 显示原因并可重试，Proposal 显示分组与改名清单。
  */
 @Composable
-private fun AiOrganizeDialog(
+internal fun AiOrganizeDialog(
     state: AiOrganizeState,
     onRetry: () -> Unit,
     onApply: (AiShelfOrganizer.Suggestion, Set<String>, Set<String>) -> Unit,
@@ -1979,7 +1979,7 @@ private fun CheckRow(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SortChainSheet(
+internal fun SortChainSheet(
     order: SortOrder,
     onSetPrimary: (SortField) -> Unit,
     onToggleDirection: (SortField) -> Unit,

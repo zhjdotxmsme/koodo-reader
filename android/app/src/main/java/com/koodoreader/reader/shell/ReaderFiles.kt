@@ -34,18 +34,33 @@ object ReaderFiles {
         format: String?,
         recordedPath: String?,
     ): File? {
-        val recorded = recordedPath?.takeIf { it.isNotBlank() }?.let(::File)
-        if (recorded != null && recorded.isFile) return recorded
+        val raw = recordedPath?.takeIf { it.isNotBlank() }
+        if (raw != null) {
+            val f = File(raw)
+            if (f.isFile) return f
+            // 兼容相对路径（相对 booksDir、相对 filesDir 或纯文件名）
+            File(booksDir, raw).let { if (it.isFile) return it }
+            booksDir.parentFile?.let { parent -> File(parent, raw).let { if (it.isFile) return it } }
+            File(booksDir, f.name).let { if (it.isFile) return it }
+        }
 
         val ext = (format ?: "").lowercase()
         if (ext.isNotEmpty()) {
             val conventional = File(booksDir, "$bookKey.$ext")
             if (conventional.isFile) return conventional
+            val conventionalEnc = File(booksDir, "$bookKey.$ext${BookCipher.SUFFIX}")
+            if (conventionalEnc.isFile) return conventionalEnc
         }
-        return booksDir.listFiles()
+        val top = booksDir.listFiles()
             ?.filter { it.isFile && it.name.startsWith("$bookKey.") }
             ?.sortedBy { it.name }
             ?.firstOrNull()
+        if (top != null) return top
+        // 子文件夹（「移动到文件夹」/ 外部导入的嵌套目录）兜底递归查找
+        return runCatching {
+            booksDir.walkTopDown().maxDepth(5)
+                .firstOrNull { it.isFile && it.name.startsWith("$bookKey.") }
+        }.getOrNull()
     }
 
     /** Files that remain reachable through [resolveBookFile] for database rows. */

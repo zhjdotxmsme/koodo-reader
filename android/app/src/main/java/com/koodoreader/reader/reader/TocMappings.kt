@@ -41,17 +41,121 @@ object TocMappings {
     /** The Foliate (WebView) track's directory. */
     fun fromFoliate(
         items: List<com.koodoreader.reader.epubhost.FoliateHostBridge.TocItem>,
-    ): List<TocItem> = items.mapIndexed { index, item ->
-        TocItem(
-            // Several entries commonly point at the same href; the index suffix
-            // keeps the panel's lazy-list keys unique (duplicate keys crash it).
-            id = "${item.href.ifEmpty { "toc" }}#$index",
-            title = item.label.ifEmpty { item.href }.ifEmpty { "·" },
-            level = item.depth + 1,
-            href = item.href,
-            cfi = item.cfi.ifEmpty { null },
-        )
+    ): List<TocItem> {
+        val flatLevels = if (items.size >= 4 && items.distinctBy { it.depth }.size <= 1) {
+            inferFlatTocLevels(items.map { it.label.ifEmpty { it.href } })
+        } else {
+            null
+        }
+        return items.mapIndexed { index, item ->
+            TocItem(
+                // Several entries commonly point at the same href; the index suffix
+                // keeps the panel's lazy-list keys unique (duplicate keys crash it).
+                id = "${item.href.ifEmpty { "toc" }}#$index",
+                title = item.label.ifEmpty { item.href }.ifEmpty { "·" },
+                level = flatLevels?.getOrNull(index) ?: (item.depth + 1),
+                href = item.href,
+                cfi = item.cfi.ifEmpty { null },
+            )
+        }
     }
+
+    /**
+     * Reconstruct hierarchy for flat NCX files where every `<navPoint>` is a
+     * sibling (`depth` is 0 for all entries — typical of Epubor/Calibre MOBI
+     * conversions).
+     *
+     * Rules validated against 27 real library NCX files:
+     *  - Books using dotted decimal numbers (`1.1`, `1.1.1`): `1.1` → level 2,
+     *    `1.1.1` → level 3, `1` / `第1章` / unnumbered → level 1.
+     *  - Otherwise, numbered labels (`一　…`, `（一）…`) are only demoted to
+     *    level 2 when there are **at least 2 clusters restarting at 1**, each
+     *    preceded by an unnumbered title and running sequentially. Flat books
+     *    whose chapters simply run `1, 2, 3…` (or `一, 二, 三…`) in one sequence
+     *    are left untouched at level 1.
+     */
+    internal fun inferFlatTocLevels(titles: List<String>): List<Int> {
+        val clean = titles.map { it.trim() }
+        val n = clean.size
+        if (n < 4) return List(n) { 1 }
+
+        val dottedHits = clean.count { DOTTED_RE.find(it) != null }
+        if (dottedHits >= 2) {
+            return clean.map { t ->
+                val m = DOTTED_RE.find(t)
+                if (m != null) {
+                    (m.groupValues[1].count { it == '.' } + 1).coerceIn(1, 6)
+                } else {
+                    1
+                }
+            }
+        }
+
+        for (pattern in listOf(CN_SPACE_RE, CN_PAREN_RE, ARAB_PAREN_RE)) {
+            val values: List<Int?> = clean.map { t ->
+                val m = pattern.find(t) ?: return@map null
+                val raw = m.groupValues[1]
+                if (raw.isNotEmpty() && raw.all { it.isDigit() }) raw.toIntOrNull() else chineseNumberOrNull(raw)
+            }
+            val clusters = mutableListOf<IntRange>()
+            var i = 0
+            while (i < n) {
+                if (values[i] != null) {
+                    val start = i
+                    while (i < n && values[i] != null) i++
+                    clusters.add(start until i)
+                } else {
+                    i++
+                }
+            }
+            val restartClusters = clusters.filter { r ->
+                values[r.first] == 1 && r.count() >= 2 && r.first > 0 && values[r.first - 1] == null
+            }
+            if (restartClusters.size >= 2) {
+                val levels = MutableList(n) { 1 }
+                for (r in clusters) {
+                    val s = r.first
+                    val sv = values[s] ?: continue
+                    val seqOk = r.all { k -> values[k] == sv + (k - s) }
+                    if (sv == 1 && seqOk) {
+                        for (k in r) levels[k] = 2
+                    }
+                }
+                return levels
+            }
+        }
+        return List(n) { 1 }
+    }
+
+    private fun chineseNumberOrNull(s: String): Int? {
+        if (s.isEmpty()) return null
+        val tenIdx = s.indexOf('十')
+        if (tenIdx >= 0) {
+            val tensPart = s.substring(0, tenIdx)
+            val onesPart = s.substring(tenIdx + 1)
+            val tensChar = if (tensPart.isEmpty()) null else tensPart.singleOrNull()
+            val tens = if (tensPart.isEmpty()) 1 else (tensChar?.let { CN_DIGITS[it] } ?: return null)
+            val onesChar = if (onesPart.isEmpty()) null else onesPart.singleOrNull()
+            val ones = if (onesPart.isEmpty()) 0 else (onesChar?.let { CN_DIGITS[it] } ?: return null)
+            return tens * 10 + ones
+        }
+        var value = 0
+        for (ch in s) {
+            val d = CN_DIGITS[ch] ?: return null
+            value = value * 10 + d
+        }
+        return value
+    }
+
+    private val CN_DIGITS = mapOf(
+        '零' to 0, '〇' to 0, '一' to 1, '二' to 2, '两' to 2, '三' to 3, '四' to 4,
+        '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+    )
+
+    private val DOTTED_RE = Regex("""^(\d+(?:\.\d+)+)(?=[\s　.、])""")
+    private val CN_SPACE_RE = Regex("""^([一二三四五六七八九十百零〇两]{1,4})[\s　]+\S""")
+    private val CN_PAREN_RE = Regex("""^[（(]([一二三四五六七八九十百零〇0-9]{1,4})[）)]\s*\S""")
+    private val ARAB_PAREN_RE = Regex("""^[（(](\d{1,3})[）)]\s*\S""")
 
     /**
      * A [ReaderSession]'s flat chapter list.

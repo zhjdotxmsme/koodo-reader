@@ -5,6 +5,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import com.koodoreader.core.designsystem.ColorTokens
+import com.koodoreader.core.designsystem.ShellColorPalette
 
 /**
  * Binds [ColorTokens] (plain `Long` ARGB values, pure JVM) to Compose's
@@ -89,3 +90,7 @@ fun koodoDarkScheme(t: ColorTokens = ColorTokens.DARK): ColorScheme = darkColorS
 /** Pick the shell scheme for the given mode. */
 fun koodoScheme(darkTheme: Boolean): ColorScheme =
     if (darkTheme) koodoDarkScheme() else koodoLightScheme()
+
+/** Pick a user-selected shell accent palette ([ShellColorPalette]). */
+fun koodoScheme(darkTheme: Boolean, palette: ShellColorPalette): ColorScheme =
+    if (darkTheme) koodoDarkScheme(palette.tokens(true)) else koodoLightScheme(palette.tokens(false))

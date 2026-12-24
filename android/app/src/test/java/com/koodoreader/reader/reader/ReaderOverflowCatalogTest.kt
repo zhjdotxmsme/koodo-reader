@@ -14,6 +14,7 @@ class ReaderOverflowCatalogTest {
                 ReaderOverflowActionId.ZOOM_IN,
                 ReaderOverflowActionId.OCR,
                 ReaderOverflowActionId.SHARE,
+                ReaderOverflowActionId.BOOKMARK,
                 ReaderOverflowActionId.READING_OPTIONS,
                 ReaderOverflowActionId.NOTES,
                 // P1-5: manual sync lives at the end of both menus.

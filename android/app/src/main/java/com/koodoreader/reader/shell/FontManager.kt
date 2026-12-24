@@ -83,6 +83,9 @@ object FontManager {
             return null
         }
 
+        // Evict stale cache entry when re-importing over an existing font file.
+        synchronized(lru) { lru.remove(dest.absolutePath) }
+
         // Fail fast on unloadable fonts: keep the catalog clean.
         if (typefaceForFile(dest) == null) {
             dest.delete()
@@ -99,7 +102,19 @@ object FontManager {
 
     fun deleteCustom(context: Context, key: String) {
         val dir = File(context.filesDir, NativeFontKeys.FONT_DIR)
-        dir.listFiles()?.forEach { f -> if (f.nameWithoutExtension == key) f.delete() }
+        val deletedPaths = ArrayList<String>()
+        dir.listFiles()?.forEach { f ->
+            if (f.nameWithoutExtension == key) {
+                deletedPaths.add(f.absolutePath)
+                synchronized(lru) { lru.remove(f.absolutePath) }
+                f.delete()
+            }
+        }
+        val keyPrefix = File(dir, "$key.").absolutePath
+        synchronized(lru) {
+            val staleKeys = lru.keys.filter { path -> path in deletedPaths || path.startsWith(keyPrefix) }
+            staleKeys.forEach { lru.remove(it) }
+        }
         FontPrefs.get(context).removeFont(key)
     }
 

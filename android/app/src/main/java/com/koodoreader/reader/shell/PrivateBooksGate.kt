@@ -23,6 +23,11 @@ import androidx.fragment.app.FragmentActivity
  */
 class PrivateBooksGate(private val prefs: LibraryPrefs) {
 
+    private val _unlockedFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** Reactive session unlock state so every screen reacts to lock/unlock. */
+    val unlockedFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _unlockedFlow
+
     /** Whether the session has been unlocked (process-scoped, resets on kill). */
     @Volatile
     var unlocked: Boolean = false
@@ -30,6 +35,13 @@ class PrivateBooksGate(private val prefs: LibraryPrefs) {
 
     fun lock() {
         unlocked = false
+        _unlockedFlow.value = false
+    }
+
+    /** Explicitly grant session unlock when device has no biometric/credential enrolled. */
+    fun grantSessionUnlock() {
+        unlocked = true
+        _unlockedFlow.value = true
     }
 
     /** Device has any biometric/credential authenticator enrolled. */
@@ -59,6 +71,7 @@ class PrivateBooksGate(private val prefs: LibraryPrefs) {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     unlocked = true
+                    _unlockedFlow.value = true
                     onResult(true)
                 }
 

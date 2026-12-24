@@ -66,6 +66,8 @@ data class ReaderFeatureState(
     val fullTextTranslationMode: String = "",
     /** Which of the four P0-7 shapes the annotation popup wears. */
     val annotationPopupStyle: String = com.koodoreader.engine.annotate.AnnotationPopupStyle.CLASSIC.key,
+    /** Heading font-size multiplier relative to default heading ladder (1f = default). */
+    val headingScale: Float = 1f,
 )
 
 object ReaderFeatureCodec {
@@ -99,6 +101,9 @@ object ReaderFeatureCodec {
     const val KEY_CUSTOM_BACKGROUND = "customBackgroundArgb"
     const val KEY_FULL_TEXT_TRANSLATION = "fullTextTranslationMode"
     const val KEY_ANNOTATION_POPUP_STYLE = "annotationPopupStyle"
+    const val KEY_HEADING_SCALE = "headingScale"
+    const val HEADING_SCALE_MIN = 0.8f
+    const val HEADING_SCALE_MAX = 1.5f
 
     const val ORIENTATION_SYSTEM = "system"
     const val ORIENTATION_PORTRAIT = "portrait"
@@ -118,8 +123,8 @@ object ReaderFeatureCodec {
     const val LETTER_SPACING_MIN = CjkTypography.LETTER_SPACING_MIN_SP
     const val LETTER_SPACING_MAX = 0.1f
     const val LETTER_SPACING_STEP = 0.01f
-    const val MARGIN_MIN = -40f
-    const val MARGIN_MAX = 80f
+    const val MARGIN_MIN = 0f
+    const val MARGIN_MAX = 48f
     const val SPEED_WPM_MIN = 100
     const val SPEED_WPM_MAX = 900
     const val SPEED_WPM_DEFAULT = 300
@@ -128,7 +133,7 @@ object ReaderFeatureCodec {
         fontScale = floatOf(map[KEY_FONT_SCALE], 1.0f),
         lineHeightRatio = floatOf(map[KEY_LINE_HEIGHT], 1.6f),
         letterSpacingSp = floatOf(map[KEY_LETTER_SPACING], 0f),
-        marginHorizontalPx = floatOf(map[KEY_MARGIN], 0f),
+        marginHorizontalPx = floatOf(map[KEY_MARGIN], 0f).coerceIn(0f, 48f),
         bionic = boolOf(map[KEY_BIONIC]),
         ruler = boolOf(map[KEY_RULER]),
         rulerLineHeight = floatOf(map[KEY_RULER_LINES], 3f),
@@ -158,6 +163,7 @@ object ReaderFeatureCodec {
         fullTextTranslationMode = fullTextModeOf(map[KEY_FULL_TEXT_TRANSLATION]),
         annotationPopupStyle = com.koodoreader.engine.annotate.AnnotationPopupStyle
             .fromKey(map[KEY_ANNOTATION_POPUP_STYLE]).key,
+        headingScale = floatOf(map[KEY_HEADING_SCALE], 1f).coerceIn(HEADING_SCALE_MIN, HEADING_SCALE_MAX),
     )
 
     fun toMap(state: ReaderFeatureState): Map<String, String> = mapOf(
@@ -191,6 +197,7 @@ object ReaderFeatureCodec {
         KEY_FULL_TEXT_TRANSLATION to fullTextModeOf(state.fullTextTranslationMode),
         KEY_ANNOTATION_POPUP_STYLE to com.koodoreader.engine.annotate.AnnotationPopupStyle
             .fromKey(state.annotationPopupStyle).key,
+        KEY_HEADING_SCALE to state.headingScale.coerceIn(HEADING_SCALE_MIN, HEADING_SCALE_MAX).toString(),
     )
 
     /**
@@ -274,7 +281,19 @@ object ReaderFeatureCodec {
         // A real newline between rule blocks. The previous "\\n" wrote a
         // literal backslash-n into the stylesheet whenever custom CSS was
         // enabled — a stray token between rules that WebKit swallows at best.
-        return listOf(base, custom).filter { it.isNotEmpty() }.joinToString("\n")
+        val hs = state.headingScale.coerceIn(HEADING_SCALE_MIN, HEADING_SCALE_MAX)
+        val headingCss = if (hs != 1f) {
+            // Relative em ladder (matches typical h1=1.45, h2=1.28, h3=1.15) scaled by user factor.
+            val e1 = cssPx(1.45f * hs)
+            val e2 = cssPx(1.28f * hs)
+            val e3 = cssPx(1.14f * hs)
+            val e4 = cssPx(1.06f * hs)
+            "h1 { font-size: ${e1}em !important; }\n" +
+                "h2 { font-size: ${e2}em !important; }\n" +
+                "h3 { font-size: ${e3}em !important; }\n" +
+                "h4, h5, h6 { font-size: ${e4}em !important; }"
+        } else ""
+        return listOf(base, headingCss, custom).filter { it.isNotEmpty() }.joinToString("\n")
     }
 
     fun fontSizePx(state: ReaderFeatureState): Float =
@@ -337,8 +356,18 @@ object ReaderFeatureCodec {
         return px / FONT_SIZE_DEFAULT
     }
 
+    fun clampedHeadingScale(state: ReaderFeatureState): Float =
+        state.headingScale.coerceIn(HEADING_SCALE_MIN, HEADING_SCALE_MAX)
+
+    fun snappedHeadingScale(value: Float): Float =
+        ((value.coerceIn(HEADING_SCALE_MIN, HEADING_SCALE_MAX) * 20).roundToInt() / 20f)
+
     fun clampedMargin(state: ReaderFeatureState): Float =
         state.marginHorizontalPx.coerceIn(MARGIN_MIN, MARGIN_MAX)
+
+    /** Snap a margin (dp) onto the 2dp discrete slider grid. */
+    fun snappedMargin(value: Float): Float =
+        ((value.coerceIn(MARGIN_MIN, MARGIN_MAX)) / 2f).roundToInt().toFloat().times(2f).coerceIn(MARGIN_MIN, MARGIN_MAX)
 
     fun clampedWpm(state: ReaderFeatureState): Int =
         state.speedWpm.coerceIn(SPEED_WPM_MIN, SPEED_WPM_MAX)

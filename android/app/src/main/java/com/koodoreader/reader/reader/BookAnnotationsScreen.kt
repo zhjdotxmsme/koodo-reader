@@ -68,18 +68,15 @@ fun BookAnnotationsScreen(
         )
     }
 
-    when {
-        loading -> CircularProgressIndicator(modifier = Modifier.padding(SpaceTokens.md.dp))
-        error != null -> Column(modifier = Modifier.padding(SpaceTokens.md.dp)) {
+    if (loading) {
+        CircularProgressIndicator(modifier = Modifier.padding(SpaceTokens.md.dp))
+    } else if (error != null) {
+        Column(modifier = Modifier.padding(SpaceTokens.md.dp)) {
             Text(error, color = MaterialTheme.colorScheme.error)
             TextButton(onClick = onRetry, modifier = Modifier.koodoPressScale()) { Text(t("Retry")) }
         }
-        notes.isEmpty() && bookmarks.isEmpty() -> Text(
-            t("No notes yet"),
-            modifier = Modifier.padding(SpaceTokens.md.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        else -> Column {
+    } else {
+        Column {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(
                     horizontal = SpaceTokens.LIST_ITEM_HORIZONTAL.dp,
@@ -93,6 +90,13 @@ fun BookAnnotationsScreen(
                     Text(t("Note"))
                 }
             }
+            if (notes.isEmpty() && bookmarks.isEmpty()) {
+                Text(
+                    t("No notes yet"),
+                    modifier = Modifier.padding(SpaceTokens.md.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
             LazyColumn(
                 contentPadding = PaddingValues(bottom = SpaceTokens.md.dp),
                 verticalArrangement = Arrangement.spacedBy(SpaceTokens.GROUP_GAP.dp),
@@ -194,6 +198,7 @@ fun BookAnnotationsScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -206,6 +211,10 @@ fun BookAnnotationsScreen(
                     value = newNoteDraft,
                     onValueChange = { newNoteDraft = it },
                     modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
+                    minLines = 4,
+                    maxLines = 10,
+                    label = { Text(t("Note")) },
                 )
             },
             confirmButton = {
@@ -214,6 +223,7 @@ fun BookAnnotationsScreen(
                         onAddNote(newNoteDraft.trim())
                         addingNote = false
                     },
+                    enabled = newNoteDraft.isNotBlank(),
                     modifier = Modifier.koodoPressScale(),
                 ) { Text(t("Confirm")) }
             },
@@ -241,6 +251,10 @@ fun BookAnnotationsScreen(
                         value = draft,
                         onValueChange = { draft = it },
                         modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        minLines = 4,
+                        maxLines = 10,
+                        label = { Text(t("Note")) },
                     )
                 }
             },
@@ -250,6 +264,7 @@ fun BookAnnotationsScreen(
                         onEditNote(note, draft)
                         editing = null
                     },
+                    enabled = draft.isNotBlank(),
                     modifier = Modifier.koodoPressScale(),
                 ) { Text(t("Confirm")) }
             },

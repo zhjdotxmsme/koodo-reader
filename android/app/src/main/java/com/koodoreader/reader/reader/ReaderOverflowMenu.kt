@@ -35,6 +35,12 @@ enum class ReaderOverflowActionId {
 
     /** Opens the chapter editor (native text track, D-EDIT-03). Not in the catalog. */
     EDIT_CHAPTER,
+
+    /** Full-book illustration gallery (Foliate track). */
+    BOOK_IMAGES,
+
+    /** Text replacement & keyword highlight rules sheet. */
+    TEXT_RULES,
 }
 
 data class ReaderOverflowItem(
@@ -69,6 +75,7 @@ object ReaderOverflowCatalog {
         ReaderOverflowActionId.ZOOM_IN,
         ReaderOverflowActionId.OCR,
         ReaderOverflowActionId.SHARE,
+        ReaderOverflowActionId.BOOKMARK,
         ReaderOverflowActionId.READING_OPTIONS,
         ReaderOverflowActionId.NOTES,
         ReaderOverflowActionId.SYNC_NOW,
@@ -88,6 +95,7 @@ object ReaderOverflowItems {
         onAskAi: () -> Unit,
         onSyncNow: () -> Unit = {},
         onCommitFeatures: (ReaderFeatureState) -> Unit,
+        isBookmarked: Boolean = false,
     ): List<ReaderOverflowItem> {
         val handlers = mapOf(
             ReaderOverflowActionId.READING_OPTIONS to ReaderOverflowItem(
@@ -98,7 +106,7 @@ object ReaderOverflowItems {
             ),
             ReaderOverflowActionId.BOOKMARK to ReaderOverflowItem(
                 ReaderOverflowActionId.BOOKMARK,
-                t("Bookmark"),
+                if (isBookmarked) t("Bookmark (tap to remove)") else t("Bookmark"),
                 onClick = onBookmark,
             ),
             ReaderOverflowActionId.NOTES to ReaderOverflowItem(
@@ -163,6 +171,8 @@ object ReaderOverflowItems {
         onReadingOptions: () -> Unit,
         onNotes: () -> Unit,
         onSyncNow: () -> Unit = {},
+        onBookmark: () -> Unit = {},
+        isBookmarked: Boolean = false,
     ): List<ReaderOverflowItem> {
         val handlers = mapOf(
             ReaderOverflowActionId.ZOOM_OUT to ReaderOverflowItem(
@@ -185,6 +195,11 @@ object ReaderOverflowItems {
                 t("Share"),
                 enabled = !exporting,
                 onClick = onShare,
+            ),
+            ReaderOverflowActionId.BOOKMARK to ReaderOverflowItem(
+                ReaderOverflowActionId.BOOKMARK,
+                if (isBookmarked) t("Bookmark (tap to remove)") else t("Bookmark"),
+                onClick = onBookmark,
             ),
             ReaderOverflowActionId.READING_OPTIONS to ReaderOverflowItem(
                 ReaderOverflowActionId.READING_OPTIONS,

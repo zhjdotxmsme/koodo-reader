@@ -85,7 +85,9 @@ class ComicViewerActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalI18n provides i18n) {
                 val appMode by appearance.appThemeModeFlow.collectAsStateWithLifecycle()
-                KoodoTheme(darkTheme = appMode.darkThemeOf(isSystemInDarkTheme())) {
+                val accentPalette by appearance.accentPaletteFlow.collectAsStateWithLifecycle()
+                androidx.compose.runtime.DisposableEffect(appearance) { onDispose { appearance.close() } }
+                KoodoTheme(darkTheme = appMode.darkThemeOf(isSystemInDarkTheme()), palette = accentPalette, applyToWindow = true) {
                     Surface(modifier = Modifier.fillMaxSize()) {
                         ComicViewerScreen(file) { finish() }
                     }

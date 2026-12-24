@@ -110,3 +110,45 @@ function escapeReplacement(replacement, isRegex) {
     if (isRegex) return replacement.replace(/\\/g, '\\\\');
     return replacement.replace(/\\/g, '\\\\').replace(/\$/g, '$$');
 }
+
+/**
+ * Pure index-span finder for highlight rules (never touches DOM / CFI offsets).
+ * @param {string} text
+ * @param {string} pattern
+ * @param {boolean} isRegex
+ * @returns {Array<[number, number]>}
+ */
+export function findHighlightSpansInText(text, pattern, isRegex) {
+    const src = String(text || '');
+    const pat = String(pattern || '');
+    if (!src || !pat) return [];
+    const regex = compilePattern(pat, isRegex);
+    if (!regex) return [];
+    regex.lastIndex = 0;
+    const spans = [];
+    let m;
+    let guard = 0;
+    while ((m = regex.exec(src)) !== null && guard < 10000) {
+        guard++;
+        const start = m.index;
+        const end = start + m[0].length;
+        if (end > start) spans.push([start, end]);
+        if (m[0].length === 0) regex.lastIndex++;
+    }
+    return spans;
+}
+
+/** Extract enabled highlight rules from wire JSON (supports desktop envelopes). */
+export function highlightRules(json) {
+    return parseRules(json).filter((r) => r && ruleType(r) === 'highlight' && r.enabled !== false && String(r.pattern || ''));
+}
+
+const DEFAULT_HL_COLORS = ['#ffe58f', '#b7f0b1', '#ffc7d9', '#bde0fe', '#e3d3ff'];
+
+/** Sanitize a highlight colour string so it can never inject CSS. */
+export function highlightRuleColor(rule, index) {
+    const raw = String((rule && rule.highlightColor) || '').trim();
+    if (/^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(raw)) return raw;
+    if (/^rgba?\([0-9.,\s%]+\)$/.test(raw)) return raw;
+    return DEFAULT_HL_COLORS[Math.abs(Number(index) || 0) % DEFAULT_HL_COLORS.length];
+}

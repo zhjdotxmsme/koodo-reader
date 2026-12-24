@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.koodoreader.core.designsystem.ThemeKind
 import com.koodoreader.core.designsystem.ThemeSpec
+import com.koodoreader.core.designsystem.ShellColorPalette
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +69,9 @@ class ShellAppearancePrefs(context: Context) {
     private val modeChanges = MutableStateFlow(parseAppThemeMode(sp.getString(KEY_APP_THEME_MODE, null)))
     private val readerThemeChanges = MutableStateFlow(parseReaderThemeKind(sp.getString(KEY_READER_THEME, null)))
     private val followsAppChanges = MutableStateFlow(sp.getBoolean(KEY_READER_THEME_FOLLOWS_APP, true))
+    private val accentPaletteChanges = MutableStateFlow(
+        ShellColorPalette.fromNameOrDefault(sp.getString(KEY_ACCENT_PALETTE, null)),
+    )
 
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         when (key) {
@@ -76,6 +80,8 @@ class ShellAppearancePrefs(context: Context) {
                 parseReaderThemeKind(prefs.getString(KEY_READER_THEME, null))
             KEY_READER_THEME_FOLLOWS_APP ->
                 followsAppChanges.value = prefs.getBoolean(KEY_READER_THEME_FOLLOWS_APP, true)
+            KEY_ACCENT_PALETTE -> accentPaletteChanges.value =
+                ShellColorPalette.fromNameOrDefault(prefs.getString(KEY_ACCENT_PALETTE, null))
         }
     }
 
@@ -114,11 +120,19 @@ class ShellAppearancePrefs(context: Context) {
         sp.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
+    /** Shell accent palette (「主题配色」), Reeden purple by default. */
+    val accentPaletteFlow: StateFlow<ShellColorPalette> = accentPaletteChanges.asStateFlow()
+
+    var accentPalette: ShellColorPalette
+        get() = accentPaletteChanges.value
+        set(value) = sp.edit().putString(KEY_ACCENT_PALETTE, value.name).apply()
+
     companion object {
         const val FILE_NAME = "shell_appearance"
         const val KEY_APP_THEME_MODE = "appThemeMode"
         const val KEY_READER_THEME = "readerThemeKind"
         const val KEY_READER_THEME_FOLLOWS_APP = "readerThemeFollowsApp"
+        const val KEY_ACCENT_PALETTE = "accentPalette"
 
         /**
          * One-shot synchronous read for `attachBaseContext`, which runs before

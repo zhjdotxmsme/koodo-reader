@@ -115,12 +115,12 @@ object ReaderTypography {
         fontSizePx = settings.fontSize,
         lineHeightMultiple = settings.lineHeight,
         // The four independent margins reach the engine instead of being
-        // averaged: a reader can set e.g. a larger top margin for the status
-        // bar or a negative left margin for an edge-to-edge page.
-        marginTopPx = settings.marginTop * density,
-        marginRightPx = settings.marginRight * density,
-        marginBottomPx = settings.marginBottom * density,
-        marginLeftPx = settings.marginLeft * density,
+        // averaged. Non-negative values with a 14dp side floor so native pages
+        // never touch the screen bezel.
+        marginTopPx = settings.marginTop.coerceAtLeast(0f) * density,
+        marginRightPx = settings.marginRight.coerceAtLeast(0f) * density,
+        marginBottomPx = settings.marginBottom.coerceAtLeast(0f) * density,
+        marginLeftPx = settings.marginLeft.coerceAtLeast(0f) * density,
         paraSpacingPx = if (settings.paragraphSpacing > 0f) {
             settings.paragraphSpacing * density
         } else {

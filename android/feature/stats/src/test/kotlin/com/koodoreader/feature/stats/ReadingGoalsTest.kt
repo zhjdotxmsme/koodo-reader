@@ -229,4 +229,36 @@ class ManualStatsTest {
         repo.remove(entry.key)
         assertEquals(0, store.size())
     }
+
+    @Test
+    fun `words-only entry with zero seconds is accepted`() = runBlocking {
+        val validated = ManualStatEntry.validate("2026-12-07", 0L, 2500L, nowMillis = now)
+        assertTrue(validated.isSuccess)
+        val entry = repo.add(day = "2026-12-07", seconds = 0L, words = 2500L, nowMillis = now)
+        assertEquals(0L, entry.seconds)
+        assertEquals(2500L, entry.words)
+        assertEquals(1, store.size())
+    }
+
+    @Test
+    fun `zero seconds only rejected when words are not positive`() {
+        fun errorOf(seconds: Long, words: Long): String =
+            ManualStatEntry.validate("2026-12-07", seconds, words, nowMillis = 0L)
+                .exceptionOrNull()?.message.orEmpty()
+
+        assertEquals(ManualEntryError.INVALID_SECONDS.name, errorOf(0L, 0L))
+        assertEquals(ManualEntryError.INVALID_SECONDS.name, errorOf(-1L, 500L))
+        assertEquals(ManualEntryError.INVALID_SECONDS.name, errorOf(-60L, 0L))
+        assertEquals(ManualEntryError.INVALID_WORDS.name, errorOf(0L, -10L))
+        assertTrue(ManualStatEntry.validate("2026-12-07", 1L, 0L, nowMillis = 0L).isSuccess)
+        assertTrue(ManualStatEntry.validate("2026-12-07", 0L, 1L, nowMillis = 0L).isSuccess)
+    }
+
+    @Test
+    fun `rapid adds in the same millisecond never overwrite each other`() = runBlocking {
+        val a = repo.add(day = "2026-12-07", seconds = 0L, words = 100L, nowMillis = now)
+        val b = repo.add(day = "2026-12-07", seconds = 120L, words = 0L, nowMillis = now)
+        assertTrue(a.key != b.key)
+        assertEquals(2, store.size())
+    }
 }

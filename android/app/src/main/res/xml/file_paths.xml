@@ -18,4 +18,8 @@
     <cache-path
         name="data-export"
         path="data-export/" />
+    <!-- Selection quote-card PNG shares (cacheDir/quote-card). -->
+    <cache-path
+        name="quote-card"
+        path="quote-card/" />
 </paths>

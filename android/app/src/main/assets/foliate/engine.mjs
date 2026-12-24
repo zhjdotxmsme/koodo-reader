@@ -18,7 +18,7 @@
 //   reAnchorHighlights(items) -> { anchored, reanchored: [{old,cfi}], failed }
 //   close()               -> void
 
-import { parseRules, applyRulesToHtml } from './text-rules.mjs';
+import { parseRules, applyRulesToHtml, findHighlightSpansInText, highlightRules, highlightRuleColor } from './text-rules.mjs';
 import { takeSafe, wordRangeOffsetsAt } from './text-boundaries.mjs';
 import { decodeTextBuffer } from './text-decode.mjs';
 
@@ -55,17 +55,20 @@ export function selectionRangeIsUsable(range) {
 /**
  * Spine index encoded in an EPUB CFI.
  *
- * Both point and range CFIs carry the first content-document step right after
- * the `!`: an even element step `/N`, where the spine index is `N / 2 - 1`.
- * Returns null for anything that does not match (MOBI packdir CFIs, garbage),
- * so callers treat the CFI as unlocatable rather than guessing a section.
+ * The spine itemref step is the step BEFORE the `!` indirection (`/6/<step>!...`),
+ * not the first element step inside the content document after `!`.
+ * Returns null for anything without an even spine step (garbage / no indir).
  */
 export function spineIndexOf(cfi) {
-    const m = /!\/([0-9]+)/.exec(String(cfi || ''));
+    const s = String(cfi || '');
+    const bang = s.indexOf('!');
+    if (bang < 0) return null;
+    const beforeBang = s.slice(0, bang);
+    const m = beforeBang.match(/\/([0-9]+)(?:\[[^\]]*\])?$/);
     if (!m) return null;
     const step = Number(m[1]);
     if (!step || step % 2) return null;
-    const index = step / 2 - 1;
+    const index = Math.floor(step / 2) - 1;
     return index >= 0 ? index : null;
 }
 
@@ -491,6 +494,39 @@ function cssColor(value, fallback) {
 }
 
 /**
+ * Four independent paginator margin-* values in CSS px (= dp inside WebView).
+ *
+ * Foliate's paginator puts `#header` and `#footer` inside grid rows whose
+ * heights are `var(--_margin-top)` and `var(--_margin-bottom)`. Setting them to
+ * 0 collapses the header onto the first body line, so reflowable pages always
+ * reserve a 48px header/footer band plus the non-negative user extra margin.
+ */
+export function paginatorMarginAttrs(appearance, isFixedLayout) {
+    const o = appearance || {};
+    const toInt = (v, fallback) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.round(n) : fallback;
+    };
+    if (isFixedLayout) {
+        const m = Math.max(0, toInt(o.marginPx, 0));
+        return { top: m + 'px', right: m + 'px', bottom: m + 'px', left: m + 'px' };
+    }
+    // Exact margins: the Compose reader header/footer live in their own bands
+    // OUTSIDE the WebView, so paginator margin-* are pure CSS px offsets from
+    // the WebView edges (0 = flush to the screen edge / header band).
+    const top = Math.max(0, toInt(o.marginTopPx, 4));
+    const right = Math.max(0, toInt(o.marginRightPx, 6));
+    const bottom = Math.max(0, toInt(o.marginBottomPx, 4));
+    const left = Math.max(0, toInt(o.marginLeftPx, 6));
+    return {
+        top: top + 'px',
+        right: right + 'px',
+        bottom: bottom + 'px',
+        left: left + 'px',
+    };
+}
+
+/**
  * Theme CSS injected into each chapter iframe via renderer.setStyles.
  * Book-authored colours on p/div/span otherwise beat html/body rules.
  */
@@ -512,6 +548,9 @@ export function appearanceCss(opts) {
         + ' }';
     // A fixed-layout book keeps its own page background and its own text
     // colours: the theme is not applied to it at all.
+    // Reflowable pages are laid out by paginator's margin-* grid rows (which
+    // also host #header and #footer); adding html/body padding here double-pads
+    // or collapses the header row. Only fixed-layout images use body padding.
     css += isFixedLayout
         ? ('html, body { background-image: none !important; font-size: ' + size
             + 'px !important; line-height: ' + lineHeight + ' !important; padding: '
@@ -519,8 +558,7 @@ export function appearanceCss(opts) {
         : ('html, body { background: ' + bg + ' !important; background-color: ' + bg
             + ' !important; background-image: none !important; color: ' + fg
             + ' !important; -webkit-text-fill-color: ' + fg + ' !important; font-size: '
-            + size + 'px !important; line-height: ' + lineHeight + ' !important; padding: '
-            + margin + 'px !important; -webkit-user-select: text; user-select: text; }');
+            + size + 'px !important; line-height: ' + lineHeight + ' !important; margin: 0px !important; -webkit-user-select: text; user-select: text; }') + ' body { padding: 0px !important; margin: 0px !important; }';
     if (family) css += ' body { font-family: ' + family + ', serif !important; }';
     if (!isFixedLayout) {
         css += 'body, body *:not(img):not(image):not(svg):not(video):not(canvas):not(source) {'
@@ -540,6 +578,34 @@ export function appearanceCss(opts) {
         css += 'img, image, video, canvas, svg { filter: invert(1) hue-rotate(180deg) !important; }';
     }
     return css;
+}
+
+
+/**
+ * Extract readable paragraph-joined plain text from a DOM subtree (skips
+ * script/style/svg). Pure object walk — unit-testable in Node without DOM.
+ */
+export function extractReadableTextFromNode(rootNode) {
+    const skip = { SCRIPT: true, STYLE: true, NOSCRIPT: true, SVG: true, NAV: true };
+    const blocks = { P: 1, DIV: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1, LI: 1, BLOCKQUOTE: 1, SECTION: 1, ARTICLE: 1, TR: 1, BR: 1, HR: 1 };
+    const chunks = [];
+    function walk(n) {
+        if (!n) return;
+        if (n.nodeType === 3) { chunks.push(n.nodeValue || ''); return; }
+        const tag = String(n.tagName || '').toUpperCase();
+        if (skip[tag]) return;
+        if (tag === 'BR') { chunks.push('\n'); return; }
+        const kids = n.childNodes || [];
+        for (let i = 0; i < kids.length; i++) walk(kids[i]);
+        if (blocks[tag]) chunks.push('\n');
+    }
+    const root = rootNode && rootNode.nodeType === 9 ? (rootNode.body || rootNode) : rootNode;
+    walk(root);
+    return chunks.join('')
+        .split('\n')
+        .map(s => s.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n');
 }
 
 export function flattenToc(items, depth) {
@@ -842,6 +908,117 @@ export function stripAuthorStyles(doc) {
     for (const el of doc.querySelectorAll('[style]')) el.removeAttribute('style');
 }
 
+/**
+ * Pin small explicit-dimension inline glyph images to their HTML width/height.
+ *
+ * Kindle/MOBI conversions (Epubor etc.) rasterise missing CJK glyphs into
+ * 160px-tall bitmaps and place them inline with `<img width="17" height="15">`.
+ * In column paginated iframes those presentational width hints intermittently
+ * fail to apply before first paint and the image renders at its natural 165x152
+ * size — a giant glyph picture breaking the line. Pinning inline `!important`
+ * width/height in px before pagination makes every layout and clone honour the
+ * author's intended glyph box. Larger figures (tables, illustrations) keep their
+ * own responsive sizing and are never touched.
+ */
+/**
+ * Apply highlight rules via CSS Custom Highlight API (Range registry).
+ * Wraps NO DOM text nodes — epubcfi text-node indices and offsets stay intact.
+ * Returns number of ranges registered (0 when unsupported or no rules).
+ */
+export function applyRuleHighlights(doc, rulesJson) {
+    if (!doc || !doc.body || !doc.defaultView) return 0;
+    const win = doc.defaultView;
+    const cssObj = win.CSS;
+    const registry = cssObj && cssObj.highlights;
+    // Remove stale style tag & old range registrations from previous runs.
+    const oldStyle = doc.getElementById ? doc.getElementById('koodo-rule-hl-style') : null;
+    if (oldStyle && oldStyle.parentNode) oldStyle.parentNode.removeChild(oldStyle);
+    if (!registry) return 0;
+    try {
+        for (const key of Array.from(registry.keys())) {
+            if (String(key).indexOf('koodo-rule-hl-') === 0) registry.delete(key);
+        }
+    } catch (e) { /* ignore */ }
+
+    const rules = highlightRules(rulesJson);
+    if (!rules.length) return 0;
+
+    let totalRanges = 0;
+    const cssChunks = [];
+    for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        const pattern = String(rule.pattern || '');
+        const isRegex = rule.matchType === 'regex' || (rule.matchType !== 'plain' && !!rule.isRegex);
+        const ranges = [];
+        try {
+            const walker = doc.createTreeWalker(doc.body, 4);
+            let node;
+            while ((node = walker.nextNode()) !== null) {
+                const parentTag = node.parentElement ? String(node.parentElement.tagName || '').toUpperCase() : '';
+                if (parentTag === 'SCRIPT' || parentTag === 'STYLE' || parentTag === 'NOSCRIPT') continue;
+                const text = node.nodeValue || '';
+                const spans = findHighlightSpansInText(text, pattern, isRegex);
+                for (const [start, end] of spans) {
+                    try {
+                        const r = doc.createRange();
+                        r.setStart(node, start);
+                        r.setEnd(node, end);
+                        ranges.push(r);
+                    } catch (err) { /* skip bad span */ }
+                }
+            }
+        } catch (e) { continue; }
+        if (!ranges.length) continue;
+        const key = 'koodo-rule-hl-' + i;
+        const color = highlightRuleColor(rule, i);
+        try {
+            const HL = win.Highlight || (typeof Highlight !== 'undefined' ? Highlight : null);
+            if (HL) registry.set(key, new HL(...ranges));
+            cssChunks.push('::highlight(' + key + ') { background-color: ' + color + '; }');
+            totalRanges += ranges.length;
+        } catch (e) { /* skip rule on failure */ }
+    }
+
+    if (cssChunks.length && doc.head) {
+        const style = doc.createElement('style');
+        style.id = 'koodo-rule-hl-style';
+        style.textContent = cssChunks.join('\n');
+        doc.head.appendChild(style);
+    }
+    return totalRanges;
+}
+
+export function normalizeInlineGlyphImages(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return 0;
+    const images = doc.querySelectorAll('img[width][height]') || [];
+    let pinned = 0;
+    for (const img of Array.from(images)) {
+        if (!img || typeof img.getAttribute !== 'function' || !img.style || typeof img.style.setProperty !== 'function') continue;
+        const w = Number.parseFloat(img.getAttribute('width'));
+        const h = Number.parseFloat(img.getAttribute('height'));
+        // Pin small HTML-height images (inline glyphs, small logos, inline formulas):
+        // large figures (height > 64px) keep responsive max-width/max-height fitting.
+        if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || h > 64 || w > 640) continue;
+        const inSup = typeof img.closest === 'function' && !!img.closest('sup');
+        const parentText = img.parentElement && typeof img.parentElement.textContent === 'string'
+            ? img.parentElement.textContent.trim() : '';
+        const roughlySquare = Math.abs(w / h - 1) < 0.45;
+        if (!inSup && roughlySquare && w <= 32 && h <= 32 && parentText.length > 0) {
+            // Inline CJK character-substitution bitmap: match surrounding text em-size
+            // and sit on the baseline like a real ideograph instead of a tiny dropped stamp.
+            img.style.setProperty('width', 'auto', 'important');
+            img.style.setProperty('height', '1em', 'important');
+            img.style.setProperty('vertical-align', '-0.12em', 'important');
+            img.style.setProperty('max-width', 'none', 'important');
+        } else {
+            img.style.setProperty('width', `${Math.round(w * 100) / 100}px`, 'important');
+            img.style.setProperty('height', `${Math.round(h * 100) / 100}px`, 'important');
+        }
+        pinned++;
+    }
+    return pinned;
+}
+
 export function createFoliateEngine(options) {
     const log = (options && options.log) || function () {};
     const fetchFile = (options && options.fetchFile) || defaultFetchFile;
@@ -886,8 +1063,7 @@ export function createFoliateEngine(options) {
     }
 
     function reportRareGlyphsInDoc(doc) {
-        const hostSink = (options && options.host) || null;
-        if (!hostSink || typeof hostSink.onEvent !== 'function') return;
+        if (!host || typeof host.onEvent !== 'function') return;
         if (!doc || !doc.body || !doc.body.textContent) return;
         const set = new Set();
         for (const ch of String(doc.body.textContent)) {
@@ -905,7 +1081,7 @@ export function createFoliateEngine(options) {
         if (rareReportTimer) clearTimeout(rareReportTimer);
         rareReportTimer = setTimeout(() => {
             rareReportTimer = null;
-            try { hostSink.onEvent('rareGlyphs', JSON.stringify({ codePoints: sorted })); } catch (e) { /* ignore */ }
+            try { host.onEvent('rareGlyphs', JSON.stringify({ codePoints: sorted })); } catch (e) { /* ignore */ }
         }, 350);
     }
 
@@ -913,11 +1089,21 @@ export function createFoliateEngine(options) {
         if (!url) throw new Error('open() requires the book URL');
         const fmt = String(format || '').toLowerCase();
         if (book) close();
-        if (view && typeof view.addEventListener === 'function' && !view.__koodoRareGlyphScanBound) {
-            view.__koodoRareGlyphScanBound = true;
+        // Register BEFORE view.open/init: section 0 fires 'load' during view.init
+        // and subsequent navigation reuses its cached views. Running before
+        // layout guarantees inline glyph pinning & CSS stripping apply first.
+        if (view && typeof view.addEventListener === 'function') {
             view.addEventListener('load', (ev) => {
                 const detail = (ev && ev.detail) || {};
-                if (detail.doc) reportRareGlyphsInDoc(detail.doc);
+                if (!detail.doc) return;
+                if (disableAuthorCss) stripAuthorStyles(detail.doc);
+                normalizeInlineGlyphImages(detail.doc);
+                applyRuleHighlights(detail.doc, textRulesJson);
+                reportRareGlyphsInDoc(detail.doc);
+                if (lastFtApplication && Number(detail.index) === Number(lastFtApplication.spineIndex)) {
+                    applyFtToDoc(detail.doc, lastFtApplication.pairs, lastFtApplication.mode);
+                    setTimeout(() => { requestRendererReflow(); }, 60);
+                }
             });
         }
         const file = await fetchFile(url, fmt);
@@ -1030,15 +1216,6 @@ export function createFoliateEngine(options) {
             } catch (e) {
                 log('warn', 'initial navigation failed: ' + e)
             }
-        }
-        // The author's CSS is stripped as each chapter arrives, so a book
-        // opened with the switch already on never shows its own styling.
-        if (view && typeof view.addEventListener === 'function') {
-            view.addEventListener('load', (ev) => {
-                if (!disableAuthorCss) return;
-                const detail = (ev && ev.detail) || {};
-                if (detail.doc) stripAuthorStyles(detail.doc);
-            });
         }
         if (view && typeof view.addEventListener === 'function') {
             view.addEventListener('relocate', (ev) => {
@@ -1223,6 +1400,13 @@ export function createFoliateEngine(options) {
             if (book && textRulesJson !== lastAppliedTextRulesJson) {
                 applyRulesToBook(book, textRulesJson);
                 lastAppliedTextRulesJson = textRulesJson;
+                try {
+                    const loadedDocs = view && view.renderer && typeof view.renderer.getContents === 'function'
+                        ? view.renderer.getContents() : [];
+                    for (const item of loadedDocs) {
+                        if (item && item.doc) applyRuleHighlights(item.doc, textRulesJson);
+                    }
+                } catch (e) { /* best-effort */ }
                 if (lastTarget && view && typeof view.goTo === 'function') {
                     try {
                         await view.goTo(lastTarget);
@@ -1340,11 +1524,18 @@ export function createFoliateEngine(options) {
                 const cellLetterSpacing = Number(appearance.letterSpacingPx || 0);
                 view.renderer.setAttribute('cell-font-size', String(cellFontSize));
                 view.renderer.setAttribute('cell-letter-spacing', String(cellLetterSpacing));
-                const margin = Math.max(0, Number(appearance.marginPx || 0)) + 'px';
-                view.renderer.setAttribute('margin-top', margin);
-                view.renderer.setAttribute('margin-right', margin);
-                view.renderer.setAttribute('margin-bottom', margin);
-                view.renderer.setAttribute('margin-left', margin);
+                // Four independent margins in CSS px (= dp): true distance from
+                // the WebView viewport edges in exact-margins mode.
+                if (view && view.isFixedLayout) {
+                    if (typeof view.renderer.removeAttribute === 'function') view.renderer.removeAttribute('exact-margins');
+                } else {
+                    view.renderer.setAttribute('exact-margins', '');
+                }
+                const mAttrs = paginatorMarginAttrs(appearance, !!(view && view.isFixedLayout));
+                view.renderer.setAttribute('margin-top', mAttrs.top);
+                view.renderer.setAttribute('margin-right', mAttrs.right);
+                view.renderer.setAttribute('margin-bottom', mAttrs.bottom);
+                view.renderer.setAttribute('margin-left', mAttrs.left);
             }
         }
         return { ok: true };
@@ -1393,7 +1584,7 @@ export function createFoliateEngine(options) {
         rareFontFamilies = Array.isArray(families) ? families.map(String).filter(Boolean) : [];
         if (view && view.renderer) {
             const r = await setViewSettings(Object.assign({}, lastViewSettingsInput || {}, { __koodoRareFontRefresh: true }));
-            try { if (typeof requestRendererReflow === 'function') requestRendererReflow(); } catch (e) { /* ignore */ }
+            try { requestRendererReflow(); } catch (e) { /* ignore */ }
             return r;
         }
         return { ok: true, families: rareFontFamilies.length };
@@ -1608,6 +1799,297 @@ export function createFoliateEngine(options) {
         }
     }
 
+
+    // ── Reader extras: TTS chapter text, full-book image gallery, highlight rules ──
+    const galleryImages = [];
+
+    async function loadSectionDocInternal(section) {
+        if (!section) return null;
+        if (typeof section.createDocument === 'function') {
+            return await section.createDocument();
+        }
+        if (typeof section.load === 'function') {
+            const raw = await section.load();
+            if (typeof raw === 'string') {
+                return new DOMParser().parseFromString(raw, 'text/html');
+            }
+            if (raw && raw.nodeType === 9) return raw;
+        }
+        return null;
+    }
+
+    function resolveSectionIndexFromCfi(cfi) {
+        const sections = (book && book.sections) || [];
+        if (typeof cfi === 'number' && Number.isInteger(cfi) && cfi >= 0 && cfi < sections.length) return cfi;
+        if (typeof cfi === 'string' && /^\d+$/.test(cfi.trim())) {
+            const n = Number(cfi.trim());
+            if (n >= 0 && n < sections.length) return n;
+        }
+        const fromCfi = cfi ? spineIndexOf(String(cfi)) : null;
+        if (fromCfi != null && fromCfi >= 0 && fromCfi < sections.length) return fromCfi;
+        const primary = view && view.renderer ? Number(view.renderer.primaryIndex) : NaN;
+        if (Number.isInteger(primary) && primary >= 0 && primary < sections.length) return primary;
+        return 0;
+    }
+
+    async function textForSectionIndex(index) {
+        const sections = (book && book.sections) || [];
+        const section = sections[index];
+        if (!section) return '';
+        try {
+            const doc = await loadSectionDocInternal(section);
+            return extractReadableTextFromNode(doc);
+        } catch (e) {
+            return '';
+        }
+    }
+
+    /** Plain text of the chapter containing `cfi` (for TTS on the Foliate track). */
+    async function currentChapterText(cfi) {
+        requireBook();
+        const idx = resolveSectionIndexFromCfi(cfi);
+        return await textForSectionIndex(idx);
+    }
+
+    /** Plain text + spine index of the next/previous linear section with content. */
+    async function adjacentChapterText(cfi, forward) {
+        requireBook();
+        const sections = (book && book.sections) || [];
+        const startIdx = resolveSectionIndexFromCfi(cfi);
+        const dir = forward ? 1 : -1;
+        for (let j = startIdx + dir; j >= 0 && j < sections.length; j += dir) {
+            const s = sections[j];
+            if (!s || s.linear === 'no') continue;
+            const txt = await textForSectionIndex(j);
+            if (txt && txt.trim().length > 0) {
+                return { index: j, text: txt, title: sectionTitleFor(j, s) };
+            }
+        }
+        return { index: -1, text: '', title: '' };
+    }
+
+    let cachedTotalChars = 0;
+    /** Non-whitespace character count across linear sections (for pace & remaining time). */
+    async function computeTotalChars() {
+        requireBook();
+        if (cachedTotalChars > 0) return cachedTotalChars;
+        const sections = (book && book.sections) || [];
+        let sum = 0;
+        for (let i = 0; i < sections.length; i++) {
+            const s = sections[i];
+            if (!s || s.linear === 'no') continue;
+            try {
+                const doc = await s.createDocument();
+                const txt = doc ? extractReadableTextFromNode(doc.body || doc.documentElement || doc) : '';
+                sum += txt.replace(/\s+/g, '').length;
+            } catch (e) {
+                // Skip unreadable section; keep counting the rest.
+            }
+            // Yield to the UI loop between sections so page turns never jank.
+            await new Promise(r => setTimeout(r, 0));
+        }
+        cachedTotalChars = sum;
+        return sum;
+    }
+
+    function sectionTitleFor(sectionIndex, section) {
+        try {
+            const flat = flattenToc((book && book.toc) || [], 0);
+            const sid = String((section && section.id) || '');
+            const hit = flat.find(it => it.href && (it.href === sid || it.href.split('#')[0] === sid));
+            if (hit && hit.label) return hit.label;
+        } catch (e) { /* ignore */ }
+        return '';
+    }
+
+    /** List illustrations across the whole book (small data: ids + labels + CFI, no bitmaps). */
+    async function listBookImages() {
+        requireBook();
+        galleryImages.length = 0;
+        const out = [];
+        const sections = (book && book.sections) || [];
+        for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+            const section = sections[sIdx];
+            if (!section || section.linear === 'no') continue;
+            let doc = null;
+            try { doc = await loadSectionDocInternal(section); } catch (e) { continue; }
+            if (!doc || !doc.querySelectorAll) continue;
+            const imgs = Array.from(doc.querySelectorAll('img'));
+            for (let i = 0; i < imgs.length; i++) {
+                const img = imgs[i];
+                const rawSrc = String(img.getAttribute('src') || '').trim();
+                if (!rawSrc) continue;
+                const w = parseInt(img.getAttribute('width') || '0', 10) || 0;
+                const h = parseInt(img.getAttribute('height') || '0', 10) || 0;
+                if (w > 0 && h > 0 && w <= 24 && h <= 24) continue; // skip tiny inline icons
+                let archivePath = rawSrc;
+                try {
+                    if (typeof section.resolveHref === 'function') archivePath = section.resolveHref(rawSrc);
+                } catch (e) { /* keep rawSrc */ }
+                let cfi = '';
+                try {
+                    if (typeof view.getCFI === 'function') {
+                        const range = doc.createRange();
+                        range.selectNode(img);
+                        cfi = String(view.getCFI(sIdx, range) || '');
+                    }
+                } catch (e) { cfi = ''; }
+                const alt = String(img.getAttribute('alt') || '').trim();
+                let figCap = '';
+                try {
+                    const fig = img.closest ? img.closest('figure') : null;
+                    const capEl = fig && fig.querySelector ? fig.querySelector('figcaption') : null;
+                    if (capEl && capEl.textContent) figCap = capEl.textContent.trim();
+                } catch (e) { /* ignore */ }
+                const id = out.length;
+                galleryImages.push({ id, sectionIndex: sIdx, archivePath, rawSrc, cfi });
+                out.push({
+                    id,
+                    sectionIndex: sIdx,
+                    label: (alt || figCap).slice(0, 80),
+                    sectionTitle: sectionTitleFor(sIdx, section),
+                    width: w,
+                    height: h,
+                });
+            }
+        }
+        return out;
+    }
+
+    /** Render one gallery image to a small JPEG data URL (white background for transparency). */
+    async function getImageThumb(id, maxSide) {
+        const entry = galleryImages[Number(id)];
+        if (!entry || !book || typeof book.loadBlob !== 'function') return '';
+        const blob = await book.loadBlob(entry.archivePath);
+        if (!blob) return '';
+        const bmp = await createImageBitmap(blob);
+        try {
+            const cap = Math.max(32, Number(maxSide) || 260);
+            const longest = Math.max(bmp.width || 1, bmp.height || 1);
+            const scale = Math.min(1, cap / longest);
+            const tw = Math.max(1, Math.round(bmp.width * scale));
+            const th = Math.max(1, Math.round(bmp.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = tw;
+            canvas.height = th;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, tw, th);
+            ctx.drawImage(bmp, 0, 0, tw, th);
+            return canvas.toDataURL('image/jpeg', 0.82);
+        } finally {
+            if (bmp && typeof bmp.close === 'function') bmp.close();
+        }
+    }
+
+    /** Jump straight to the page containing gallery image `id` (via its precomputed CFI). */
+    async function goToBookImage(id) {
+        const entry = galleryImages[Number(id)];
+        if (!entry) return { ok: false };
+        if (entry.cfi) {
+            try {
+                await goTo(entry.cfi);
+                return { ok: true };
+            } catch (e) { /* fall back to spine index */ }
+        }
+        return await goToIndex(entry.sectionIndex);
+    }
+
+
+    // ── Full-text translation DOM injection (Reversible, cache-driven) ──
+    let lastFtApplication = null;
+
+    function applyFtToDoc(doc, pairs, mode) {
+        if (!doc || !doc.body) return 0;
+        // Always clean previous artifacts first so updates/removal are idempotent.
+        const oldNodes = doc.querySelectorAll('[data-koodo-ft]');
+        for (let i = 0; i < oldNodes.length; i++) {
+            if (oldNodes[i].parentNode) oldNodes[i].parentNode.removeChild(oldNodes[i]);
+        }
+        const hidden = doc.querySelectorAll('[data-koodo-ft-hidden]');
+        for (let i = 0; i < hidden.length; i++) {
+            hidden[i].style.removeProperty('display');
+            hidden[i].removeAttribute('data-koodo-ft-hidden');
+        }
+        if (mode !== 'INLINE' && mode !== 'SPLIT' && mode !== 'REPLACE') return 0;
+        const norm = (s) => String(s || '').replace(/\s+/g, '');
+        const clean = (pairs || [])
+            .map(p => ({ orig: norm(p && p.orig), trans: String((p && p.trans) || '').trim() }))
+            .filter(p => p.orig && p.trans);
+        if (!clean.length) return 0;
+
+        const els = Array.from(doc.body.querySelectorAll('p'));
+        let ci = 0;
+        let applied = 0;
+        for (const el of els) {
+            const nt = norm(el.textContent);
+            if (!nt) continue;
+            // Look ahead a few segments in case headings/non-p blocks shifted cursor.
+            let found = -1;
+            const limit = Math.min(clean.length, ci + 10);
+            for (let j = ci; j < limit; j++) {
+                if (clean[j].orig === nt) { found = j; break; }
+            }
+            if (found < 0) continue;
+            ci = found + 1;
+            const pair = clean[found];
+            const tp = doc.createElement('p');
+            if (el.className) tp.className = el.className;
+            tp.setAttribute('data-koodo-ft', '1');
+            tp.textContent = pair.trans;
+            if (mode === 'SPLIT') {
+                tp.style.setProperty('border-left', '2px solid rgba(120,120,120,0.4)', 'important');
+                tp.style.setProperty('padding-left', '0.6em', 'important');
+                tp.style.setProperty('margin-top', '0.3em', 'important');
+            } else if (mode === 'INLINE') {
+                tp.style.setProperty('opacity', '0.82', 'important');
+                tp.style.setProperty('margin-top', '0.2em', 'important');
+            }
+            if (el.parentNode) {
+                el.parentNode.insertBefore(tp, el.nextSibling);
+                applied++;
+            }
+            if (mode === 'REPLACE') {
+                el.style.setProperty('display', 'none', 'important');
+                el.setAttribute('data-koodo-ft-hidden', '1');
+            }
+        }
+        return applied;
+    }
+
+    function requestRendererReflow() {
+        try {
+            if (view && view.renderer && typeof view.renderer.render === 'function') {
+                view.renderer.render();
+            }
+        } catch (e) { /* ignore reflow failures */ }
+    }
+
+    async function applyChapterTranslations(pairsJson, mode, spineIndex) {
+        requireBook();
+        let pairs = [];
+        try { pairs = JSON.parse(String(pairsJson || '[]')); } catch (e) { pairs = []; }
+        const spIdx = Number(spineIndex);
+        lastFtApplication = { pairs, mode: String(mode || ''), spineIndex: spIdx };
+        const contents = view && view.renderer && typeof view.renderer.getContents === 'function'
+            ? view.renderer.getContents() : [];
+        let totalApplied = 0;
+        for (const item of contents) {
+            if (!item || !item.doc) continue;
+            const itemIndex = Number(item.index);
+            const isTarget = !Number.isFinite(spIdx) || spIdx < 0
+                ? true
+                : (Number.isFinite(itemIndex) ? itemIndex === spIdx : true);
+            if (isTarget) {
+                totalApplied += applyFtToDoc(item.doc, lastFtApplication.pairs, lastFtApplication.mode);
+            } else {
+                applyFtToDoc(item.doc, [], '');
+            }
+        }
+        requestRendererReflow();
+        return { ok: true, applied: totalApplied };
+    }
+
     function close() {
         if (view && typeof view.close === 'function') {
             try { view.close(); } catch (e) { log('warn', 'view.close: ' + e); }
@@ -1640,6 +2122,13 @@ export function createFoliateEngine(options) {
         addHighlight,
         removeHighlight,
         reAnchorHighlights,
+        currentChapterText,
+        adjacentChapterText,
+        computeTotalChars,
+        listBookImages,
+        getImageThumb,
+        goToBookImage,
+        applyChapterTranslations,
         applyRareFontCss,
         close,
         get isOpen() { return book !== null; },
@@ -1652,7 +2141,7 @@ export function createFoliateEngine(options) {
     };
 }
 
-export { parseRules, applyRulesToHtml } from './text-rules.mjs';
+export { parseRules, applyRulesToHtml, findHighlightSpansInText, highlightRules, highlightRuleColor } from './text-rules.mjs';
 export { makeHtmlBook, txtToHtmlBook, readTextFile };
 export { decodeTextBuffer, detectTextCharset } from './text-decode.mjs';
 
@@ -1677,6 +2166,13 @@ export const METHODS = [
     'addHighlight',
     'removeHighlight',
     'reAnchorHighlights',
+    'currentChapterText',
+    'adjacentChapterText',
+    'computeTotalChars',
+    'listBookImages',
+    'getImageThumb',
+    'goToBookImage',
+    'applyChapterTranslations',
     'applyRareFontCss',
     'close',
 ];

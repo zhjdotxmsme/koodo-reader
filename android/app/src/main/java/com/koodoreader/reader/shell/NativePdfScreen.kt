@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import com.koodoreader.core.data.KoodoDatabaseProvider
+import com.koodoreader.core.data.entity.BookmarkEntity
 import com.koodoreader.core.data.entity.NoteEntity
 import com.koodoreader.engine.annotate.HighlightColor
 import com.koodoreader.engine.annotate.HighlightPalette
@@ -97,6 +98,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -120,6 +122,9 @@ import com.koodoreader.reader.R
 import com.koodoreader.reader.pdfhost.PdfJsHostBridge
 import com.koodoreader.reader.pdfhost.PdfRendererSnapshot
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.activity.compose.BackHandler
 import com.koodoreader.core.designsystem.MotionTokens
 import com.koodoreader.core.designsystem.PageTransition
@@ -157,6 +162,7 @@ fun NativePdfScreen(
     onBack: () -> Unit,
     assets: ReaderAssetHost = ReaderAssetHost.NONE,
     viewModel: LibraryViewModel = viewModel(),
+    initialCfi: String? = null,
 ) {
     val context = LocalContext.current
     val chromeViewModel: ReaderChromeViewModel = viewModel(
@@ -235,6 +241,7 @@ fun NativePdfScreen(
     var showReflowNoteInput by remember { mutableStateOf(false) }
     var reflowNoteDraft by remember { mutableStateOf("") }
     var showBookAnnotations by remember { mutableStateOf(false) }
+    var showBookmarkSheet by remember { mutableStateOf(false) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val clipboard = LocalClipboardManager.current
     val annotationDb = remember(context) { KoodoDatabaseProvider.get(context) }
@@ -579,9 +586,14 @@ fun NativePdfScreen(
     LaunchedEffect(state.pageCount) {
         if (progressRestored || state.pageCount <= 0) return@LaunchedEffect
         progressRestored = true
-        progressPrefs.cfiOf(bookKey)
-            ?.let(ReaderProgressMath::pageFromPdfCfi)
-            ?.let { controller.goTo(it) }
+        val initialPage = initialCfi?.let { ReaderProgressMath.pageFromStoredCfi(it) }
+        if (initialPage != null) {
+            controller.goTo(initialPage.coerceIn(1, state.pageCount.coerceAtLeast(1)))
+        } else {
+            progressPrefs.cfiOf(bookKey)
+                ?.let(ReaderProgressMath::pageFromStoredCfi)
+                ?.let { controller.goTo(it.coerceIn(1, state.pageCount.coerceAtLeast(1))) }
+        }
         // P1-5：打开书 → 拉取云端进度。
         SyncAutoHolder.get(context).onBookOpened()
     }
@@ -626,33 +638,114 @@ fun NativePdfScreen(
         }
     }
 
+    val pageLabelTemplate = t("Page {n}")
+    val bookmarkAddedMsg = t("Bookmark added")
+    val bookmarkRemovedMsg = t("Bookmark removed")
+    val bookmarkExistsMsg = t("Bookmark already on this page")
+    val bookmarksTitle = t("Bookmarks")
+    val noBookmarksText = t("No bookmarks yet")
+    val deleteBookmarkLabel = t("Delete")
+
+    fun pdfChapterTitle(page: Int): String {
+        val fromOutline = state.outline
+            .filter { it.entry.pageNumber in 1..page }
+            .maxByOrNull { it.entry.pageNumber }
+            ?.entry?.title
+            ?.takeIf { it.isNotBlank() }
+        return fromOutline ?: pageLabelTemplate.replace("{n}", page.toString())
+    }
+
+    fun findPdfBookmarkOnPage(): BookmarkEntity? = annotationBookmarks.firstOrNull { b ->
+        ReaderProgressMath.pageFromStoredCfi(b.cfi.orEmpty()) == state.page
+    }
+
+    val currentPdfBookmark = findPdfBookmarkOnPage()
+
+    fun ensurePdfBookmarkPresent(showFeedback: Boolean = true) {
+        if (state.pageCount <= 0) return
+        if (findPdfBookmarkOnPage() != null) {
+            if (showFeedback) Toast.makeText(context, bookmarkExistsMsg, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val page1 = state.page
+        val pageLabel = pageLabelTemplate.replace("{n}", page1.toString())
+        val cfi = CfiPdfMapper.serialise(
+            CfiPdfMapper.PdfRange(fingerprint = book?.md5.orEmpty(), page = page1),
+        )
+        val entity = BookmarkEntity(
+            key = System.currentTimeMillis().toString(),
+            bookKey = bookKey,
+            cfi = cfi,
+            label = pageLabel,
+            percentage = (page1.toFloat() / state.pageCount.coerceAtLeast(1)).toString(),
+            chapter = pdfChapterTitle(page1).ifBlank { pageLabel },
+        )
+        scope.launch { annotationDb.bookmarkDao().upsert(entity) }
+        if (showFeedback) Toast.makeText(context, bookmarkAddedMsg, Toast.LENGTH_SHORT).show()
+    }
+
+    fun togglePdfBookmarkSilently() {
+        val existing = findPdfBookmarkOnPage()
+        if (existing != null) {
+            scope.launch { annotationDb.bookmarkDao().deleteByKey(existing.key) }
+        } else {
+            ensurePdfBookmarkPresent(showFeedback = false)
+        }
+    }
+
+    fun togglePdfBookmark() {
+        val existing = findPdfBookmarkOnPage()
+        if (existing != null) {
+            togglePdfBookmarkSilently()
+            Toast.makeText(context, bookmarkRemovedMsg, Toast.LENGTH_SHORT).show()
+        } else {
+            ensurePdfBookmarkPresent()
+        }
+    }
+
     MaterialTheme(colorScheme = readerScheme) {
     // Paints the system-bar areas with the reader colour (see the EPUB track).
-    Box(modifier = Modifier.fillMaxSize().background(readerScheme.background)) {
+    val bookmarkPullUi = rememberBookmarkPullUiState()
+    val bookmarkPullGate = remember { PullBookmarkGate() }
+    val pullPdfDensity = LocalDensity.current.density
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(readerScheme.background)
+            .pagePullBookmarkGesture(
+                gate = bookmarkPullGate,
+                ui = bookmarkPullUi,
+                canStart = { state.pageCount > 0 && !features.pdfReflow && !showChrome },
+                atScrollTop = { !features.scrolled },
+                alreadyBookmarked = { findPdfBookmarkOnPage() != null },
+                onCommit = { togglePdfBookmarkSilently() },
+            ),
+    ) {
     ReaderSystemBars(
         fullScreen = chromeState.fullScreen,
         chromeVisible = showChrome || showOutline,
         readerBackground = readerScheme.background,
     )
     Scaffold(
+        modifier = Modifier.graphicsLayer {
+            translationY = bookmarkPullUi.offsetDp.value * pullPdfDensity * 0.5f
+        },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ReaderTopBar(
                 visible = showChrome,
                 title = {
-                    Column {
-                        Text(book?.name.orEmpty(), maxLines = 1)
-                        if (state.pageCount > 0) {
-                            Text(
-                                "${state.page} / ${state.pageCount} · ${state.zoomPercent}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    Text(
+                        com.koodoreader.reader.shell.BookTitleCleaner.shortTitle(book?.name),
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                 },
                 onBack = onBack,
                 onClose = { showChrome = false },
+                barColor = readerScheme.background,
+                contentColor = readerScheme.onBackground,
+                showCloseButton = true,
                 actions = {
                     IconButton(
                         onClick = {
@@ -696,7 +789,9 @@ fun NativePdfScreen(
                                 SyncAutoHolder.get(context).pullNow()
                                 SyncAutoHolder.get(context).pushNow()
                             },
-                        ),
+                            onBookmark = { togglePdfBookmark() },
+                            isBookmarked = currentPdfBookmark != null,
+                        ).filter { it.id != com.koodoreader.reader.reader.ReaderOverflowActionId.BOOKMARK },
                     )
                 },
             )
@@ -953,28 +1048,42 @@ fun NativePdfScreen(
                                     },
                                 )
                     }
-                    ReaderBottomProgress(
-                        visible = showChrome,
-                        fraction = if (state.pageCount > 0) state.page.toFloat() / state.pageCount else 0f,
-                        label = "${state.page} / ${state.pageCount}",
-                        onClick = { controller.loadOutline(); showOutline = true },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        actions = {
-                            TextButton(
-                                onClick = controller::previousPage,
-                                enabled = state.page > 1,
-                                modifier = Modifier.koodoPressScale(),
-                            ) {
-                                Text("‹ ${t("Previous page")}")
-                            }
-                            TextButton(
-                                onClick = controller::nextPage,
-                                enabled = state.page < state.pageCount,
-                                modifier = Modifier.koodoPressScale(),
-                            ) {
-                                Text("${t("Next page")} ›")
-                            }
+                    val pdfFrac = if (state.pageCount > 0) state.page.toFloat() / state.pageCount else 0f
+                    ReaderBottomControlBar(
+                        visible = showChrome && state.pageCount > 0,
+                        fraction = pdfFrac,
+                        onSeekFraction = { f ->
+                            val targetPage = ((f * (state.pageCount - 1)).toInt() + 1).coerceIn(1, state.pageCount.coerceAtLeast(1))
+                            controller.goTo(targetPage)
                         },
+                        stats = listOf(
+                            Triple("${state.page} / ${state.pageCount}", t("Page number"), null),
+                            Triple("${(pdfFrac * 100).toInt()}%", t("Progress"), null),
+                            Triple("${state.zoomPercent}%", t("Progress"), null),
+                            Triple(annotationBookmarks.size.toString(), t("Bookmarks"), { showBookmarkSheet = true }),
+                        ),
+                        prevLabel = t("Previous page"),
+                        nextLabel = t("Next page"),
+                        onPrevChapter = { if (state.page > 1) controller.previousPage() },
+                        onNextChapter = { if (state.page < state.pageCount) controller.nextPage() },
+                        tocLabel = t("Content"),
+                        notesLabel = t("Notes Tab"),
+                        nightLabel = t("Night"),
+                        settingsLabel = t("Settings"),
+                        isNight = readerScheme.background.luminance() < 0.5f,
+                        onOpenToc = { controller.loadOutline(); showOutline = true },
+                        onOpenNotes = { showBookAnnotations = true },
+                        onToggleNight = {
+                            appearancePrefs.readerThemeFollowsApp = false
+                            appearancePrefs.readerThemeKind =
+                                if (readerScheme.background.luminance() < 0.5f) com.koodoreader.core.designsystem.ThemeKind.PAPER
+                                else com.koodoreader.core.designsystem.ThemeKind.NIGHT
+                        },
+                        onOpenSettings = { showControlCenter = true },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        barColor = readerScheme.background,
+                        contentColor = readerScheme.onBackground,
+                        accentColor = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -984,6 +1093,7 @@ fun NativePdfScreen(
     ReaderChromeRevealStrip(
         chromeVisible = showChrome,
         modifier = Modifier.align(Alignment.TopCenter),
+        enabled = false,
         onReveal = { showChrome = true },
     )
 
@@ -993,6 +1103,22 @@ fun NativePdfScreen(
         visible = guideVisible,
         onDismiss = dismissGuide,
         modifier = Modifier.fillMaxSize(),
+    )
+
+    val pdfRibbonColor = if (readerScheme.background.luminance() < 0.5f) {
+        androidx.compose.ui.graphics.Color(0xFFE8E4D8).copy(alpha = 0.88f)
+    } else {
+        androidx.compose.ui.graphics.lerp(readerScheme.onBackground, readerScheme.background, 0.12f)
+    }
+    BookmarkRibbonOverlay(
+        visible = currentPdfBookmark != null && !bookmarkPullUi.visible,
+        bookmarked = currentPdfBookmark != null,
+        ribbonColor = pdfRibbonColor,
+    )
+    BookmarkPullIndicator(
+        visible = bookmarkPullUi.visible,
+        ui = bookmarkPullUi,
+        ribbonColor = pdfRibbonColor,
     )
     }
 
@@ -1017,10 +1143,13 @@ fun NativePdfScreen(
         val entity = NoteEntity(
             key = System.currentTimeMillis().toString(),
             bookKey = bookKey,
+            date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
             chapter = "PDF · ${state.page}",
+            chapterIndex = (state.page - 1).coerceAtLeast(0).toLong(),
             text = reflowSelectionText,
             cfi = CfiPdfMapper.serialise(range),
             notes = noteContent,
+            percentage = (state.page.toFloat() / state.pageCount.coerceAtLeast(1)).toString(),
             color = if (noteContent.isEmpty()) HighlightColor.YELLOW.code.toLong() else null,
         )
         scope.launch(Dispatchers.IO) { annotationDb.noteDao().upsert(entity) }
@@ -1134,7 +1263,10 @@ fun NativePdfScreen(
     }
     if (showReflowNoteInput) {
         AlertDialog(
-            onDismissRequest = { showReflowNoteInput = false },
+            onDismissRequest = {
+                showReflowNoteInput = false
+                reflowNoteDraft = ""
+            },
             title = { Text(t("Note")) },
             text = {
                 Column {
@@ -1143,18 +1275,25 @@ fun NativePdfScreen(
                         value = reflowNoteDraft,
                         onValueChange = { reflowNoteDraft = it },
                         modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        minLines = 4,
+                        maxLines = 10,
+                        label = { Text(t("Note")) },
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    saveReflowAnnotation(reflowNoteDraft)
+                    saveReflowAnnotation(reflowNoteDraft.trim())
                     reflowNoteDraft = ""
                     showReflowNoteInput = false
-                }, modifier = Modifier.koodoPressScale()) { Text(t("Confirm")) }
+                }, enabled = reflowNoteDraft.isNotBlank(), modifier = Modifier.koodoPressScale()) { Text(t("Confirm")) }
             },
             dismissButton = {
-                TextButton(onClick = { showReflowNoteInput = false }, modifier = Modifier.koodoPressScale()) { Text(t("Cancel")) }
+                TextButton(onClick = {
+                    showReflowNoteInput = false
+                    reflowNoteDraft = ""
+                }, modifier = Modifier.koodoPressScale()) { Text(t("Cancel")) }
             },
         )
     }
@@ -1295,6 +1434,74 @@ fun NativePdfScreen(
         )
     }
 
+    if (showBookmarkSheet) {
+        ModalBottomSheet(onDismissRequest = { showBookmarkSheet = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                Text(
+                    bookmarksTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                if (annotationBookmarks.isEmpty()) {
+                    Text(
+                        noBookmarksText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                        itemsIndexed(
+                            annotationBookmarks.sortedBy { it.key.toLongOrNull() ?: 0L },
+                            key = { _, b -> b.key },
+                        ) { _, b ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            showBookmarkSheet = false
+                                            b.cfi?.let { jumpToAnnotationCfi(it) }
+                                        },
+                                ) {
+                                    Text(
+                                        b.label?.takeIf { it.isNotBlank() } ?: b.chapter.orEmpty(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val timeText = b.key.toLongOrNull()?.let { ts ->
+                                        SimpleDateFormat("yy/MM/dd HH:mm", Locale.US).format(Date(ts))
+                                    }.orEmpty()
+                                    Text(
+                                        listOf(b.chapter.orEmpty(), timeText)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        scope.launch { annotationDb.bookmarkDao().deleteByKey(b.key) }
+                                    },
+                                    modifier = Modifier.koodoPressScale(),
+                                ) { Text(deleteBookmarkLabel) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (showBookAnnotations) {
         ModalBottomSheet(onDismissRequest = { showBookAnnotations = false }) {
             BookAnnotationsScreen(
@@ -1308,7 +1515,24 @@ fun NativePdfScreen(
                     scope.launch { bookAnnotations.changeHighlightColor(note.key, color) }
                 },
                 onAddNote = { content ->
-                    scope.launch { bookAnnotations.addNote(content) }
+                    if (content.isNotBlank()) {
+                        val chapterText = pdfChapterTitle(state.page)
+                        val pageCfi = CfiPdfMapper.serialise(
+                            CfiPdfMapper.PdfRange(fingerprint = book?.md5.orEmpty(), page = state.page),
+                        )
+                        val pct = (state.page.toFloat() / state.pageCount.coerceAtLeast(1)).toString()
+                        val chIdx = (state.page - 1).coerceAtLeast(0).toLong()
+                        scope.launch {
+                            bookAnnotations.addNote(
+                                content = content.trim(),
+                                chapter = chapterText,
+                                cfi = pageCfi,
+                                color = null,
+                                chapterIndex = chIdx,
+                                percentage = pct,
+                            )
+                        }
+                    }
                 },
                 onEditNote = { note, content ->
                     scope.launch { bookAnnotations.editNote(note.key, content) }

@@ -10,7 +10,11 @@ import com.koodoreader.core.dbio.DataExport
 import com.koodoreader.engine.annotate.AnnotationCodec
 import com.koodoreader.engine.annotate.AnnotationKind
 import com.koodoreader.engine.annotate.BookmarkRow
+import com.koodoreader.engine.annotate.JsonValue
 import com.koodoreader.engine.annotate.NoteRow
+import com.koodoreader.engine.annotate.asString
+import com.koodoreader.engine.annotate.parseJson
+import com.koodoreader.engine.annotate.toJsonString
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,7 +53,13 @@ data class NoteListItem(
     val date: String? = null,
     /** 笔记标签（`notes.tag` 列的 JSON 数组或逗号串解析结果）。 */
     val tags: List<String> = emptyList(),
+    /** 原始颜色字段（用于笔记卡片下划线/色条着色；书签为空）。 */
+    val color: Long? = null,
+    /** 原始章节序号（用于「按书内位置」排序；书签无此列）。 */
+    val chapterIndex: Long? = null,
 ) {
+    /** 跨 notes / bookmarks 两表唯一 UI 键：两表都是毫秒时间戳 key，跨表可能撞 key。 */
+    val uiKey: String get() = "${kind.name}:$bookKey:$key"
     /**
      * What the row shows: the highlight, else the note body, else the bookmark
      * label, else the chapter.
@@ -72,28 +82,34 @@ data class NoteBookSection(
     val items: List<NoteListItem>,
 )
 
-/** 笔记标签列（JSON 数组或逗号串）的解析与序列化。 */
+/** 笔记标签列（JSON 数组或逗号串）的解析与序列化。写入永远产出标准 JSON 数组（与桌面 JSON.parse 兼容）。 */
 internal object NoteTags {
     fun parse(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         val trimmed = raw.trim()
-        val inner = if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-            trimmed.substring(1, trimmed.length - 1)
-        } else {
-            trimmed
+        if (trimmed.startsWith("[")) {
+            runCatching {
+                val arr = parseJson(trimmed) as? JsonValue.JsonArray
+                if (arr != null) {
+                    return arr.items.mapNotNull { it.asString() }
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                }
+            }
         }
-        if (inner.isBlank()) return emptyList()
-        return inner.split(",")
-            .map { it.trim().removeSurrounding("\"") }
+        // Legacy plain comma-separated fallback (strip surrounding quotes per token).
+        return trimmed.split(",")
+            .map { it.trim().removeSurrounding("\"").trim() }
             .filter { it.isNotEmpty() }
             .distinct()
     }
 
-    /** 与桌面一致写成 JSON 数组；无标签返回 null。 */
+    /** 与桌面一致写成标准 JSON 数组（正确转义引号、反斜杠与控制字符）；无标签返回 null。 */
     fun serialize(tags: List<String>): String? {
         val clean = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (clean.isEmpty()) return null
-        return clean.joinToString(prefix = "[", postfix = "]", separator = ",") { "\"$it\"" }
+        return toJsonString(JsonValue.stringArray(clean))
     }
 }
 
@@ -266,11 +282,14 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
      * 书签没有这两列，调用方不提供编辑入口。
      */
     fun updateNote(item: NoteListItem, noteText: String, tags: List<String>) {
+        if (item.kind == AnnotationKind.BOOKMARK) return
         viewModelScope.launch {
             val entity = db.noteDao().getByKey(item.key) ?: return@launch
             db.noteDao().upsert(
                 entity.copy(
-                    notes = noteText.ifBlank { null },
+                    // 清空已有想法写 "" 而非 null："" 仍按空白判为 HIGHLIGHT，但云同步
+                    // 拉取合并能区分「主动清空」与「从未写过（null）」，避免旧想法复活。
+                    notes = noteText.trim().ifBlank { if (entity.notes != null) "" else null },
                     tag = NoteTags.serialize(tags),
                 ),
             )
@@ -370,7 +389,9 @@ internal fun noteRowsToItems(
         percentage = a.percentage,
         cfi = a.cfiStart.takeIf { it.isNotBlank() },
         date = note.date,
-        tags = NoteTags.parse(note.tag),
+        tags = a.tags,
+        color = note.color,
+        chapterIndex = note.chapterIndex,
     )
 } + bookmarks.map { bookmark ->
     val a = AnnotationCodec.bookmarkRowToAnnotation(

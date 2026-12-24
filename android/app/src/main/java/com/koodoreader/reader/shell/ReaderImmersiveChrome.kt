@@ -8,10 +8,12 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -38,17 +40,29 @@ fun ReaderImmersiveBars(chromeVisible: Boolean) {
 fun ReaderChromeRevealStrip(
     chromeVisible: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onReveal: () -> Unit,
 ) {
-    if (chromeVisible) return
+    if (chromeVisible || !enabled) return
+    val thresholdPx = with(LocalDensity.current) { 28.dp.toPx() }
     Box(
         modifier = modifier
             .fillMaxWidth()
+            // Leave the top-right corner free for the bookmark ribbon.
+            .padding(end = 76.dp)
             .height(80.dp)
-            .pointerInput(onReveal) {
-                detectVerticalDragGestures { _, dragAmount ->
-                    if (ReaderPageGestures.revealChromeOnSwipeDown(dragAmount)) {
+            .pointerInput(onReveal, thresholdPx) {
+                var totalDy = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { totalDy = 0f },
+                    onDragCancel = { totalDy = 0f },
+                    onDragEnd = { totalDy = 0f },
+                ) { change, dragAmount ->
+                    totalDy = (totalDy + dragAmount).coerceAtLeast(0f)
+                    change.consume()
+                    if (totalDy >= thresholdPx) {
                         onReveal()
+                        totalDy = 0f
                     }
                 }
             },

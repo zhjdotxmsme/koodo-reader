@@ -161,26 +161,51 @@ var getFontStyles = (serif, sansSerif, monospace, defaultFont, defaultCJKFont, f
     html body {
       ${overrideFont ? `font-family: var(${defaultFontFamily}) !important;` : ""}
     }
+    /* HTML legacy <font size="1..7"> ladder: relative to the reader's root font
+       size (rem) rather than absolute px so sizes follow the font-size slider,
+       and capped so MOBI conversions that put size=7 on sub-headings (not only
+       the book title) render at 1.65x instead of 3x body. */
     font[size="1"] {
-      font-size: ${minFontSize}px;
+      font-size: 0.8rem;
     }
     font[size="2"] {
-      font-size: ${minFontSize * 1.5}px;
+      font-size: 0.85rem;
     }
     font[size="3"] {
-      font-size: ${fontSize}px;
+      font-size: 1rem;
     }
     font[size="4"] {
-      font-size: ${fontSize * 1.2}px;
+      font-size: 1.1rem;
     }
     font[size="5"] {
-      font-size: ${fontSize * 1.5}px;
+      font-size: 1.25rem;
     }
     font[size="6"] {
-      font-size: ${fontSize * 2}px;
+      font-size: 1.4rem;
     }
     font[size="7"] {
-      font-size: ${fontSize * 3}px;
+      font-size: 1.65rem;
+    }
+    /* Superscript / subscript footnote markers: MOBI conversions write
+       <sup><small><font size="2">(1)</font></small></sup>. An inner font[size]
+       px rule otherwise beats the outer sup/small shrink and makes the raised
+       marker render at body size or larger. Lock every descendant inside sup/sub
+       to 1em of the sup/sub itself so shrinking always happens once, cleanly. */
+    sup {
+      /* !important beats publisher class rules like .zhushi font-size 1em that
+         otherwise reset footnote superscripts to full body size. */
+      font-size: 0.7em !important;
+      line-height: 1.2 !important;
+      vertical-align: super !important;
+    }
+    sub {
+      font-size: 0.7em !important;
+      line-height: 1.2 !important;
+      vertical-align: sub !important;
+    }
+    sup *, sub * {
+      font-size: 1em !important;
+      line-height: inherit !important;
     }
     /* hardcoded inline font size */
     [style*="font-size: 16px"], [style*="font-size:16px"] {
@@ -1003,6 +1028,43 @@ var getThemeCode = () => {
     isDarkMode
   };
 };
+var tocLinkBlockStyles = `
+  /* In-book TOC pages from Kindle/MOBI conversions (Epubor/Calibre) build the
+     directory out of bare link-only <p> items and nested <blockquote> wrappers
+     instead of lists. UA blockquote margins (40px left AND right, doubled when
+     nested) squeeze sub-entries into a narrow strip that looks centred/ragged
+     with 18px paragraph gaps. Give them one clean hierarchy indent, full width
+     on the right and compact directory spacing. Link-only selectors leave
+     ordinary prose blockquote quotations (whose content is not a bare <a>)
+     and footnote superscripts (where <a> sits inside <sup>) untouched. */
+  /* NOTE: never nest :has() inside :has() — CSS Selectors 4 forbids it and
+     Chromium drops the ENTIRE comma-separated rule block when one selector
+     contains nested :has(). These selectors all use flat :has(a[href]) only. */
+  p:has(> a[href]:only-child):not([align="center"]):not([align="right"]) {
+    text-align: left !important;
+    text-indent: 0 !important;
+    margin-top: 0.25em !important;
+    margin-bottom: 0.25em !important;
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+  }
+  blockquote:has(a[href]) {
+    text-align: left !important;
+    text-indent: 0 !important;
+    margin-left: 1.5em !important;
+    margin-right: 0 !important;
+    margin-top: 0.2em !important;
+    margin-bottom: 0.2em !important;
+  }
+  blockquote:has(a[href]) blockquote {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    margin-top: 0.2em !important;
+    margin-bottom: 0.2em !important;
+    text-align: left !important;
+    text-indent: 0 !important;
+  }
+`;
 var getStyles = (viewSettings, themeCode, customFonts = []) => {
   if (!themeCode) {
     themeCode = getThemeCode();
@@ -1067,6 +1129,7 @@ ${dialogueStyles}
 ${translationStyles}
 ${warichuStyles}
 ${rubyStyles}
+${tocLinkBlockStyles}
 ${userStylesheet}`;
 };
 var getCustomFontFaces = (fonts) => fonts.filter((font) => !!font.blobUrl).map((font) => {

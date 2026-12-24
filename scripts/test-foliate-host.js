@@ -57,7 +57,7 @@ async function main() {
         createFoliateEngine, dispatch, encodePayload, flattenToc, splitTxtChapters, mdToHtml,
         selectionPayload, appearanceCss, chromeTapAction, parseRules, applyRulesToHtml,
         wordRangeAtPoint, stripAuthorStyles, METHODS,
-        createSelectionGestureTracker, mergeLineRects,
+        createSelectionGestureTracker, mergeLineRects, paginatorMarginAttrs, extractReadableTextFromNode, findHighlightSpansInText, highlightRules, highlightRuleColor,
     } =
         await import(pathToFileURL(ENGINE_MJS).href);
 
@@ -313,13 +313,13 @@ async function main() {
     });
     await marginEngine.setViewSettings({
         bg: '#111', fg: '#eee',
-        defaultFontSize: 13.6, lineHeight: 1.5, marginPx: 24,
+        defaultFontSize: 13.6, lineHeight: 1.5, marginPx: 24, marginLeftPx: 8, marginRightPx: 4, marginTopPx: 12,
         maxColumnCount: 2, scrolled: false, overrideColor: true,
         isDarkMode: true, colorScheme: 'dark', defaultFont: 'serif',
     });
     eq('setViewSettings sets flow attribute', attrs.flow, 'paginated');
-    eq('setViewSettings sets margin-left', attrs['margin-left'], '24px');
-    eq('setViewSettings sets margin-top', attrs['margin-top'], '24px');
+    eq('setViewSettings sets independent exact margin-left', attrs['margin-left'], '8px');
+    eq('setViewSettings sets independent exact margin-top', attrs['margin-top'], '12px');
 
     const inlineAttrs = {};
     const inlineEngine = createFoliateEngine({
@@ -444,8 +444,8 @@ async function main() {
         nightCss.slice(0, 240),
     );
     check(
-        'night CSS applies line-height and padding',
-        nightCss.indexOf('line-height: 1.75') >= 0 && nightCss.indexOf('padding: 16px') >= 0,
+        'night CSS applies line-height and zero html padding (paginator owns margins)',
+        nightCss.indexOf('line-height: 1.75') >= 0 && nightCss.indexOf('padding: 0px') >= 0,
         nightCss.slice(0, 240),
     );
     check(
@@ -819,9 +819,9 @@ async function main() {
     {
         const { spineIndexOf, findTextRange } = await import(pathToFileURL(ENGINE_MJS).href);
 
-        eq('spineIndexOf reads a point cfi', spineIndexOf('epubcfi(/6/2[cover]!/4/2:0)'), 1);
+        eq('spineIndexOf reads a point cfi', spineIndexOf('epubcfi(/6/2[cover]!/4/2:0)'), 0);
         eq('spineIndexOf reads a range cfi', spineIndexOf('epubcfi(/6/4!/4/2:0,/4/2:50)'), 1);
-        eq('spineIndexOf rejects odd steps', spineIndexOf('epubcfi(/6/2!/3/1)'), null);
+        eq('spineIndexOf rejects odd steps', spineIndexOf('epubcfi(/6/3!/4/2:0)'), null);
         eq('spineIndexOf rejects no-indir cfis', spineIndexOf('epubcfi(/6/4)'), null);
         eq('spineIndexOf rejects garbage', spineIndexOf(''), null);
 
@@ -947,7 +947,7 @@ async function main() {
     const PAGINATOR_JS = path.join(
         ROOT, 'android', 'app', 'src', 'main', 'assets', 'foliate', 'paginator.js',
     );
-    const { getHorizontalColumnMetrics } = await import(pathToFileURL(PAGINATOR_JS).href);
+    const { getHorizontalColumnMetrics, getExactColumnMetrics } = await import(pathToFileURL(PAGINATOR_JS).href);
     delete globalThis.customElements;
     delete globalThis.NodeFilter;
     delete globalThis.HTMLElement;
@@ -981,6 +981,21 @@ async function main() {
         cellFontSize: 0, cellLetterSpacing: 0,
     });
     eq('degenerate cell metrics preserve the original width', degenerate.availableWidth, 326);
+
+    const exactTight = getExactColumnMetrics({ width: 360, marginLeft: 6, marginRight: 6 });
+    eq('exact margins keep requested left/right padding literally', exactTight.sidePaddingLeft, 6);
+    eq('exact margins right side is literal too', exactTight.sidePaddingRight, 6);
+    eq('exact margins column stride equals container width for drift-free turning',
+        exactTight.columnWidth + exactTight.columnGap, 360);
+    eq('exact margins outer padding plus column equals container width',
+        exactTight.sidePaddingLeft + exactTight.columnWidth + exactTight.sidePaddingRight, 360);
+    const exactZero = getExactColumnMetrics({ width: 360, marginLeft: -8, marginRight: 0 });
+    eq('negative/zero exact margin reaches physical screen edge (0px)',
+        exactZero.sidePaddingLeft, 0);
+    eq('negative/zero exact margin keeps positive column width', exactZero.columnWidth, 360);
+    const exactAsym = getExactColumnMetrics({ width: 360, marginLeft: 3, marginRight: 11 });
+    eq('asymmetric exact left margin is literal 3px', exactAsym.sidePaddingLeft, 3);
+    eq('asymmetric exact right margin is literal 11px', exactAsym.sidePaddingRight, 11);
 
 
     // ---- Selection gesture tracker (long-press self-drawn, double-tap lookup) ----
@@ -1113,6 +1128,126 @@ async function main() {
         eq('selectionEdges runs without unknown-method error (regression fix)', hostOut.results[1].error, null);
         eq('clearSelection runs without unknown-method error (regression fix)', hostOut.results[2].error, null);
     }
+
+    // ── Legacy <font size> ladder, sup isolation & inline glyph sizing ────────
+    {
+        const foliateDir = path.dirname(ENGINE_MJS);
+        const { normalizeInlineGlyphImages } = await import(pathToFileURL(ENGINE_MJS).href);
+        const { getStyles } = await import(pathToFileURL(path.join(foliateDir, 'readest-style.mjs')).href);
+
+        function fakeImg(wAttr, hAttr, parentText) {
+            const props = {};
+            return {
+                attrs: { width: wAttr, height: hAttr },
+                getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+                style: { setProperty(k, v, prio) { props[k] = { v, prio }; } },
+                _props: props,
+                parentElement: { textContent: parentText },
+            };
+        }
+        const smallGlyph = fakeImg('17', '15', '猗 皇后祁氏');
+        const bigFigure = fakeImg('1280', '257', '表格插图');
+        const smallLogo = fakeImg('137', '17', '');
+        const fakeDocLogo = { querySelectorAll: () => [smallLogo] };
+        eq('standalone small-height logo also pinned to HTML width', normalizeInlineGlyphImages(fakeDocLogo), 1);
+        eq('standalone small-height logo width is 137px', smallLogo._props.width.v, '137px');
+        const fakeDoc = { querySelectorAll: () => [smallGlyph, bigFigure] };
+        const pinnedCount = normalizeInlineGlyphImages(fakeDoc);
+        eq('normalizeInlineGlyphImages pins small-height images, skips tall figures', pinnedCount, 1);
+        eq('square inline glyph width scales with em', smallGlyph._props.width.v, 'auto');
+        eq('square inline glyph width priority important', smallGlyph._props.width.prio, 'important');
+        eq('square inline glyph height scaled to 1em', smallGlyph._props.height.v, '1em');
+        eq('square inline glyph baseline nudged', smallGlyph._props['vertical-align'].v, '-0.12em');
+        eq('large figure left untouched', Object.keys(bigFigure._props).length, 0);
+        const tallImage = fakeImg('40', '120', '图注文字');
+        normalizeInlineGlyphImages({ querySelectorAll: () => [tallImage] });
+        eq('tall image (>64px HTML height) left to responsive sizing', Object.keys(tallImage._props).length, 0);
+
+        const settings = {
+            marginTopPx: 20, marginRightPx: 20, marginBottomPx: 20, marginLeftPx: 20,
+            writingMode: 'horizontal-tb', vertical: false, useBookLayout: false,
+            overrideLayout: true, paragraphMargin: 1, lineHeight: 1.6, wordSpacing: 0,
+            letterSpacing: 0, textIndent: 0, fullJustification: false, hyphenation: false,
+            serifFont: 'Georgia', sansSerifFont: 'Arial', monospaceFont: 'Consolas',
+            defaultFont: 'serif', defaultCJKFont: 'Noto Serif CJK SC', defaultFontSize: 14.4,
+            minimumFontSize: 12, fontWeight: 400, overrideFont: false, overrideColor: true,
+            invertImgColorInDark: false, backgroundTextureId: '', isEink: false,
+            isFixedLayout: false, userStylesheet: '', zoomLevel: 100,
+        };
+        const css = getStyles(settings, { bg: '#fff', fg: '#111', primary: '#333', isDarkMode: false }, []);
+        eq('font[size=7] uses bounded 1.65rem ladder, not 3x body',
+            /font\[size="7"\]\s*\{\s*font-size:\s*1\.65rem/.test(css), true);
+        eq('legacy 3x font[size=7] rule removed',
+            /font\[size="7"\]\s*\{\s*font-size:\s*3\s*px/.test(css), false);
+        eq('sup descendants locked to 1em so inner font[size] cannot enlarge superscripts',
+            /sup\s*\*,\s*sub\s*\*\s*\{\s*font-size:\s*1em\s*!important/.test(css), true);
+        eq('sup font-size uses !important so publisher .zhushi classes cannot reset it to 1em',
+            /sup\s*\{\s*[^}]*font-size:\s*0\.7em\s*!important/.test(css), true);
+        eq('link-only TOC blockquote alignment styles included',
+            css.includes('blockquote:has(a[href])'), true);
+        // Chromium drops an entire CSS rule block if it nests :has() inside :has().
+        function hasNestedHasInSelectors(text) {
+            const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '');
+            // Check each selector before a declaration block separately.
+            for (const rule of stripped.split('}')) {
+                const open = rule.lastIndexOf('{');
+                if (open < 0) continue;
+                const selectorPart = rule.slice(0, open);
+                let depth = 0;
+                const hasDepth = [];
+                for (let i = 0; i < selectorPart.length; i++) {
+                    const c = selectorPart[i];
+                    if (c === '(') depth++;
+                    else if (c === ')') { depth = Math.max(0, depth - 1); while (hasDepth.length && hasDepth[hasDepth.length - 1] > depth) hasDepth.pop(); }
+                    if (selectorPart.startsWith(':has(', i)) {
+                        if (hasDepth.length > 0 || (depth > 0 && false)) {
+                            // nested inside another :has( if an active :has( paren is still open
+                        }
+                        if (hasDepth.length > 0) return true;
+                        hasDepth.push(depth + 1);
+                    }
+                }
+            }
+            return false;
+        }
+        eq('nested :has detector self-test positive', hasNestedHasInSelectors('blockquote:has(> blockquote:has(a)) { color: red }'), true);
+        eq('nested :has detector self-test comma-list negative', hasNestedHasInSelectors('a:has(b), c:has(d) { color: red }'), false);
+        eq('stylesheet never nests :has() inside :has()', hasNestedHasInSelectors(css), false);
+    }
+
+    // Paginator margins: four independent values, header/footer bands never collapse.
+    eq('paginator margins pass through exact user CSS px values', JSON.stringify(paginatorMarginAttrs({ marginTopPx: 10, marginRightPx: 20, marginBottomPx: 30, marginLeftPx: 40, marginPx: 0 }, false)), JSON.stringify({ top: '10px', right: '20px', bottom: '30px', left: '40px' }));
+    eq('negative paginator top margin clamps to 0px (flush below header band)', paginatorMarginAttrs({ marginTopPx: -40, marginBottomPx: -19, marginLeftPx: -19, marginRightPx: -19, marginPx: 0 }, false).top, '0px');
+    eq('negative paginator left margin clamps to 0px at physical screen edge', paginatorMarginAttrs({ marginLeftPx: -19, marginPx: 0 }, false).left, '0px');
+    eq('default null margins give tight 4/6 screen-filling insets', JSON.stringify(paginatorMarginAttrs({}, false)), JSON.stringify({ top: '4px', right: '6px', bottom: '4px', left: '6px' }));
+    eq('fixed layout keeps its marginPx padding style untouched', appearanceCss({ marginPx: 16, isFixedLayout: true }).indexOf('padding: 16px') >= 0, true);
+
+    // Readable text extraction & highlight-rule span finder
+    const mockTree = {
+        nodeType: 9,
+        body: {
+            nodeType: 1, tagName: 'BODY',
+            childNodes: [
+                { nodeType: 1, tagName: 'H1', childNodes: [{ nodeType: 3, nodeValue: ' 第一章 ' }] },
+                { nodeType: 1, tagName: 'STYLE', childNodes: [{ nodeType: 3, nodeValue: 'p{color:red}' }] },
+                { nodeType: 1, tagName: 'P', childNodes: [{ nodeType: 3, nodeValue: '第一段   文字' }, { nodeType: 1, tagName: 'BR', childNodes: [] }, { nodeType: 3, nodeValue: '第二行' }] },
+                { nodeType: 1, tagName: 'SCRIPT', childNodes: [{ nodeType: 3, nodeValue: 'alert(1)' }] },
+            ],
+        },
+    };
+    eq('extractReadableTextFromNode skips script/style and joins blocks',
+        extractReadableTextFromNode(mockTree), '第一章\n第一段 文字\n第二行');
+    eq('findHighlightSpansInText plain multiple non-overlapping',
+        JSON.stringify(findHighlightSpansInText('ai x ai', 'ai', false)), JSON.stringify([[0, 2], [5, 7]]));
+    eq('findHighlightSpansInText regex match',
+        JSON.stringify(findHighlightSpansInText('第1章 第22章', '\\d+', true)), JSON.stringify([[1, 2], [5, 7]]));
+    eq('findHighlightSpansInText zero-length regex safe', findHighlightSpansInText('abc', 'x*', true).length, 0);
+    eq('highlightRules filters enabled highlight type only',
+        highlightRules(JSON.stringify([{ pattern: 'a', type: 'highlight' }, { pattern: 'b', type: 'replace' }, { pattern: 'c', type: 'highlight', enabled: false }])).length, 1);
+    eq('highlightRuleColor accepts hex and rejects css injection',
+        highlightRuleColor({ highlightColor: '#ffcc00' }, 0), '#ffcc00');
+    eq('highlightRuleColor fallback palette',
+        highlightRuleColor({ highlightColor: 'red; } body { display:none' }, 1), '#b7f0b1');
 
     if (failures.length) {
         console.log(`\n${failures.length} failed, ${passed} passed`);

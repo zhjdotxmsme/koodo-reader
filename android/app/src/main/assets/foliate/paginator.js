@@ -924,7 +924,7 @@ class View {
         if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
     }
-    scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth }) {
+    scrolled({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, exactMargins }) {
         const vertical = this.#vertical
         const doc = this.document
         setStylesImportant(doc.documentElement, {
@@ -933,10 +933,13 @@ class View {
             'height': 'auto',
             'width': 'auto',
         })
-        const availableWidth = Math.trunc(width - marginLeft - marginRight)
+        const exactSide = exactMargins === true && !vertical
+        const sidePaddingLeft = exactSide ? Math.max(0, Math.round(Number(marginLeft) || 0)) : marginLeft / 2 + gap / 2
+        const sidePaddingRight = exactSide ? Math.max(0, Math.round(Number(marginRight) || 0)) : marginRight / 2 + gap / 2
+        const availableWidth = exactSide
+            ? Math.max(1, Math.trunc(width - sidePaddingLeft - sidePaddingRight))
+            : Math.trunc(width - marginLeft - marginRight)
         const availableHeight = Math.trunc(height - marginTop - marginBottom)
-        const sidePaddingLeft = marginLeft / 2 + gap / 2
-        const sidePaddingRight = marginRight / 2 + gap / 2
         setStyles(doc.documentElement, {
             'padding': vertical
                 ? `${marginTop * 1.5}px 0px ${marginBottom * 1.5}px 0px`
@@ -987,7 +990,7 @@ class View {
         this.#directionStyle.textContent =
             `body > *:not([dir]) { direction: ${this.#docDirection}; }`
     }
-    columnize({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount, columnGap, cellFontSize, cellLetterSpacing }) {
+    columnize({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount, columnGap, cellFontSize, cellLetterSpacing, exactMargins }) {
         const vertical = this.#vertical
         this.#size = vertical ? height : width
         this.#columnCount = columnCount || 1
@@ -996,14 +999,16 @@ class View {
         const {
             columnGap: horizontalColumnGap, sidePaddingLeft, sidePaddingRight,
             columnWidth: columnWidthHint, availableWidth: horizontalAvailableWidth,
-        } = getHorizontalColumnMetrics({
-            width, marginLeft, marginRight, gap, columnWidth, columnCount,
-            columnGap: vertical ? null : columnGap,
-            // Vertical writing quantises along the block axis elsewhere; only
-            // horizontal paginated columns sit on the CJK cell grid.
-            cellFontSize: vertical ? undefined : cellFontSize,
-            cellLetterSpacing: vertical ? undefined : cellLetterSpacing,
-        })
+        } = (exactMargins && !vertical && (columnCount || 1) === 1
+            ? getExactColumnMetrics({ width, marginLeft, marginRight })
+            : getHorizontalColumnMetrics({
+                width, marginLeft, marginRight, gap, columnWidth, columnCount,
+                columnGap: vertical ? null : columnGap,
+                // Vertical writing quantises along the block axis elsewhere; only
+                // horizontal paginated columns sit on the CJK cell grid.
+                cellFontSize: vertical ? undefined : cellFontSize,
+                cellLetterSpacing: vertical ? undefined : cellLetterSpacing,
+            }))
         setStylesImportant(doc.documentElement, {
             'box-sizing': 'border-box',
             'column-width': `${columnWidthHint}px`,
@@ -1505,6 +1510,29 @@ const quantizeColumnMetrics = (metrics, fontSize, letterSpacing) => {
 // `cellFontSize` / `cellLetterSpacing` quantise the column to whole CJK
 // character cells (see quantizeColumnMetrics); the host passes them only for
 // horizontal paginated layouts.
+/**
+ * Exact-margin single-column metrics (`exact-margins` attribute).
+ *
+ * Unlike the spread model (which treats margin-left/right as inter-page slot
+ * widths and adds gap/2 + cell-rounding slack into side paddings), here the
+ * margin attributes ARE the true outer screen-edge offsets in CSS px.
+ * Page-turn tiling stays exact because columnWidth + columnGap == container
+ * width and columnGap == sidePaddingLeft + sidePaddingRight.
+ */
+export const getExactColumnMetrics = ({ width, marginLeft, marginRight }) => {
+    const padL = Math.max(0, Math.round(Number(marginLeft) || 0))
+    const padR = Math.max(0, Math.round(Number(marginRight) || 0))
+    const col = Math.max(1, Math.trunc(width - padL - padR))
+    const gapOut = Math.max(0, Math.round(width - col))
+    return {
+        columnGap: gapOut,
+        sidePaddingLeft: padL,
+        sidePaddingRight: padR,
+        columnWidth: col,
+        availableWidth: col,
+    }
+}
+
 export const getHorizontalColumnMetrics = ({ width, marginLeft, marginRight, gap, columnWidth, columnCount, columnGap, cellFontSize, cellLetterSpacing }) => {
     const multi = columnCount > 1
     if (!multi || !Number.isFinite(columnGap) || columnGap < 0) {
@@ -1557,7 +1585,7 @@ export const getColumnGapHostTracks = ({ columnGap, marginLeft, marginRight, hos
 export class Paginator extends HTMLElement {
     static observedAttributes = [
         'flow', 'gap', 'column-gap', 'cell-font-size', 'cell-letter-spacing',
-        'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
+        'margin-top', 'margin-bottom', 'margin-left', 'margin-right', 'exact-margins',
         'max-inline-size', 'max-block-size', 'max-column-count',
         'no-preload', 'no-background', 'no-continuous-scroll',
     ]
@@ -1998,6 +2026,7 @@ export class Paginator extends HTMLElement {
             // same explicit re-render as the other non-resizing attributes.
             case 'cell-font-size':
             case 'cell-letter-spacing':
+            case 'exact-margins':
                 this.render()
                 break
             case 'gap':
@@ -2401,7 +2430,7 @@ export class Paginator extends HTMLElement {
             this.columnCount = 1
             this.#replaceBackground()
 
-            const layout = { width, height, flow, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount: 1, rtl: this.#rtl }
+            const layout = { width, height, flow, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount: 1, rtl: this.#rtl, exactMargins: this.hasAttribute('exact-margins') }
             this.#lastLayout = layout
             return layout
         }
@@ -2442,7 +2471,7 @@ export class Paginator extends HTMLElement {
         // columnize), and columnize itself keeps vertical flows out.
         const cellFontSize = Number.parseFloat(this.getAttribute('cell-font-size'))
         const cellLetterSpacing = Number.parseFloat(this.getAttribute('cell-letter-spacing'))
-        const layout = { width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount: divisor, columnGap, cellFontSize, cellLetterSpacing, rtl: this.#rtl }
+        const layout = { width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount: divisor, columnGap, cellFontSize, cellLetterSpacing, rtl: this.#rtl, exactMargins: this.hasAttribute('exact-margins') }
         this.#lastLayout = layout
         return layout
     }

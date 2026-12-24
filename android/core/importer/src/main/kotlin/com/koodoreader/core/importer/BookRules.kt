@@ -40,11 +40,11 @@ object BookRules {
 
     /**
      * Extensions the **library import UI** offers (folder / multi-file picker).
-     * Narrower than [BOOK_EXTENSIONS] so junk files in a folder are ignored
-     * without spinning the full pipeline.
+     * Matches [BOOK_EXTENSIONS] (all natively readable formats: EPUB, PDF, TXT,
+     * DOCX, FB2, HTML, MD, CHM, CBZ/CBT/CB7, etc.); CBR stays excluded per policy.
      */
     val LIBRARY_IMPORT_EXTENSIONS: List<String> =
-        listOf("epub", "pdf", "mobi", "azw", "azw3")
+        BOOK_EXTENSIONS.filter { it != "cbr" }
 
     /** Canonical MIME type per supported native book extension. */
     val MIME_BY_EXT: Map<String, String> =
@@ -80,9 +80,15 @@ object BookRules {
     fun isLibraryImportName(name: String?): Boolean =
         getExt(name) in LIBRARY_IMPORT_EXTENSIONS
 
-    /** MIME types passed to [android.content.Intent] for multi-file import. */
-    fun libraryImportMimeTypes(): Array<String> =
-        LIBRARY_IMPORT_EXTENSIONS.mapNotNull { MIME_BY_EXT[it] }.distinct().toTypedArray()
+    /**
+     * MIME types passed to [android.content.Intent] for multi-file import.
+     *
+     * SAF greys out files whose provider-reported MIME is not in the list
+     * (CBZ/DOCX/MD/CHM are commonly reported as octet-stream or zip by OEM
+     * document providers), so the picker offers `*\/` and the extension
+     * whitelist ([isLibraryImportName]) filters out non-books afterwards.
+     */
+    fun libraryImportMimeTypes(): Array<String> = arrayOf("*/*")
 
     /** Canonical MIME type for a file name's extension ("" if not a known book). */
     fun mimeForExt(name: String?): String = MIME_BY_EXT[getExt(name)] ?: ""

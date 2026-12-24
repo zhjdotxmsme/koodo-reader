@@ -82,6 +82,6 @@ class WebViewTapGate(
 
     companion object {
         const val DEFAULT_LONG_PRESS_SUPPRESS_MS = 380L
-        const val DEFAULT_SINGLE_TAP_DELAY_MS = 240L
+        const val DEFAULT_SINGLE_TAP_DELAY_MS = 300L
     }
 }

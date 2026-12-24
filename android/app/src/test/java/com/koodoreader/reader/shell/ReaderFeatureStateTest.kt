@@ -84,12 +84,12 @@ class ReaderFeatureStateTest {
             mapOf("lineHeightRatio" to "9", "marginHorizontalPx" to "400"),
         )
         assertEquals(2f, ReaderFeatureCodec.clampedLineHeight(high), 0.001f)
-        assertEquals(80f, ReaderFeatureCodec.clampedMargin(high), 0.001f)
+        assertEquals(48f, ReaderFeatureCodec.clampedMargin(high), 0.001f)
         val low = ReaderFeatureCodec.fromMap(
             mapOf("lineHeightRatio" to "0.2", "marginHorizontalPx" to "-200"),
         )
         assertEquals(1f, ReaderFeatureCodec.clampedLineHeight(low), 0.001f)
-        assertEquals(-40f, ReaderFeatureCodec.clampedMargin(low), 0.001f)
+        assertEquals(0f, ReaderFeatureCodec.clampedMargin(low), 0.001f)
     }
 
     @Test

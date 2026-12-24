@@ -14,8 +14,20 @@ import com.koodoreader.core.dbio.DataExport
 import com.koodoreader.core.dbio.DataImport
 import com.koodoreader.core.dbio.Row
 import com.koodoreader.core.dbio.TableSource
+import com.koodoreader.engine.annotate.AnnotationCodec
+import com.koodoreader.engine.annotate.BookmarkRow as AnnotateBookmarkRow
+import com.koodoreader.engine.annotate.HighlightColor
+import com.koodoreader.engine.annotate.JsonValue
+import com.koodoreader.engine.annotate.NoteRow as AnnotateNoteRow
+import com.koodoreader.engine.annotate.asString
+import com.koodoreader.engine.annotate.parseJson
+import com.koodoreader.engine.annotate.toJsonString
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -142,8 +154,8 @@ object DesktopBridge {
         outDir.mkdirs()
         val tables: Map<String, List<Row>> = mapOf(
             "books" to db.bookDao().observeAll().first().map { rowOf(it) },
-            "notes" to db.noteDao().observeAll().first().map { rowOf(it) },
-            "bookmarks" to db.bookmarkDao().observeAll().first().map { rowOf(it) },
+            "notes" to db.noteDao().observeAll().first().map { noteToDesktopRow(it) },
+            "bookmarks" to db.bookmarkDao().observeAll().first().map { bookmarkToDesktopRow(it) },
             "plugins" to db.pluginDao().getAll().map { rowOf(it) },
             "words" to db.wordDao().observeAll().first().map { rowOf(it) },
         )
@@ -196,7 +208,7 @@ object DesktopBridge {
                     n
                 }
                 "notes" -> {
-                    val rows = ts.rows.map { rowOfNote(it) }
+                    val rows = ts.rows.map { noteFromDesktopRow(it) }
                     var n = 0
                     db.withTransaction {
                         for (chunk in rows.chunked(BATCH)) { db.noteDao().upsertAll(chunk); n += chunk.size }
@@ -204,7 +216,7 @@ object DesktopBridge {
                     n
                 }
                 "bookmarks" -> {
-                    val rows = ts.rows.map { rowOfBookmark(it) }
+                    val rows = ts.rows.map { bookmarkFromDesktopRow(it) }
                     var n = 0
                     db.withTransaction {
                         for (chunk in rows.chunked(BATCH)) { db.bookmarkDao().upsertAll(chunk); n += chunk.size }
@@ -252,19 +264,76 @@ object DesktopBridge {
         path = str(r, "path"), charset = str(r, "charset"),
     )
 
-    private fun rowOfNote(r: Row) = NoteEntity(
-        key = requireNotNull(str(r, "key")) { "notes row without key" },
-        bookKey = str(r, "bookKey"), date = str(r, "date"), chapter = str(r, "chapter"),
-        chapterIndex = lng(r, "chapterIndex"), text = str(r, "text"), cfi = str(r, "cfi"),
-        range = str(r, "range"), notes = str(r, "notes"), percentage = str(r, "percentage"),
-        color = lng(r, "color"), tag = str(r, "tag"),
-    )
+    /**
+     * Map a desktop `.db` `notes` row into Room via [AnnotationCodec].
+     *
+     * Desktop `cfi` holds a JSON-encoded `recordLocation` string (or a legacy
+     * bare CFI); `color` holds a hex / `styleType-#hex` string or packed number;
+     * `tag` holds a JSON array string. Room instead stores a bare canonical CFI
+     * (range CFI for highlights/notes), `HighlightColor.code` (1..8), a JSON tag
+     * array, and a `yyyy-MM-dd` date string readable by `noteTimestampOrNull`
+     * and [DataExport.parseDate].
+     */
+    internal fun noteFromDesktopRow(r: Row): NoteEntity {
+        val key = r["key"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("notes row without key")
+        val entries = LinkedHashMap<String, JsonValue>()
+        entries["key"] = JsonValue.of(key)
+        entries["bookKey"] = anyToJsonValue(r["bookKey"])
+        entries["chapter"] = anyToJsonValue(r["chapter"])
+        entries["chapterIndex"] = anyToLong(r["chapterIndex"])?.let { JsonValue.of(it) } ?: JsonValue.JsonNull
+        entries["text"] = anyToJsonValue(r["text"])
+        entries["cfi"] = anyToJsonValue(r["cfi"])
+        entries["range"] = anyToJsonValue(r["range"])
+        entries["notes"] = anyToJsonValue(r["notes"])
+        entries["percentage"] = r["percentage"]?.toString()?.let { JsonValue.of(it) } ?: JsonValue.JsonNull
+        val colorCode = parseColorToCode(r["color"]) ?: HighlightColor.DEFAULT.code.toLong()
+        entries["color"] = JsonValue.of(colorCode)
+        entries["tag"] = JsonValue.stringArray(parseTagsList(r["tag"]))
 
-    private fun rowOfBookmark(r: Row) = BookmarkEntity(
-        key = requireNotNull(str(r, "key")) { "bookmarks row without key" },
-        bookKey = str(r, "bookKey"), cfi = str(r, "cfi"), label = str(r, "label"),
-        percentage = str(r, "percentage"), chapter = str(r, "chapter"),
-    )
+        val decoded = AnnotationCodec.fromNoteRecord(JsonValue.JsonObject(entries))
+        val roomRow = AnnotationCodec.toNoteRow(decoded)
+        return NoteEntity(
+            key = key,
+            bookKey = roomRow.bookKey?.takeIf { it.isNotEmpty() },
+            date = normalizeIsoDate(r["date"], key),
+            chapter = roomRow.chapter?.takeIf { it.isNotEmpty() },
+            chapterIndex = roomRow.chapterIndex,
+            text = roomRow.text?.takeIf { it.isNotEmpty() },
+            cfi = roomRow.cfi?.takeIf { it.isNotEmpty() },
+            range = roomRow.range,
+            notes = roomRow.notes?.takeIf { it.isNotEmpty() },
+            percentage = if (r["percentage"] == null) null else roomRow.percentage,
+            color = colorCode,
+            tag = decoded.tags.takeIf { it.isNotEmpty() }?.let {
+                toJsonString(JsonValue.stringArray(it))
+            },
+        )
+    }
+
+    /** Map a desktop `.db` `bookmarks` row into Room (`cfi` unwrapped to bare CFI). */
+    internal fun bookmarkFromDesktopRow(r: Row): BookmarkEntity {
+        val key = r["key"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("bookmarks row without key")
+        val entries = LinkedHashMap<String, JsonValue>()
+        entries["key"] = JsonValue.of(key)
+        entries["bookKey"] = anyToJsonValue(r["bookKey"])
+        entries["cfi"] = anyToJsonValue(r["cfi"])
+        entries["label"] = anyToJsonValue(r["label"])
+        entries["percentage"] = r["percentage"]?.toString()?.let { JsonValue.of(it) } ?: JsonValue.JsonNull
+        entries["chapter"] = anyToJsonValue(r["chapter"])
+
+        val decoded = AnnotationCodec.fromBookmarkRecord(JsonValue.JsonObject(entries))
+        val roomRow = AnnotationCodec.toBookmarkRow(decoded)
+        return BookmarkEntity(
+            key = key,
+            bookKey = roomRow.bookKey?.takeIf { it.isNotEmpty() },
+            cfi = roomRow.cfi?.takeIf { it.isNotEmpty() },
+            label = roomRow.label?.takeIf { it.isNotEmpty() },
+            percentage = if (r["percentage"] == null) null else roomRow.percentage,
+            chapter = roomRow.chapter?.takeIf { it.isNotEmpty() },
+        )
+    }
 
     private fun rowOfPlugin(r: Row) = PluginEntity(
         key = requireNotNull(str(r, "key")) { "plugins row without key" },
@@ -286,16 +355,60 @@ object DesktopBridge {
         "size" to b.size, "page" to b.page, "path" to b.path, "charset" to b.charset,
     )
 
-    private fun rowOf(n: NoteEntity): Row = mapOf(
-        "key" to n.key, "bookKey" to n.bookKey, "date" to n.date, "chapter" to n.chapter,
-        "chapterIndex" to n.chapterIndex, "text" to n.text, "cfi" to n.cfi, "range" to n.range,
-        "notes" to n.notes, "percentage" to n.percentage, "color" to n.color, "tag" to n.tag,
-    )
+    /**
+     * Build the desktop `.db` `notes` row through [AnnotationCodec.toNoteRecord].
+     * Nested JSON values (`date` object, `tag` array) are serialized to JSON
+     * TEXT strings because desktop `sqliteToJson.notes` runs `JSON.parse` on
+     * them; `cfi` is already a recordLocation JSON string inside the record
+     * (`JsonStr`), so it is written verbatim; `color` is the palette hex string.
+     */
+    internal fun noteToDesktopRow(n: NoteEntity, nowMillis: Long = System.currentTimeMillis()): Row {
+        val resolvedDate = resolveExportDate(n.date, n.key, nowMillis)
+        val base = AnnotationCodec.noteRowToAnnotation(
+            AnnotateNoteRow(
+                key = n.key,
+                bookKey = n.bookKey,
+                date = n.date,
+                chapter = n.chapter,
+                chapterIndex = n.chapterIndex,
+                text = n.text,
+                cfi = n.cfi,
+                range = n.range,
+                notes = n.notes,
+                percentage = n.percentage,
+                color = n.color,
+                tag = n.tag,
+            ),
+        )
+        val annotation = base.copy(
+            color = HighlightColor.fromCode(parseColorToCode(n.color)),
+            tags = parseTagsList(n.tag),
+            createdAt = resolvedDate.time,
+        )
+        val entries = LinkedHashMap<String, JsonValue>(AnnotationCodec.toNoteRecord(annotation).entries)
+        entries["date"] = desktopDateObject(n.date, n.key, nowMillis)
+        val row = LinkedHashMap<String, Any?>(entries.size)
+        for ((k, v) in entries) row[k] = v.toSqliteValue()
+        return row
+    }
 
-    private fun rowOf(m: BookmarkEntity): Row = mapOf(
-        "key" to m.key, "bookKey" to m.bookKey, "cfi" to m.cfi, "label" to m.label,
-        "percentage" to m.percentage, "chapter" to m.chapter,
-    )
+    /** Build the desktop `.db` `bookmarks` row (`cfi` as recordLocation JSON string). */
+    internal fun bookmarkToDesktopRow(b: BookmarkEntity): Row {
+        val a = AnnotationCodec.bookmarkRowToAnnotation(
+            AnnotateBookmarkRow(
+                key = b.key,
+                bookKey = b.bookKey,
+                cfi = b.cfi,
+                label = b.label,
+                percentage = b.percentage,
+                chapter = b.chapter,
+            ),
+        )
+        val record = AnnotationCodec.toBookmarkRecord(a)
+        val row = LinkedHashMap<String, Any?>(record.entries.size)
+        for ((k, v) in record.entries) row[k] = v.toSqliteValue()
+        return row
+    }
 
     private fun rowOf(p: PluginEntity): Row = mapOf(
         "key" to p.key, "type" to p.type, "displayName" to p.displayName, "icon" to p.icon,
@@ -305,8 +418,10 @@ object DesktopBridge {
     )
 
     private fun rowOf(w: WordEntity): Row = mapOf(
-        "key" to w.key, "bookKey" to w.bookKey, "date" to w.date, "word" to w.word,
-        "sentence" to w.sentence, "chapter" to w.chapter,
+        "key" to w.key, "bookKey" to w.bookKey,
+        // Desktop `sqliteToJson.words` JSON.parses `date`; never write a bare date string.
+        "date" to toJsonString(desktopDateObject(w.date, w.key, System.currentTimeMillis())),
+        "word" to w.word, "sentence" to w.sentence, "chapter" to w.chapter,
     )
 
     // --------------------------------------------------------- data export
@@ -322,7 +437,7 @@ object DesktopBridge {
     ): DataExport.NoteRow {
         val book = books[n.bookKey]
         val isHighlight = n.notes.isNullOrEmpty()
-        val parsedDate = n.date?.let { DataExport.parseDate(it) } ?: Date(0)
+        val parsedDate = resolveExportDate(n.date, n.key)
         return DataExport.NoteRow(
             key = n.key,
             bookKey = n.bookKey,
@@ -334,7 +449,7 @@ object DesktopBridge {
             text = n.text,
             notes = n.notes, // null for highlights (desktop contract)
             percentage = n.percentage,
-            color = n.color,
+            color = packedColorForExport(n.color),
             tag = parseTag(n.tag),
             date = parsedDate,
             exportType = if (isHighlight) DataExport.ExportType.HIGHLIGHT else DataExport.ExportType.NOTE,
@@ -356,26 +471,197 @@ object DesktopBridge {
             chapter = w.chapter,
             word = w.word,
             sentence = w.sentence,
-            date = w.date?.let { DataExport.parseDate(it) } ?: Date(0),
+            date = resolveExportDate(w.date, w.key),
         )
     }
 
     /**
-     * Reverse a `"a,b,c"` string back to a `List<String>`. Tags land in
-     * Room as either a desktop JSON array string `["a","b"]` or a plain
-     * comma list — both forms are accepted to keep parity with older
-     * imports.
+     * Date for export columns: stored `date` first, then the creation-millis
+     * `key` (all locally created notes have a millisecond key and null `date`),
+     * and only then `now` — NEVER `Date(0)` (`1970-01-01`).
      */
-    private fun parseTag(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        val trimmed = raw.trim()
-        // JSON array form (Kotlin writes `["a","b"]` for tag column)
-        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-            val inner = trimmed.substring(1, trimmed.length - 1)
-            if (inner.isBlank()) return emptyList()
-            return inner.split(",").map { it.trim().removeSurrounding("\"") }.filter { it.isNotEmpty() }
+    internal fun resolveExportDate(
+        rawDate: String?,
+        key: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Date =
+        rawDate?.let { DataExport.parseDate(it) }
+            ?: key.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { Date(it) }
+            ?: Date(nowMillis)
+
+    /**
+     * `DataExport.splitColor` unpacks `0xSTTT....` packed integers (style byte
+     * + RGB). Native Room colors are `1..8` codes, so pack them with the
+     * background style byte before handing them to `DataExport` (otherwise
+     * code `2` would export as `#000002`).
+     */
+    private fun packedColorForExport(color: Long?): Long? {
+        if (color != null && color in 1L..8L) {
+            val rgb = parseHexRgb(HighlightColor.fromCode(color).hex) ?: return color
+            return 0x10000000L or rgb
         }
-        return trimmed.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return color
+    }
+
+    /**
+     * Tags in Room may be a JSON array string (`["a","b"]`) or a legacy comma
+     * list (`a,b`). Parse JSON properly so commas/quotes inside a tag survive.
+     */
+    private fun parseTag(raw: String?): List<String> = parseTagsList(raw)
+
+    private fun parseTagsList(raw: Any?): List<String> {
+        when (raw) {
+            null -> return emptyList()
+            is List<*> -> return raw.mapNotNull { it?.toString() }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
+        val trimmed = raw.toString().trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("[")) {
+            val parsed = runCatching { parseJson(trimmed) as? JsonValue.JsonArray }.getOrNull()
+            if (parsed != null) {
+                return parsed.items.mapNotNull { it.asString() }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+            }
+        }
+        return trimmed.split(",")
+            .map { it.trim().removeSurrounding("\"").trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun desktopDateObject(rawDate: String?, key: String, nowMillis: Long): JsonValue.JsonObject {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+        cal.time = resolveExportDate(rawDate, key, nowMillis)
+        return JsonValue.JsonObject(
+            "year" to JsonValue.of(cal.get(Calendar.YEAR)),
+            "month" to JsonValue.of(cal.get(Calendar.MONTH) + 1),
+            "day" to JsonValue.of(cal.get(Calendar.DAY_OF_MONTH)),
+        )
+    }
+
+    /** Room `NoteEntity.date` normalization: `yyyy-MM-dd` (UTC), or null when unknown. */
+    private fun normalizeIsoDate(rawDate: Any?, key: String): String? {
+        val rawString = rawDate as? String ?: rawDate?.toString()
+        val parsed = rawString?.let { DataExport.parseDate(it) }
+            ?: key.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { Date(it) }
+            ?: return null
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(parsed)
+    }
+
+    /**
+     * Convert a codec [JsonValue] to a SQLite bind value (`String` / `Long` /
+     * `Double` / `null`). Both the JDBC writer (`setObject`) and Android's
+     * framework writer (`bindString`/`bindLong`/`bindDouble`) handle these
+     * exact runtime types; `JsonObject`/`JsonArray` become JSON TEXT strings.
+     */
+    private fun JsonValue.toSqliteValue(): Any? = when (this) {
+        is JsonValue.JsonNull -> null
+        is JsonValue.JsonStr -> value
+        is JsonValue.JsonNum -> if (isIntegral) value.toLong() else value
+        is JsonValue.JsonBool -> if (value) 1L else 0L
+        is JsonValue.JsonObject -> toJsonString(this)
+        is JsonValue.JsonArray -> toJsonString(this)
+    }
+
+    private fun anyToJsonValue(value: Any?): JsonValue = when (value) {
+        null -> JsonValue.JsonNull
+        is JsonValue -> value
+        is String -> JsonValue.of(value)
+        is Boolean -> JsonValue.of(value)
+        is Int -> JsonValue.of(value)
+        is Long -> JsonValue.of(value)
+        is Double -> JsonValue.of(value)
+        is Float -> JsonValue.of(value.toDouble())
+        is Number -> JsonValue.of(value.toDouble())
+        else -> JsonValue.of(value.toString())
+    }
+
+    private fun anyToLong(value: Any?): Long? = when (value) {
+        is Long -> value
+        is Int -> value.toLong()
+        is Float -> value.toLong()
+        is Double -> value.toLong()
+        is Number -> value.toLong()
+        is String -> value.trim().toLongOrNull()
+        else -> null
+    }
+
+    /**
+     * Resolve a desktop `.db` / imported `color` to a Room `HighlightColor.code`
+     * (`1L..8L`), never `1970`-style nonsense or a raw RGB integer that
+     * `HighlightColor.fromCode` would turn into default yellow.
+     *
+     * Accepted inputs:
+     *  - `1..8` numeric codes (Room's native convention, preserved verbatim);
+     *  - packed `0xSTTT....` / ARGB / `0xRRGGBB` numbers (low 24 RGB bits matched
+     *    to the nearest palette entry);
+     *  - hex strings (`#RRGGBB`, `RRGGBB`, `#RGB`, 8-digit ARGB hex) and desktop
+     *    `styleType-#RRGGBB` strings such as `background-#FFE54C`.
+     * Unrecognized / null values fall back to `HighlightColor.DEFAULT` code.
+     */
+    internal fun parseColorToCode(raw: Any?): Long? {
+        val resolved = when (raw) {
+            null -> HighlightColor.DEFAULT
+            is Number -> highlightColorFromNumber(raw.toLong())
+            is String -> highlightColorFromString(raw)
+            else -> null
+        } ?: HighlightColor.DEFAULT
+        return resolved.code.toLong()
+    }
+
+    private fun highlightColorFromNumber(v: Long): HighlightColor {
+        if (v in 1L..8L) return HighlightColor.fromCode(v)
+        if (v == 0L) return HighlightColor.DEFAULT
+        if (v in 0L until 0x100000L) return HighlightColor.DEFAULT
+        return nearestHighlightColorByRgb(v and 0xFFFFFFL)
+    }
+
+    private fun highlightColorFromString(raw: String): HighlightColor {
+        val s = raw.trim()
+        if (s.isEmpty()) return HighlightColor.DEFAULT
+        s.toLongOrNull()?.let { return highlightColorFromNumber(it) }
+        HighlightColor.entries.firstOrNull { it.name.equals(s, ignoreCase = true) }
+            ?.let { return it }
+        val token = if (s.contains('-')) s.substringAfterLast('-').trim() else s
+        val rgb = parseHexRgb(token) ?: return HighlightColor.DEFAULT
+        return nearestHighlightColorByRgb(rgb)
+    }
+
+    private fun parseHexRgb(token: String): Long? {
+        val hex = token.trim().removePrefix("#")
+        val six = when (hex.length) {
+            8 -> hex.substring(2)
+            3 -> hex.map { "$it$it" }.joinToString("")
+            6 -> hex
+            else -> return null
+        }
+        if (six.any { it.digitToIntOrNull(16) == null }) return null
+        return six.toLong(16)
+    }
+
+    /** Nearest `HighlightColor` by squared RGB distance (exact palette hex matches with distance 0). */
+    private fun nearestHighlightColorByRgb(rgb: Long): HighlightColor {
+        val r = (rgb shr 16) and 0xFF
+        val g = (rgb shr 8) and 0xFF
+        val b = rgb and 0xFF
+        var best = HighlightColor.DEFAULT
+        var bestDist = Long.MAX_VALUE
+        for (candidate in HighlightColor.entries) {
+            val crgb = parseHexRgb(candidate.hex) ?: continue
+            val dr = r - ((crgb shr 16) and 0xFF)
+            val dg = g - ((crgb shr 8) and 0xFF)
+            val db = b - (crgb and 0xFF)
+            val dist = dr * dr + dg * dg + db * db
+            if (dist < bestDist) {
+                bestDist = dist
+                best = candidate
+            }
+        }
+        return best
     }
 
     /**
@@ -439,7 +725,7 @@ object DesktopBridge {
         range = d.raw["range"]?.takeIf { it.isNotEmpty() },
         notes = d.raw["notes"]?.takeIf { it.isNotEmpty() },
         percentage = d.raw["percentage"]?.takeIf { it.isNotEmpty() },
-        color = d.raw["color"]?.let { rejoinColor(d.raw["styleType"], it) },
+        color = d.raw["color"]?.takeIf { it.isNotBlank() }?.let { parseColorToCode(it) },
         tag = serializeTag(d.raw["tag"]),
     )
 
@@ -452,30 +738,13 @@ object DesktopBridge {
         chapter = d.raw["chapter"]?.takeIf { it.isNotEmpty() },
     )
 
-    /** Pack `styleType-#RRGGBB` back to a Long for Room (parity with `splitColor`). */
-    private fun rejoinColor(styleType: String?, color: String?): Long? {
-        if (color.isNullOrBlank()) return null
-        val style = when (styleType?.lowercase()) {
-            "background" -> 0x10000000L.toLong()
-            "underline" -> 0x20000000L.toLong()
-            "bold" -> 0x30000000L.toLong()
-            "italic" -> 0x40000000L.toLong()
-            else -> 0x10000000L.toLong()
-        }
-        val rgb = when {
-            color.startsWith("#") && color.length == 7 -> color.substring(1).toLong(16)
-            else -> color.toLongOrNull() ?: 0L
-        }
-        return style or (rgb and 0xFFFFFFL)
-    }
-
     /** JSON-array-tag the desktop stores; we mirror that exactly so the
      *  next export preserves the literal shape. */
     private fun serializeTag(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val parts = parseTag(raw)
         if (parts.isEmpty()) return null
-        return parts.joinToString(prefix = "[", postfix = "]", separator = ",") { "\"$it\"" }
+        return toJsonString(JsonValue.stringArray(parts))
     }
 
     // ---------------------------------------------------------------- utils

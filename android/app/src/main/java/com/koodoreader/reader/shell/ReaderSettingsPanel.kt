@@ -115,38 +115,38 @@ fun ReaderSettingsPanel(
 
         Text(t("Margins"), style = MaterialTheme.typography.titleMedium)
         Text(
-            text = t("A negative margin lets the page reach the screen edge."),
+            text = t("Margins range hint"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         SettingSlider(
-            label = t("Top"),
-            value = settings.marginTop,
+            label = t("Margin top"),
+            value = settings.marginTop.coerceIn(MARGIN_MIN, MARGIN_MAX),
             range = MARGIN_MIN..MARGIN_MAX,
             steps = 23,
             format = { "${it.toInt()} dp" },
             onChange = { onChange(settings.copy(marginTop = it)) },
         )
         SettingSlider(
-            label = t("Right"),
-            value = settings.marginRight,
+            label = t("Margin right"),
+            value = settings.marginRight.coerceIn(MARGIN_MIN, MARGIN_MAX),
             range = MARGIN_MIN..MARGIN_MAX,
             steps = 23,
             format = { "${it.toInt()} dp" },
             onChange = { onChange(settings.copy(marginRight = it)) },
         )
         SettingSlider(
-            label = t("Bottom"),
-            value = settings.marginBottom,
+            label = t("Margin bottom"),
+            value = settings.marginBottom.coerceIn(MARGIN_MIN, MARGIN_MAX),
             range = MARGIN_MIN..MARGIN_MAX,
             steps = 23,
             format = { "${it.toInt()} dp" },
             onChange = { onChange(settings.copy(marginBottom = it)) },
         )
         SettingSlider(
-            label = t("Left"),
-            value = settings.marginLeft,
+            label = t("Margin left"),
+            value = settings.marginLeft.coerceIn(MARGIN_MIN, MARGIN_MAX),
             range = MARGIN_MIN..MARGIN_MAX,
             steps = 23,
             format = { "${it.toInt()} dp" },
@@ -299,8 +299,8 @@ private const val PARAGRAPH_SPACING_MAX = 48f
  * The lower bound is negative on purpose: that is what makes an edge-to-edge
  * page possible.
  */
-private const val MARGIN_MIN = -40f
-private const val MARGIN_MAX = 80f
+private const val MARGIN_MIN = 0f
+private const val MARGIN_MAX = 48f
 
 private const val COLUMN_GAP_MIN = 0f
 private const val COLUMN_GAP_MAX = 48f

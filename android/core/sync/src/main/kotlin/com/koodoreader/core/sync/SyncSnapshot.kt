@@ -38,6 +38,16 @@ data class AnnotationSnapshot(
     val cfi: String? = null,
     /** Desktop `percentage` payload, kept as a string for wire compatibility. */
     val percentage: String? = null,
+    /**
+     * Room `notes.date` payload (`yyyy-MM-dd`, desktop date JSON, or datetime text).
+     * Optional with a default so legacy snapshots decode unchanged; peers ignore
+     * unknown JSON keys. Serialized by `SyncSnapshotBuilder.encode` / `decode`.
+     */
+    val date: String? = null,
+    val chapterIndex: Long? = null,
+    val range: String? = null,
+    /** Room `notes.tag` payload (JSON array string or legacy comma list). */
+    val tag: String? = null,
 )
 
 data class BookmarkSnapshot(
@@ -45,6 +55,10 @@ data class BookmarkSnapshot(
     val bookKey: String?,
     val cfi: String?,
     val label: String?,
+    /** Desktop `percentage` payload (TEXT on desktop and in Room). */
+    val percentage: String? = null,
+    /** Chapter title — distinct from the bookmark `label` (user caption). */
+    val chapter: String? = null,
 )
 
 data class ReadingSessionSnapshot(

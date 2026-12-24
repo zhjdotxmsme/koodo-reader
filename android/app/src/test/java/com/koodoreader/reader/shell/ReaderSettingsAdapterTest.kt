@@ -62,10 +62,10 @@ class ReaderSettingsAdapterTest {
     @Test
     fun `a margin the reader set individually wins over the single one`() {
         val features = ReaderFeatureState(marginHorizontalPx = 24f)
-        // The reader pulled the left margin to -20 (edge to edge).
+        // Legacy stored negative margins are clamped to 0 (non-negative).
         val stored = ReaderSettings(marginLeft = -20f)
         val settings = ReaderSettingsAdapter.toSettings(features, false, stored)
-        assertEquals(-20f, settings.marginLeft)
+        assertEquals(0f, settings.marginLeft)
         // The sides the reader did not touch still follow the old state.
         assertEquals(24f, settings.marginRight)
         assertEquals(24f, settings.marginTop)

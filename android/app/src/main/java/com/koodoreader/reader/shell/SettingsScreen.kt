@@ -178,7 +178,7 @@ fun SettingsScreen(
                     if (com.koodoreader.reader.BuildConfig.DEBUG) {
                         add(Entry(t("Developer tools"), t("DoKit debug panel (layout, views, CPU, memory)"), onOpenDebugTools))
                     }
-                    add(Entry(t("Chapter editor"), t("Edit chapter text and save as a new EPUB book"), onOpenChapterEditor))
+                    add(Entry(t("Chapter editor"), t("Edit chapter text and save as a new EPUB book")) { ReaderChapterEditorHolder.put("", ""); onOpenChapterEditor() })
                 },
             ),
         )

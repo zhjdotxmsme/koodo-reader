@@ -160,6 +160,8 @@ fun BoxScope.ReaderPageInfoBars(
     textColor: Color,
     horizontalPadding: Dp,
     modifier: Modifier = Modifier,
+    headerTopOffsetDp: Dp? = null,
+    footerBottomOffsetDp: Dp? = null,
 ) {
     if (chromeVisible) return
     val density = LocalDensity.current
@@ -170,18 +172,20 @@ fun BoxScope.ReaderPageInfoBars(
         val bandPx = contentInsets.topPx
         val preferredPx = with(density) { ReaderPageInfoPolicy.PREFERRED_BAR_HEIGHT_DP.dp.roundToPx() }
         val barPx = ReaderPageInfoPolicy.barHeightPx(bandPx, preferredPx)
-        val padPx = ReaderPageInfoPolicy.centredTopPaddingInBandPx(bandPx, barPx)
+        val topOffsetDp = headerTopOffsetDp ?: with(density) {
+            ReaderPageInfoPolicy.centredTopPaddingInBandPx(bandPx, barPx).toDp()
+        }
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .then(modifier)
                 .fillMaxWidth()
                 .padding(
-                    top = with(density) { padPx.toDp() },
+                    top = topOffsetDp,
                     start = horizontalPadding,
                     end = horizontalPadding,
                 )
-                .height(with(density) { barPx.toDp() }),
+                .height(22.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -209,7 +213,9 @@ fun BoxScope.ReaderPageInfoBars(
         val bandPx = contentInsets.bottomPx
         val preferredPx = with(density) { ReaderPageInfoPolicy.PREFERRED_BAR_HEIGHT_DP.dp.roundToPx() }
         val barPx = ReaderPageInfoPolicy.barHeightPx(bandPx, preferredPx)
-        val padPx = ReaderPageInfoPolicy.centredTopPaddingInBandPx(bandPx, barPx)
+        val bottomOffsetDp = footerBottomOffsetDp ?: with(density) {
+            ReaderPageInfoPolicy.centredTopPaddingInBandPx(bandPx, barPx).toDp()
+        }
         val label = ReaderPageInfoPolicy.rightProgressLabel(currentPage, totalPages, fraction, pageLabel)
         Row(
             modifier = Modifier
@@ -217,11 +223,11 @@ fun BoxScope.ReaderPageInfoBars(
                 .then(modifier)
                 .fillMaxWidth()
                 .padding(
-                    bottom = with(density) { padPx.toDp() },
+                    bottom = bottomOffsetDp,
                     start = horizontalPadding,
                     end = horizontalPadding,
                 )
-                .height(with(density) { barPx.toDp() }),
+                .height(20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

@@ -32,11 +32,18 @@ class FontPrefs private constructor(context: Context) {
                     type = o.optString("type", "ttf"),
                 )
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).distinctBy { it.id }
     }
 
     fun addFont(item: FontItem) = mutate { ids, map ->
-        ids.put(item.id)
+        var exists = false
+        for (i in 0 until ids.length()) {
+            if (ids.getString(i) == item.id) {
+                exists = true
+                break
+            }
+        }
+        if (!exists) ids.put(item.id)
         map.put(
             item.id,
             org.json.JSONObject()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +48,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -118,6 +122,9 @@ fun ReaderTopBar(
     onBack: () -> Unit,
     onClose: () -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
+    barColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    showCloseButton: Boolean = true,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -126,31 +133,55 @@ fun ReaderTopBar(
         exit = fadeOut(tween(MotionTokens.NORMAL, easing = KoodoMotion.Accelerate)) +
             slideOutVertically(tween(MotionTokens.NORMAL, easing = KoodoMotion.Accelerate)) { -it },
     ) {
+        // Solid reader-paper surface (no 80%->0% gradient): chrome must never
+        // let body text show through icons. Background covers status bar inset.
         Box(
-            Modifier.fillMaxWidth().background(
-                Brush.verticalGradient(
-                    0f to MaterialTheme.colorScheme.surface.copy(alpha = ReaderColorTokens.CHROME_ALPHA),
-                    0.72f to MaterialTheme.colorScheme.surface.copy(alpha = ReaderColorTokens.CHROME_ALPHA * 0.35f),
-                    1f to MaterialTheme.colorScheme.surface.copy(alpha = ReaderColorTokens.CHROME_ALPHA_FADE),
-                )
-            ).statusBarsPadding()
+            Modifier
+                .fillMaxWidth()
+                .background(barColor)
+                .statusBarsPadding(),
         ) {
-            TopAppBar(
-                modifier = Modifier.height(SpaceTokens.TOP_BAR_HEIGHT.dp),
-                title = title,
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.koodoPressScale()) {
-                        Icon(painterResource(R.drawable.ic_back), contentDescription = t("Back"))
-                    }
-                },
-                actions = {
-                    actions()
-                    IconButton(onClick = onClose, modifier = Modifier.koodoPressScale()) {
-                        Icon(painterResource(R.drawable.ic_close), contentDescription = t("Close"))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            )
+            Column {
+                TopAppBar(
+                    title = title,
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(painterResource(R.drawable.ic_back), contentDescription = t("Back"), tint = contentColor)
+                        }
+                    },
+                    actions = {
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            androidx.compose.material3.LocalContentColor provides contentColor,
+                        ) {
+                            actions()
+                        }
+                        if (showCloseButton) {
+                            IconButton(onClick = onClose) {
+                                Icon(painterResource(R.drawable.ic_close), contentDescription = t("Close"), tint = contentColor)
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = barColor,
+                        titleContentColor = contentColor,
+                        navigationIconContentColor = contentColor,
+                        actionIconContentColor = contentColor,
+                    ),
+                    // Outer Box already applied statusBarsPadding — passing the
+                    // default here too caused double inset and squashed buttons.
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                )
+                androidx.compose.material3.HorizontalDivider(
+                    color = contentColor.copy(alpha = 0.08f),
+                    thickness = 0.5.dp,
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(Brush.verticalGradient(listOf(barColor, Color.Transparent))),
+                )
+            }
         }
     }
 }
@@ -181,13 +212,7 @@ fun ReaderBottomProgress(
             slideOutVertically(tween(MotionTokens.NORMAL, easing = KoodoMotion.Accelerate)) { it },
     ) {
         Column(
-            Modifier.fillMaxWidth().background(
-                Brush.verticalGradient(
-                    0f to MaterialTheme.colorScheme.surface.copy(alpha = ReaderColorTokens.CHROME_ALPHA_FADE),
-                    0.28f to MaterialTheme.colorScheme.surface.copy(alpha = ReaderColorTokens.CHROME_ALPHA * 0.35f),
-                    1f to MaterialTheme.colorScheme.surface.copy(alpha = ReaderColorTokens.CHROME_ALPHA),
-                )
-            ).windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility).clickable(onClick = onClick)
+            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
         ) {
             LinearProgressIndicator(
                 progress = { fraction.coerceIn(0f, 1f) },
@@ -280,6 +305,179 @@ private fun BatteryGlyph(percent: Int, modifier: Modifier = Modifier) {
                 topLeft = Offset(stroke * 1.5f, stroke * 1.5f),
                 size = Size(fillWidth, size.height - stroke * 3),
             )
+        }
+    }
+}
+
+/**
+ * Reeden-style bottom reader chrome on an opaque reading-paper surface:
+ *
+ * 1. Four live stats columns (duration, progress + remaining time, reading
+ *    speed, notes count — tapping notes opens the annotations sheet).
+ * 2. Draggable progress slider flanked by 「上一章」/「下一章」.
+ * 3. Four navigation buttons: 目录 / 笔记 / 夜间 / 设置.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun ReaderBottomControlBar(
+    visible: Boolean,
+    fraction: Float,
+    onSeekFraction: (Float) -> Unit,
+    stats: List<Triple<String, String, (() -> Unit)?>>, // exactly 4 (value, label, onClick?)
+    prevLabel: String,
+    nextLabel: String,
+    onPrevChapter: () -> Unit,
+    onNextChapter: () -> Unit,
+    tocLabel: String,
+    notesLabel: String,
+    nightLabel: String,
+    settingsLabel: String,
+    isNight: Boolean,
+    onOpenToc: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onToggleNight: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    barColor: Color = MaterialTheme.colorScheme.surface,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = fadeIn(tween(MotionTokens.NORMAL, easing = KoodoMotion.Decelerate)) +
+            slideInVertically(tween(MotionTokens.NORMAL, easing = KoodoMotion.Decelerate)) { it },
+        exit = fadeOut(tween(MotionTokens.NORMAL, easing = KoodoMotion.Accelerate)) +
+            slideOutVertically(tween(MotionTokens.NORMAL, easing = KoodoMotion.Accelerate)) { it },
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, barColor))),
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(barColor)
+                    .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility),
+            ) {
+            androidx.compose.material3.HorizontalDivider(
+                color = contentColor.copy(alpha = 0.10f),
+                thickness = 0.5.dp,
+            )
+            // 1. Four stats columns
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                stats.take(4).forEach { (value, label, onClick) ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = value,
+                            fontSize = 13.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            fontSize = 10.sp,
+                            color = contentColor.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            // 2. Chapter prev/next + draggable slider
+            var dragFraction by remember { mutableStateOf<Float?>(null) }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                androidx.compose.material3.TextButton(
+                    onClick = onPrevChapter,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(prevLabel, fontSize = 13.sp, color = contentColor, maxLines = 1)
+                }
+                androidx.compose.material3.Slider(
+                    value = (dragFraction ?: fraction).coerceIn(0f, 1f),
+                    onValueChange = { dragFraction = it },
+                    onValueChangeFinished = {
+                        dragFraction?.let(onSeekFraction)
+                        dragFraction = null
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                        .height(32.dp),
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        thumbColor = accentColor,
+                        activeTrackColor = accentColor,
+                        inactiveTrackColor = accentColor.copy(alpha = 0.20f),
+                    ),
+                )
+                androidx.compose.material3.TextButton(
+                    onClick = onNextChapter,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(nextLabel, fontSize = 13.sp, color = contentColor, maxLines = 1)
+                }
+            }
+            // 3. Bottom four nav icons
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                val items = listOf(
+                    Triple(tocLabel, R.drawable.ic_r_list, onOpenToc),
+                    Triple(notesLabel, R.drawable.ic_r_edit, onOpenNotes),
+                    Triple(nightLabel, if (isNight) R.drawable.ic_r_sun else R.drawable.ic_r_moon, onToggleNight),
+                    Triple(settingsLabel, R.drawable.ic_r_settings, onOpenSettings),
+                )
+                items.forEach { (label, icon, action) ->
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = action)
+                            .padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            painter = painterResource(icon),
+                            contentDescription = label,
+                            tint = contentColor,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            }
         }
     }
 }

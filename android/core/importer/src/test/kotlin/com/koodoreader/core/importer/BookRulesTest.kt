@@ -85,14 +85,23 @@ class BookRulesTest {
     }
 
     @Test
-    fun `library import whitelist accepts common ebook types only`() {
-        listOf("a.epub", "b.pdf", "c.mobi", "d.azw", "e.AZW3").forEach {
+    fun `library import whitelist covers all natively readable formats except CBR`() {
+        assertEquals(BookRules.BOOK_EXTENSIONS.filter { it != "cbr" }, BookRules.LIBRARY_IMPORT_EXTENSIONS)
+        listOf(
+            "a.epub", "b.pdf", "c.mobi", "d.azw", "e.AZW3",
+            "notes.txt", "book.docx", "comic.cbz", "comic.CBT", "comic.cb7",
+            "page.html", "page.htm", "doc.md", "story.fb2", "help.chm",
+            "feed.xml", "page.xhtml", "mail.mhtml",
+        ).forEach {
             assertTrue(BookRules.isLibraryImportName(it), "should import $it")
         }
-        listOf("notes.txt", "comic.cbz", "page.html", "cover.jpg").forEach {
+        listOf("comic.cbr", "comic.CBR", "cover.jpg", "data.json", "readme", null).forEach {
             assertFalse(BookRules.isLibraryImportName(it), "should skip $it in library picker")
         }
-        assertTrue(BookRules.libraryImportMimeTypes().contains("application/epub+zip"))
+        assertTrue("cbr" !in BookRules.LIBRARY_IMPORT_EXTENSIONS)
+        // Picker uses */* so SAF never greys out files with octet-stream MIME;
+        // extension filtering happens in isLibraryImportName.
+        assertTrue(BookRules.libraryImportMimeTypes().contentEquals(arrayOf("*/*")))
     }
 
     @Test

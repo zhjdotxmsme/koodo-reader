@@ -1,5 +1,7 @@
 package com.koodoreader.reader.epubhost
 
+import kotlin.math.roundToInt
+
 import androidx.compose.ui.graphics.luminance
 import com.koodoreader.core.designsystem.ThemeKind
 import com.koodoreader.core.designsystem.ThemeSpec
@@ -175,22 +177,27 @@ object ReadestViewSettings {
             foregroundColor = colors.foreground,
         )
         val userCss = listOf(
-            com.koodoreader.core.designsystem.StylePipeline().userCss(settings, effectivePreset),
+            com.koodoreader.core.designsystem.StylePipeline().userCss(settings, effectivePreset, includeHtmlPadding = false),
             extraUserStylesheet.trim(),
         ).filter { it.isNotEmpty() }.joinToString("\n")
 
-        // A negative margin is what makes an edge-to-edge page, so the value
-        // is carried as it is — the old code clamped it to 0, which is exactly
-        // what made an immersive page impossible.
-        val marginTop = (settings.marginTop * density).toInt()
-        val marginRight = (settings.marginRight * density).toInt()
-        val marginBottom = (settings.marginBottom * density).toInt()
-        val marginLeft = (settings.marginLeft * density).toInt()
+        // CSS px inside WebView == dp; do NOT multiply by display density.
+        // Paginator margin-* attributes take these four values independently.
+        val marginTop = settings.marginTop.roundToInt()
+        val marginRight = settings.marginRight.roundToInt()
+        val marginBottom = settings.marginBottom.roundToInt()
+        val marginLeft = settings.marginLeft.roundToInt()
 
         return Snapshot(
             bg = colors.background,
             fg = colors.foreground,
-            defaultFontSize = (settings.fontSize * density / 1.25),
+            // CSS px inside WebView == dp (never multiply by display density):
+            // readest-style multiplies defaultFontSize by 1.25 on mobile and
+            // applies it to BOTH html and body. Multiplying by density here left
+            // html root at 3x body font size while StylePipeline pinned body to
+            // settings.fontSize, so every rem ladder rule (font[size="6"] = 1.4rem)
+            // rendered ~3x too large (giant chapter titles).
+            defaultFontSize = (settings.fontSize / 1.25).toDouble(),
             lineHeight = settings.lineHeight.toDouble(),
             // The one-margin field keeps the desktop's shape for the callers
             // that only know about one margin; the four below are what the
@@ -200,7 +207,7 @@ object ReadestViewSettings {
             marginRightPx = marginRight,
             marginBottomPx = marginBottom,
             marginLeftPx = marginLeft,
-            columnGapPx = (settings.columnGap * density).toDouble(),
+            columnGapPx = settings.columnGap.toDouble(),
             textAlign = when (settings.alignment) {
                 com.koodoreader.core.designsystem.TextAlignMode.LEFT -> "left"
                 com.koodoreader.core.designsystem.TextAlignMode.RIGHT -> "right"
@@ -223,7 +230,7 @@ object ReadestViewSettings {
             defaultFont = defaultFont,
             userStylesheet = userCss,
             textRulesJson = "",
-            letterSpacingPx = (settings.letterSpacing * density).toDouble(),
+            letterSpacingPx = settings.letterSpacing.toDouble(),
         )
     }
 
@@ -257,3 +264,4 @@ object ReadestViewSettings {
 
     private fun cssHex(argb: Int): String = "#%06X".format(argb and 0xFFFFFF)
 }
+

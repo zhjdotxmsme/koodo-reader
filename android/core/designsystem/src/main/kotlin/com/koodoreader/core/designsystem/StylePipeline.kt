@@ -163,7 +163,7 @@ class StylePipeline {
      * `!important` is deliberate: these are user-visible settings, and a
      * publisher's `p { margin: 0 }` must not silently win.
      */
-    fun userCss(cfg: ReaderSettings, theme: ThemeSpec? = null): String {
+    fun userCss(cfg: ReaderSettings, theme: ThemeSpec? = null, includeHtmlPadding: Boolean = true): String {
         val out = StringBuilder(1024)
 
         out.append("html{")
@@ -175,12 +175,14 @@ class StylePipeline {
             out.append("background-color:").append(theme.backgroundColor).append(" !important;")
             out.append("color:").append(theme.foregroundColor).append(" !important;")
         }
-        // The page's own padding: the reader's margins. A negative margin is
-        // what makes an edge-to-edge page, so the value is emitted as-is.
-        out.append("padding:").append(px(cfg.marginTop)).append(' ')
-            .append(px(cfg.marginRight)).append(' ')
-            .append(px(cfg.marginBottom)).append(' ')
-            .append(px(cfg.marginLeft)).append(" !important;")
+        // Foliate owns page margins via paginator margin-* attributes; native
+        // CSS tracks still emit html padding here.
+        if (includeHtmlPadding) {
+            out.append("padding:").append(px(cfg.marginTop)).append(' ')
+                .append(px(cfg.marginRight)).append(' ')
+                .append(px(cfg.marginBottom)).append(' ')
+                .append(px(cfg.marginLeft)).append(" !important;")
+        }
         out.append("-webkit-user-select:text;user-select:text;")
         out.append("}\n")
 

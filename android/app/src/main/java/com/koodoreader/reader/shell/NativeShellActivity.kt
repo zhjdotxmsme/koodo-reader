@@ -34,7 +34,7 @@ import com.koodoreader.reader.R
  * cannot start, the readers show an explicit unavailable state instead of
  * failing obscurely.
  */
-class NativeShellActivity : ComponentActivity() {
+class NativeShellActivity : androidx.fragment.app.FragmentActivity() {
 
     private val assetServer by lazy { LocalAssetServer(assets) }
 
@@ -77,7 +77,12 @@ class NativeShellActivity : ComponentActivity() {
                 // Settings「外观」writes the same backing file; the flow re-emits
                 // and this recolors without an activity restart.
                 val appMode by appearance.appThemeModeFlow.collectAsStateWithLifecycle()
-                KoodoTheme(darkTheme = appMode.darkThemeOf(isSystemInDarkTheme())) {
+                val accentPalette by appearance.accentPaletteFlow.collectAsStateWithLifecycle()
+                KoodoTheme(
+                    darkTheme = appMode.darkThemeOf(isSystemInDarkTheme()),
+                    palette = accentPalette,
+                    applyToWindow = true,
+                ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background,

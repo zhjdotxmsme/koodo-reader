@@ -1,22 +1,35 @@
 package com.koodoreader.reader.reader
 
+import com.koodoreader.core.data.dao.BookmarkDao
 import com.koodoreader.core.data.dao.NoteDao
+import com.koodoreader.core.data.entity.BookmarkEntity
 import com.koodoreader.core.data.entity.NoteEntity
 import com.koodoreader.engine.layout.reader.ChapterLoader
 import com.koodoreader.engine.layout.reader.TextLocation
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 /**
- * Persists text anchors to Room `notes` (desktop-compatible CFI column).
+ * Persists text anchors to Room `notes` (desktop-compatible CFI column) and
+ * bookmarks to Room `bookmarks`.
  */
 class RoomNoteAnnotationStore(
     private val bookKey: String,
     private val loader: ChapterLoader,
     private val noteDao: NoteDao,
     private val scope: CoroutineScope,
+    private val bookmarkDao: BookmarkDao,
 ) : AnnotationStore {
+
+    /** In-memory snapshot for synchronous [isHighlighted] checks (no runBlocking on UI thread). */
+    private val notesSnapshot: StateFlow<List<NoteEntity>> = noteDao.observeForBook(bookKey)
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     override fun saveHighlight(bookKey: String, location: TextLocation, color: Long) {
         if (bookKey != this.bookKey) return
@@ -35,28 +48,36 @@ class RoomNoteAnnotationStore(
 
     override fun addBookmark(bookKey: String, location: TextLocation, label: String) {
         if (bookKey != this.bookKey) return
-        persist(location, excerpt = label, notes = "", color = null)
+        val chapterLabel = ChapterLoaderProgress.chapterBarLabel(loader, location.chapterId)
+            .substringAfter("· ", "")
+            .ifBlank { location.chapterId }
+        val cfi = ChapterLoaderProgress.cfiForLocation(loader, location)
+        val percentage = ChapterLoaderProgress.progressFraction(loader, location).toString()
+        scope.launch {
+            bookmarkDao.upsert(
+                BookmarkEntity(
+                    key = System.currentTimeMillis().toString(),
+                    bookKey = bookKey,
+                    cfi = cfi,
+                    label = label.trim().ifBlank { null },
+                    percentage = percentage,
+                    chapter = chapterLabel,
+                ),
+            )
+        }
     }
 
     /**
-     * Whether the selection is an exact match for an existing highlight of
-     * this book.
-     *
-     * Highlights are stored as range CFIs (the selected span); bookmarks keep
-     * the legacy point CFI. [NativeHighlightMatcher.matches] accepts a
-     * selection whose range CFI equals the stored one, or whose start point
-     * equals a stored point — legacy rows stay deletable without migrating
-     * data. Partial overlap and other-chapter positions deliberately do not
-     * match, so deleting only ever removes what is selected.
+     * Whether the selection already carries a highlight row (empty `notes`).
+     * Reads the cached StateFlow snapshot — never blocks the main thread.
      */
     override fun isHighlighted(bookKey: String, location: TextLocation): Boolean {
         if (bookKey != this.bookKey) return false
         val selectionCfi = ChapterLoaderProgress.cfiRangeForLocation(loader, location) ?: return false
-        val highlights = runBlocking {
-            runCatching { noteDao.getHighlightsForBook(bookKey) }.getOrNull()
-        } ?: return false
-        return highlights.any { entity ->
-            entity.cfi?.let { stored -> NativeHighlightMatcher.matches(selectionCfi, stored) } == true
+        return notesSnapshot.value.any { entity ->
+            if (!entity.notes.isNullOrBlank()) return@any false
+            val stored = entity.cfi ?: return@any false
+            stored == selectionCfi || NativeHighlightMatcher.matches(selectionCfi, stored)
         }
     }
 
@@ -75,17 +96,40 @@ class RoomNoteAnnotationStore(
         val chapterLabel = ChapterLoaderProgress.chapterBarLabel(loader, location.chapterId)
             .substringAfter("· ", "")
             .ifBlank { location.chapterId }
-        val entity = NoteEntity(
-            key = System.currentTimeMillis().toString(),
-            bookKey = bookKey,
-            chapter = chapterLabel,
-            chapterIndex = chapterIdx.toLong(),
-            text = excerpt,
-            cfi = cfi,
-            notes = notes,
-            percentage = ChapterLoaderProgress.progressFraction(loader, location.chapterId).toString(),
-            color = color,
-        )
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val percentage = ChapterLoaderProgress.progressFraction(loader, location).toString()
+        val existing = notesSnapshot.value.firstOrNull { row ->
+            val stored = row.cfi
+            stored != null && (
+                stored == cfi ||
+                    NativeHighlightMatcher.matches(cfi, stored) ||
+                    NativeHighlightMatcher.matches(stored, cfi)
+                )
+        }
+        val entity = if (existing != null) {
+            existing.copy(
+                notes = if (notes.isNotEmpty()) notes else existing.notes,
+                color = color ?: existing.color,
+                date = existing.date ?: today,
+                percentage = percentage,
+                chapter = chapterLabel,
+                chapterIndex = chapterIdx.toLong(),
+                text = existing.text?.takeIf { it.isNotBlank() } ?: excerpt,
+            )
+        } else {
+            NoteEntity(
+                key = System.currentTimeMillis().toString(),
+                bookKey = bookKey,
+                date = today,
+                chapter = chapterLabel,
+                chapterIndex = chapterIdx.toLong(),
+                text = excerpt,
+                cfi = cfi,
+                notes = notes,
+                percentage = percentage,
+                color = color,
+            )
+        }
         scope.launch { noteDao.upsert(entity) }
     }
 }

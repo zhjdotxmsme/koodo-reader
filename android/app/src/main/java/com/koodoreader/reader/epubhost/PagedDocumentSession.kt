@@ -110,15 +110,35 @@ class PagedDocumentSession private constructor(
 
     override fun pageForCfi(cfi: String): Int? {
         val position = CfiAddressing.fromCfi(cfi, result) ?: return null
-        return result.pages.indexOfFirst { page ->
+        result.pages.indexOfFirst { page ->
             page.columns.any { col -> col.lines.any { it.position == position } }
-        }.takeIf { it >= 0 }
-            ?: result.pages.indexOfFirst { page ->
-                page.columns.firstOrNull()?.lines?.firstOrNull()?.let {
-                    it.position.spineIndex == position.spineIndex &&
-                        it.position.elementIndex >= position.elementIndex
-                } == true
-            }.takeIf { it >= 0 }
+        }.takeIf { it >= 0 }?.let { return it }
+        // Fallback: CFI charOffset is mid-line (line.position holds the line's
+        // start offset), so exact line equality misses. Prefer the page whose
+        // line span contains the position; otherwise first page whose LAST
+        // line reaches/passes (elementIndex, charOffset) in the spine item.
+        val fallback = result.pages.indexOfFirst { page ->
+            val lines = page.lines
+            val lastLine = lines.lastOrNull() ?: return@indexOfFirst false
+            val spansTarget = lines.any { line ->
+                val p = line.position
+                val endChar = p.charOffset + (line.end - line.start).coerceAtLeast(0)
+                p.spineIndex == position.spineIndex &&
+                    p.elementIndex == position.elementIndex &&
+                    position.charOffset in p.charOffset..endChar
+            }
+            if (spansTarget) {
+                true
+            } else {
+                val lastPos = lastLine.position
+                when {
+                    lastPos.spineIndex != position.spineIndex -> lastPos.spineIndex > position.spineIndex
+                    lastPos.elementIndex != position.elementIndex -> lastPos.elementIndex > position.elementIndex
+                    else -> lastPos.charOffset >= position.charOffset
+                }
+            }
+        }
+        return fallback.takeIf { it >= 0 } ?: result.pages.lastIndex.takeIf { it >= 0 }
     }
 
     // P9-anr (round-3 真机): 原实现每章线性扫全部 pages×columns×lines，

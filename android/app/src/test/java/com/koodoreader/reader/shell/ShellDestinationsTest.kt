@@ -23,17 +23,17 @@ import org.junit.jupiter.api.Test
 class ShellDestinationsTest {
 
     @Test
-    fun `there are exactly four tabs in bar order`() {
+    fun `there are exactly five reed-en style tabs in bar order`() {
         assertEquals(
-            listOf(ShellTab.LIBRARY, ShellTab.NOTES, ShellTab.STATS, ShellTab.SETTINGS),
+            listOf(ShellTab.LIBRARY, ShellTab.STATS, ShellTab.HOME, ShellTab.MINE, ShellTab.NOTES),
             ShellTab.barOrder(),
         )
     }
 
     @Test
-    fun `the shell starts on the library tab`() {
-        assertEquals(ShellTab.LIBRARY, ShellTab.START)
-        assertEquals(ShellNav.LIBRARY, ShellTab.START.route)
+    fun `the shell starts on the home tab`() {
+        assertEquals(ShellTab.HOME, ShellTab.START)
+        assertEquals(ShellNav.HOME, ShellTab.START.route)
     }
 
     @Test
@@ -48,7 +48,8 @@ class ShellDestinationsTest {
         assertEquals(ShellNav.LIBRARY, ShellTab.LIBRARY.route)
         assertEquals(ShellNav.NOTES, ShellTab.NOTES.route)
         assertEquals(ShellNav.STATS, ShellTab.STATS.route)
-        assertEquals(ShellNav.SETTINGS, ShellTab.SETTINGS.route)
+        assertEquals(ShellNav.HOME, ShellTab.HOME.route)
+        assertEquals(ShellNav.MINE, ShellTab.MINE.route)
     }
 
     @Test
@@ -125,6 +126,20 @@ class ShellDestinationsTest {
     }
 
     @Test
+    fun `immersive drill pages hide the bottom tab bar`() {
+        // Reeden hides the 5-tab bar on detail / per-book notes / tag & category lists.
+        for (url in listOf(
+            "book_detail/abc%3A123",
+            "notes_of_book?bookKey=abc",
+            "tag_books?tag=历史",
+            "category_books?name=哲学",
+            "booklist_books?name=想读",
+        )) {
+            assertTrue(ShellNav.hidesBottomBar(url), "bar should hide on $url")
+        }
+    }
+
+    @Test
     fun `topLevelFor resolves tabs to themselves`() {
         for (tab in ShellTab.barOrder()) {
             assertEquals(tab, ShellNav.topLevelFor(tab.route))
@@ -132,11 +147,35 @@ class ShellDestinationsTest {
     }
 
     @Test
-    fun `topLevelFor resolves the settings leaves to the settings tab`() {
-        // The bar keeps the Settings item selected while the user is inside a
-        // leaf; null here would leave no item highlighted.
-        for (leaf in listOf(ShellNav.BACKUP, ShellNav.TRASH, ShellNav.DICTIONARY)) {
-            assertEquals(ShellTab.SETTINGS, ShellNav.topLevelFor(leaf))
+    fun `topLevelFor resolves the settings leaves to the mine tab`() {
+        // Settings moved into 我的: drilling into Backup / Trash / Dictionary
+        // or 更多设置 keeps 我的 highlighted.
+        for (leaf in listOf(ShellNav.SETTINGS, ShellNav.BACKUP, ShellNav.TRASH, ShellNav.DICTIONARY, ShellNav.WORDBOOK)) {
+            assertEquals(ShellTab.MINE, ShellNav.topLevelFor(leaf))
+        }
+    }
+
+    @Test
+    fun `new drill routes resolve to their owning tabs`() {
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.TAG_MANAGE))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.CATEGORY_MANAGE))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.BOOKLIST_MANAGE))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.MY_READING))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.STORAGE_MANAGE))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.FONT_MANAGE))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor(ShellNav.THEME_PALETTE))
+        assertEquals(ShellTab.MINE, ShellNav.topLevelFor("booklist_books?name=a"))
+        assertEquals(ShellTab.LIBRARY, ShellNav.topLevelFor(ShellNav.BOOK_DETAIL_PATTERN))
+        assertEquals(ShellTab.LIBRARY, ShellNav.topLevelFor("book_detail/abc"))
+        assertEquals(ShellTab.LIBRARY, ShellNav.topLevelFor("tag_books?tag=x"))
+        assertEquals(ShellTab.LIBRARY, ShellNav.topLevelFor("category_books?name=x"))
+        assertEquals(ShellTab.NOTES, ShellNav.topLevelFor(ShellNav.NOTES_OF_BOOK_PATTERN))
+        assertEquals(ShellTab.NOTES, ShellNav.topLevelFor("notes_of_book?bookKey=b"))
+        assertEquals(ShellTab.STATS, ShellNav.topLevelFor(ShellNav.GOAL_RECORDS))
+        assertEquals(ShellTab.STATS, ShellNav.topLevelFor(ShellNav.ACHIEVEMENTS))
+        assertEquals(ShellTab.STATS, ShellNav.topLevelFor(ShellNav.ANNUAL_REPORT))
+        for (route in ShellNav.allRoutes()) {
+            assertFalse(ShellNav.hidesBottomBar(route) != (route in ShellNav.routesHidingBottomBar()))
         }
     }
 

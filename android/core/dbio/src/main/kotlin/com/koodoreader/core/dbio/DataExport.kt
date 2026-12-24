@@ -263,17 +263,63 @@ object DataExport {
         )
     }
 
-    /** Same formatter available as a public utility for round-trip tests. */
+    /**
+     * Parse the date forms found in Room `notes.date` / `words.date` and desktop
+     * backups into a [Date] anchored at UTC midnight (so [formatDate] round-trips
+     * the calendar day unchanged regardless of the device time zone):
+     *  - `yyyy-MM-dd` (also `yyyy/M/d`, `yyyy/MM/dd`)
+     *  - `yyyy-MM-dd HH:mm:ss`, `yyyy-MM-ddTHH:mm:ss`, `yyyy-MM-dd HH:mm`
+     *    (optional fractional seconds / zone suffix; the calendar date part is
+     *    used because export columns only carry `yyyy-MM-dd`)
+     *  - epoch milliseconds strings (`> 10_000_000_000L` returns `Date(ms)`)
+     *  - desktop `date` JSON `{"year":2026,"month":12,"day":22,...}` — desktop
+     *    stores `month` **1-based** (`new Date().getMonth() + 1` in `Note.ts`)
+     *
+     * Strict (non-lenient) calendar validation: `2026-02-30` or month 13 return
+     * null rather than rolling over into another month. Returns null only when
+     * none of these shapes match; callers decide their own fallback (never a
+     * hardcoded 1970 epoch).
+     */
     fun parseDate(value: String): Date? {
-        val parts = value.trim().split("-")
-        if (parts.size < 3) return null
-        val y = parts[0].toIntOrNull() ?: return null
-        val m = parts[1].toIntOrNull() ?: return null
-        val d = parts[2].toIntOrNull() ?: return null
+        val trimmed = value.trim().removePrefix("\uFEFF").trim()
+        if (trimmed.isEmpty()) return null
+
+        val ms = trimmed.toLongOrNull()
+        if (ms != null) return if (ms > 10_000_000_000L) Date(ms) else null
+
+        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            val y = JSON_YEAR_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            val m = JSON_MONTH_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            val d = JSON_DAY_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            return strictUtcDate(y, m, d)
+        }
+
+        val match = DASH_DATE_REGEX.find(trimmed) ?: SLASH_DATE_REGEX.find(trimmed) ?: return null
+        val y = match.groupValues[1].toIntOrNull() ?: return null
+        val m = match.groupValues[2].toIntOrNull() ?: return null
+        val d = match.groupValues[3].toIntOrNull() ?: return null
+        return strictUtcDate(y, m, d)
+    }
+
+    private val JSON_YEAR_REGEX = Regex(""""year"\s*:\s*"?(\d+)"?""")
+    private val JSON_MONTH_REGEX = Regex(""""month"\s*:\s*"?(\d+)"?""")
+    private val JSON_DAY_REGEX = Regex(""""day"\s*:\s*"?(\d+)"?""")
+
+    private val DASH_DATE_REGEX = Regex(
+        """^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(?:\s*(?:Z|z|[+-]\d{2}:?\d{2}))?)?$""",
+    )
+    private val SLASH_DATE_REGEX = Regex(
+        """^(\d{4})/(\d{1,2})/(\d{1,2})(?:\s+(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?$""",
+    )
+
+    private fun strictUtcDate(y: Int, m: Int, d: Int): Date? {
+        if (y !in 1..9999 || m !in 1..12 || d !in 1..31) return null
         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+        cal.isLenient = false
+        cal.clear()
         cal.set(y, m - 1, d, 0, 0, 0)
         cal.set(Calendar.MILLISECOND, 0)
-        return cal.time
+        return runCatching { cal.time }.getOrNull()
     }
 
     /**

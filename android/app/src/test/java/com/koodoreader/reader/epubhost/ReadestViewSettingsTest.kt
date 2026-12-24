@@ -45,10 +45,11 @@ class ReadestViewSettingsTest {
     }
 
     @Test
-    fun `the density scales the margins`() {
+    fun `margins are css pixels and are not multiplied by display density`() {
         val settings = ReaderSettings(marginLeft = 10f)
         val snapshot = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 2f)
-        assertEquals(20, snapshot.marginLeftPx)
+        assertEquals(10, snapshot.marginLeftPx)
+        assertFalse(snapshot.userStylesheet.contains("padding:"))
     }
 
     @Test
@@ -151,5 +152,17 @@ class ReadestViewSettingsTest {
         assertTrue(snapshot.userStylesheet.contains("font-size:20px"), snapshot.userStylesheet)
         assertTrue(snapshot.userStylesheet.contains("line-height:1.8"), snapshot.userStylesheet)
         assertTrue(snapshot.userStylesheet.contains("text-indent:2em"), snapshot.userStylesheet)
+    }
+
+    @Test
+    fun `defaultFontSize is independent of density so html root equals body font size`() {
+        val settings = com.koodoreader.core.designsystem.ReaderSettings(fontSize = 14f, letterSpacing = 0.2f, columnGap = 24f)
+        val s1 = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 1f)
+        val s3 = ReadestViewSettings.from(ThemeKind.DEFAULT, settings, density = 3f)
+        assertEquals(s1.defaultFontSize, s3.defaultFontSize, 0.0001)
+        // readest-style mobile base size = defaultFontSize * 1.25 == body font-size
+        assertEquals(settings.fontSize.toDouble(), s3.defaultFontSize * 1.25, 0.0001)
+        assertEquals(settings.letterSpacing.toDouble(), s3.letterSpacingPx, 0.0001)
+        assertEquals(settings.columnGap.toDouble(), s3.columnGapPx, 0.0001)
     }
 }

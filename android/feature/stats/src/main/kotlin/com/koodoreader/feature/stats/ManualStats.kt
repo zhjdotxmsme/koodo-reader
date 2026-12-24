@@ -14,6 +14,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 /**
  * One manual entry. [day] is the desktop `dateToKey` string (`YYYY-MM-DD`),
@@ -36,6 +37,9 @@ interface ManualStatsDao {
 
     @Query("SELECT * FROM manual_stats ORDER BY day ASC")
     suspend fun loadAll(): List<ManualStatsEntity>
+
+    @Query("SELECT * FROM manual_stats ORDER BY day ASC")
+    fun observeAllFlow(): Flow<List<ManualStatsEntity>>
 
     @Query("DELETE FROM manual_stats WHERE `key` = :key")
     suspend fun deleteByKey(key: String)
@@ -77,6 +81,11 @@ enum class ManualEntryError { EMPTY, INVALID_DATE, INVALID_SECONDS, SECONDS_TOO_
  * Pure JVM mirror of the desktop [ManualStatEntry] + `validateManualEntry`:
  * same limits (≤ 86400 s / ≤ 10 000 000 words), same `YYYY-MM-DD` check,
  * same note truncation, and a `m-<timestamp>` key when the caller omits one.
+ *
+ * Native extension: words-only entries (`seconds == 0 && words > 0`) are allowed
+ * so users can backfill word counts without inventing reading time; `seconds < 0`
+ * and the fully empty `seconds == 0 && words == 0` combination are still rejected
+ * with [ManualEntryError.INVALID_SECONDS].
  */
 data class ManualStatEntry(
     val key: String,
@@ -118,7 +127,7 @@ data class ManualStatEntry(
             if (!DATE_REGEX.matches(day.trim())) {
                 return Result.failure(IllegalArgumentException(ManualEntryError.INVALID_DATE.name))
             }
-            if (seconds < 1L) {
+            if (seconds < 0L) {
                 return Result.failure(IllegalArgumentException(ManualEntryError.INVALID_SECONDS.name))
             }
             if (seconds > MAX_SECONDS) {
@@ -129,6 +138,9 @@ data class ManualStatEntry(
             }
             if (words > MAX_WORDS) {
                 return Result.failure(IllegalArgumentException(ManualEntryError.WORDS_TOO_LARGE.name))
+            }
+            if (seconds == 0L && words == 0L) {
+                return Result.failure(IllegalArgumentException(ManualEntryError.INVALID_SECONDS.name))
             }
             return Result.success(
                 ManualStatEntry(
@@ -164,8 +176,17 @@ class ManualStatsRepository(private val store: ManualStatsStore) {
         note: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): ManualStatEntry {
-        val entry = ManualStatEntry.validate(day, seconds, words, bookKey, note, nowMillis = nowMillis)
+        // Keys default to `m-<timestamp>`: bump the timestamp on collision so rapid
+        // consecutive inserts (e.g. batch import) never overwrite earlier rows.
+        val existingKeys = store.loadAll().mapTo(HashSet()) { it.key }
+        var stamp = nowMillis
+        var entry = ManualStatEntry.validate(day, seconds, words, bookKey, note, nowMillis = stamp)
             .getOrThrow()
+        while (entry.key in existingKeys) {
+            stamp += 1L
+            entry = ManualStatEntry.validate(day, seconds, words, bookKey, note, nowMillis = stamp)
+                .getOrThrow()
+        }
         store.upsert(entry.toEntity())
         trimIfNeeded()
         return entry

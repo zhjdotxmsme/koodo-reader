@@ -194,13 +194,20 @@ class TtsSessionController(
     fun previous(): Boolean = moveTo(index - 1)
 
     /** The engine instance was created and is initialising (`TextToSpeech(onInit)` pending). */
+    private var engineReadyFlag: Boolean = true
+
+    /** True once `TextToSpeech.onInit(SUCCESS)` has run (false while engine is binding). */
+    val isEngineReady: Boolean get() = engineReadyFlag
+
     fun markEnginePreparing(): TtsPlaybackState {
+        engineReadyFlag = false
         if (state != TtsPlaybackState.PLAYING) state = TtsPlaybackState.PREPARING
         return state
     }
 
     /** `TextToSpeech.onInit(SUCCESS)`: leaves PREPARING, ready to [play] (or resume speaking). */
     fun onEngineReady(): TtsPlaybackState {
+        engineReadyFlag = true
         lastError = null
         if (state == TtsPlaybackState.PREPARING) state = TtsPlaybackState.IDLE
         return state
@@ -208,6 +215,7 @@ class TtsSessionController(
 
     /** `TextToSpeech.onInit(ERROR)` or a synthesis failure. */
     fun onEngineError(message: String): TtsPlaybackState {
+        engineReadyFlag = false
         lastError = message
         state = TtsPlaybackState.ERROR
         return state

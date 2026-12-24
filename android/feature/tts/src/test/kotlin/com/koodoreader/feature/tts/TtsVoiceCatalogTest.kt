@@ -116,4 +116,22 @@ class TtsVoiceCatalogTest {
         assertEquals("en-us-x-tpf-local", pickVoice(voices, TtsConfig())?.name)
         assertNull(pickVoice(emptyList(), TtsConfig()))
     }
+
+    @Test
+    fun `blank voice prefs prefer default locale voice over arbitrary first voice`() {
+        val voices = listOf(
+            TtsVoiceOption("en-english-male", "en-US", "com.oplus.tts"),
+            TtsVoiceOption("zh-female-soft", "zh-CN", "com.oplus.tts"),
+        )
+        assertEquals(
+            "zh-female-soft",
+            pickVoice(voices, TtsConfig(), defaultLocaleTag = "zh-CN")?.name,
+        )
+        assertEquals(
+            "en-english-male",
+            pickVoice(voices, TtsConfig(voiceName = "en-english-male"), defaultLocaleTag = "zh-CN")?.name,
+        )
+        val withUnd = listOf(TtsVoiceOption("broken", "", "e"), TtsVoiceOption("zh-female-soft", "zh-CN", "e"))
+        assertEquals("zh-female-soft", pickVoice(withUnd, TtsConfig())?.name)
+    }
 }

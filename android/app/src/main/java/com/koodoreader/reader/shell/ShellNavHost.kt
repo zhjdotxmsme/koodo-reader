@@ -1,11 +1,8 @@
 package com.koodoreader.reader.shell
 
-import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,21 +26,37 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.koodoreader.reader.epubhost.NativeEpubScreen
-// TranslateSettingsRoute 定义在 reader.translate 包（其余 settings 叶子路由都在
-// shell 包），必须显式导入——同包可见性规则对跨包组件不生效，漏了就是
-// Unresolved reference。
 import com.koodoreader.reader.translate.TranslateSettingsRoute
+import com.koodoreader.reader.shell.home.ReedenHomeScreen
+import com.koodoreader.reader.shell.mine.AuthorManageScreen
+import com.koodoreader.reader.shell.mine.BooklistBooksScreen
+import com.koodoreader.reader.shell.mine.BooklistManageScreen
+import com.koodoreader.reader.shell.mine.CategoryBooksScreen
+import com.koodoreader.reader.shell.mine.CategoryManageScreen
+import com.koodoreader.reader.shell.mine.FontManageScreen
+import com.koodoreader.reader.shell.mine.HelpCenterScreen
+import com.koodoreader.reader.shell.mine.PrivacySettingsScreen
+import com.koodoreader.reader.shell.mine.ReedenBookDetailScreen
+import com.koodoreader.reader.shell.mine.ReedenMineScreen
+import com.koodoreader.reader.shell.mine.StorageManageScreen
+import com.koodoreader.reader.shell.mine.TagBooksScreen
+import com.koodoreader.reader.shell.mine.TagManageScreen
+import com.koodoreader.reader.shell.mine.ThemePaletteScreen
+import com.koodoreader.reader.shell.notes.BookNotesScreen
+import com.koodoreader.reader.shell.notes.BookReviewsScreen
+import com.koodoreader.reader.shell.notes.ReedenNotesScreen
+import com.koodoreader.reader.shell.shelf.ReedenLibraryScreen
+import com.koodoreader.reader.shell.stats.AchievementsScreen
+import com.koodoreader.reader.shell.stats.AnnualReportScreen
+import com.koodoreader.reader.shell.stats.GoalRecordsScreen
+import com.koodoreader.reader.shell.stats.MyReadingScreen
+import com.koodoreader.reader.shell.stats.ReedenStatsScreen
 
 /**
- * Route table of the native shell.
+ * Route table of the native shell (Reeden five-tab layout).
  *
- * The route strings and the two route predicates live in [ShellNav] as pure,
- * unit-tested functions; this file only mounts composables. Compose routes are
- * keyed by [ShellNav]/[ShellTab] constants so a rename cannot desynchronise the
- * bar from the graph.
- *
- * The [NavHostController] is supplied by [ShellScaffold], which owns the bottom
- * bar and therefore needs the current route.
+ * Route strings and ownership / bottom-bar predicates live in [ShellNav] as
+ * pure unit-tested functions; this file only mounts composables.
  */
 @Composable
 fun ShellNavHost(
@@ -52,40 +65,69 @@ fun ShellNavHost(
     initialBookKey: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val jumpToAnnotation: (String, String?) -> Unit = { bookKey, cfi ->
+        val route = if (cfi.isNullOrBlank()) ShellNav.reader(bookKey) else ShellNav.readerWithCfi(bookKey, cfi)
+        navController.navigate(route)
+    }
+
     NavHost(
         navController = navController,
         startDestination = ShellTab.START.route,
         modifier = modifier,
     ) {
         composable(ShellNav.LIBRARY) {
-            // The library's top bar now carries only title + view options +
-            // import (W5a). Trash / Backup / Dictionary are reached through the
-            // Settings tab and Stats has its own tab, so this screen no longer
-            // takes callbacks for them.
-            LibraryScreen(
+            ReedenLibraryScreen(
                 onOpenBook = { key -> navController.navigate(ShellNav.reader(key)) },
+                onOpenBookDetail = { key -> navController.navigate(ShellNav.bookDetail(key)) },
+                onOpenTagManage = { navController.navigate(ShellNav.TAG_MANAGE) },
+                onOpenCategoryManage = { navController.navigate(ShellNav.CATEGORY_MANAGE) },
+                onOpenTrash = { navController.navigate(ShellNav.TRASH) },
+                onOpenBackup = { navController.navigate(ShellNav.BACKUP) },
             )
         }
 
-        // P6 reading stats, now a top-level tab: no close affordance, because
-        // the bottom bar is the way out of a tab.
         composable(ShellNav.STATS) {
-            StatsRoute(onBack = { navController.popBackStack() }, showClose = false)
+            ReedenStatsScreen(
+                onOpenMyReading = { navController.navigate(ShellNav.MY_READING) },
+                onOpenGoalRecords = { navController.navigate(ShellNav.GOAL_RECORDS) },
+                onOpenAchievements = { navController.navigate(ShellNav.ACHIEVEMENTS) },
+                onOpenAnnualReport = { navController.navigate(ShellNav.ANNUAL_REPORT) },
+                onOpenBackup = { navController.navigate(ShellNav.BACKUP) },
+                onOpenBook = { key -> navController.navigate(ShellNav.reader(key)) },
+                onOpenClassicStats = { navController.navigate(ShellNav.STATS_CLASSIC) },
+                onOpenTagBooks = { tag -> navController.navigate(ShellNav.tagBooks(tag)) },
+            )
+        }
+
+        composable(ShellNav.HOME) {
+            ReedenHomeScreen(
+                onOpenBook = { key -> navController.navigate(ShellNav.reader(key)) },
+                onSwitchTab = { tab -> navController.switchToTab(tab) },
+                onOpenGoalRecords = { navController.navigate(ShellNav.GOAL_RECORDS) },
+                onOpenAchievements = { navController.navigate(ShellNav.ACHIEVEMENTS) },
+                onOpenAnnualReport = { navController.navigate(ShellNav.ANNUAL_REPORT) },
+                onOpenTags = { navController.navigate(ShellNav.TAG_MANAGE) },
+                onOpenCategories = { navController.navigate(ShellNav.CATEGORY_MANAGE) },
+                onJumpToAnnotation = jumpToAnnotation,
+            )
+        }
+
+        composable(ShellNav.MINE) {
+            ReedenMineScreen(
+                onNavigate = { route -> navController.navigate(route) },
+                onSwitchTab = { tab -> navController.switchToTab(tab) },
+            )
         }
 
         composable(ShellNav.NOTES) {
-            NotesScreen(
-                onJump = { bookKey, cfi ->
-                    val route = if (cfi.isNullOrBlank()) {
-                        ShellNav.reader(bookKey)
-                    } else {
-                        ShellNav.readerWithCfi(bookKey, cfi)
-                    }
-                    navController.navigate(route)
-                },
+            ReedenNotesScreen(
+                onJump = jumpToAnnotation,
+                onOpenNotesOfBook = { bookKey -> navController.navigate(ShellNav.notesOfBook(bookKey)) },
+                onOpenSyncSettings = { navController.navigate(ShellNav.BACKUP) },
             )
         }
 
+        // Original full Settings screen — preserved as 我的 → 更多设置.
         composable(ShellNav.SETTINGS) {
             SettingsScreen(
                 onOpenBackup = { navController.navigate(ShellNav.BACKUP) },
@@ -98,18 +140,18 @@ fun ShellNavHost(
                 onOpenTts = { navController.navigate(ShellNav.TTS) },
                 onOpenAbout = { navController.navigate(ShellNav.ABOUT) },
                 onOpenLogs = { navController.navigate(ShellNav.LOGS) },
-                onOpenChapterEditor = {
-                    // The chapter text travels through ReaderChapterEditorHolder
-                    // (too large for navigation arguments).
-                    navController.navigate(ShellNav.CHAPTER_EDITOR)
-                },
+                onOpenChapterEditor = { navController.navigate(ShellNav.CHAPTER_EDITOR) },
                 onOpenDebugTools = {
                     com.koodoreader.reader.debug.DoKitInitializer.showToolPanel()
                 },
             )
         }
 
-        // ── Settings leaves: keep the bottom bar (they are drills, not tabs) ──
+        composable(ShellNav.STATS_CLASSIC) {
+            StatsRoute(onBack = { navController.popBackStack() }, showClose = true)
+        }
+
+        // ── Existing settings leaves ─────────────────────────────────────────
         composable(ShellNav.BACKUP) {
             BackupScreen(onBack = { navController.popBackStack() })
         }
@@ -152,17 +194,154 @@ fun ShellNavHost(
             )
         }
 
+        // ── New leaves under 我的 / 笔记 / 统计 ───────────────────────────────
+        composable(ShellNav.TAG_MANAGE) {
+            TagManageScreen(
+                onBack = { navController.popBackStack() },
+                onOpenTagBooks = { tag -> navController.navigate(ShellNav.tagBooks(tag)) },
+            )
+        }
+        composable(ShellNav.CATEGORY_MANAGE) {
+            CategoryManageScreen(
+                onBack = { navController.popBackStack() },
+                onOpenCategoryBooks = { name -> navController.navigate(ShellNav.categoryBooks(name)) },
+                onAdjustShelfOrder = { navController.switchToTab(ShellTab.LIBRARY) },
+            )
+        }
+        composable(ShellNav.BOOKLIST_MANAGE) {
+            BooklistManageScreen(
+                onBack = { navController.popBackStack() },
+                onOpenBooklist = { name -> navController.navigate(ShellNav.booklistBooks(name)) },
+            )
+        }
+        composable(ShellNav.MY_READING) {
+            MyReadingScreen(
+                onBack = { navController.popBackStack() },
+                onOpenBook = { key -> navController.navigate(ShellNav.reader(key)) },
+            )
+        }
+        composable(ShellNav.REVIEW_LIST) {
+            BookReviewsScreen(
+                onBack = { navController.popBackStack() },
+                onJump = jumpToAnnotation,
+            )
+        }
+        composable(ShellNav.AUTHOR_MANAGE) {
+            AuthorManageScreen(
+                onBack = { navController.popBackStack() },
+                onOpenBook = { key -> navController.navigate(ShellNav.reader(key)) },
+                onOpenBookDetail = { key -> navController.navigate(ShellNav.bookDetail(key)) },
+            )
+        }
+        composable(ShellNav.STORAGE_MANAGE) {
+            StorageManageScreen(
+                onBack = { navController.popBackStack() },
+                onOpenTrash = { navController.navigate(ShellNav.TRASH) },
+            )
+        }
+        composable(ShellNav.FONT_MANAGE) {
+            FontManageScreen(onBack = { navController.popBackStack() })
+        }
+        composable(ShellNav.THEME_PALETTE) {
+            ThemePaletteScreen(onBack = { navController.popBackStack() })
+        }
+        composable(ShellNav.PRIVACY) {
+            PrivacySettingsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenTrash = { navController.navigate(ShellNav.TRASH) },
+            )
+        }
+        composable(ShellNav.HELP) {
+            HelpCenterScreen(
+                onBack = { navController.popBackStack() },
+                onOpenLogs = { navController.navigate(ShellNav.LOGS) },
+            )
+        }
+        composable(ShellNav.GOAL_RECORDS) {
+            GoalRecordsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(ShellNav.ACHIEVEMENTS) {
+            AchievementsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(ShellNav.ANNUAL_REPORT) {
+            AnnualReportScreen(
+                onBack = { navController.popBackStack() },
+                onOpenBook = { key -> navController.navigate(ShellNav.reader(key)) },
+            )
+        }
+
+        // ── Parameterized drill routes (non-null StringType + "" defaults) ────
+        composable(
+            route = ShellNav.BOOK_DETAIL_PATTERN,
+            arguments = listOf(navArgument("bookKey") { type = NavType.StringType }),
+        ) { entry ->
+            val key = entry.arguments?.getString("bookKey").orEmpty()
+            ReedenBookDetailScreen(
+                bookKey = key,
+                onBack = { navController.popBackStack() },
+                onOpenBook = { k -> navController.navigate(ShellNav.reader(k)) },
+                onOpenBookNotes = { k -> navController.navigate(ShellNav.notesOfBook(k)) },
+                onOpenTagBooks = { tag -> navController.navigate(ShellNav.tagBooks(tag)) },
+            )
+        }
+
+        composable(
+            route = ShellNav.TAG_BOOKS_PATTERN,
+            arguments = listOf(navArgument("tag") { type = NavType.StringType; defaultValue = "" }),
+        ) { entry ->
+            val tag = entry.arguments?.getString("tag").orEmpty()
+            TagBooksScreen(
+                tag = tag,
+                onBack = { navController.popBackStack() },
+                onOpenBook = { k -> navController.navigate(ShellNav.reader(k)) },
+                onOpenBookDetail = { k -> navController.navigate(ShellNav.bookDetail(k)) },
+            )
+        }
+
+        composable(
+            route = ShellNav.CATEGORY_BOOKS_PATTERN,
+            arguments = listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
+        ) { entry ->
+            val name = entry.arguments?.getString("name").orEmpty()
+            CategoryBooksScreen(
+                categoryName = name,
+                onBack = { navController.popBackStack() },
+                onOpenBook = { k -> navController.navigate(ShellNav.reader(k)) },
+                onOpenBookDetail = { k -> navController.navigate(ShellNav.bookDetail(k)) },
+            )
+        }
+
+        composable(
+            route = ShellNav.BOOKLIST_BOOKS_PATTERN,
+            arguments = listOf(navArgument("name") { type = NavType.StringType; defaultValue = "" }),
+        ) { entry ->
+            val name = entry.arguments?.getString("name").orEmpty()
+            BooklistBooksScreen(
+                listName = name,
+                onBack = { navController.popBackStack() },
+                onOpenBook = { k -> navController.navigate(ShellNav.reader(k)) },
+                onOpenBookDetail = { k -> navController.navigate(ShellNav.bookDetail(k)) },
+            )
+        }
+
+        composable(
+            route = ShellNav.NOTES_OF_BOOK_PATTERN,
+            arguments = listOf(navArgument("bookKey") { type = NavType.StringType; defaultValue = "" }),
+        ) { entry ->
+            val key = entry.arguments?.getString("bookKey").orEmpty()
+            BookNotesScreen(
+                bookKey = key,
+                onBack = { navController.popBackStack() },
+                onJump = jumpToAnnotation,
+            )
+        }
+
+        // ── Full-screen reader (unchanged format dispatch contract) ──────────
         composable(
             route = ShellNav.READER_PATTERN,
             arguments = listOf(navArgument("bookKey") { type = NavType.StringType }),
         ) { entry ->
-            // P3/P5 routing dispatch — the book format decides which native
-            // reader composable mounts. PDF → NativePdfScreen (loopback pdf.js);
-            // EPUB / TXT / MD / MOBI(AZW/AZW3) / FB2 / DOCX / HTML family →
-            // NativeEpubScreen + ReaderSession（engine/layout 分页 + CFI，共用一屏）;
-            // 其余格式 → P1 placeholder（CBZ/CBT/CB7 由 :app ComicViewerActivity
-            // 承接，见 P5-CBZ-5 / P8-F1）。
-            val key = Uri.decode(entry.arguments?.getString("bookKey").orEmpty())
+            val key = entry.arguments?.getString("bookKey").orEmpty()
             val viewModel: LibraryViewModel = viewModel()
             val book by viewModel.book(key).collectAsStateWithLifecycle(initialValue = null)
             val format = book?.format?.uppercase()
@@ -174,13 +353,14 @@ fun ShellNavHost(
                     viewModel = viewModel,
                 )
                 "EPUB", "TXT", "MD", "MARKDOWN", "MOBI", "AZW", "AZW3",
-                "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX",
+                "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX", "CHM", "PHYSICAL",
                 -> NativeEpubScreen(
                     bookKey = key,
                     onBack = { navController.popBackStack() },
                     viewModel = viewModel,
                     assets = assets,
                     onOpenTranslateSettings = { navController.navigate(ShellNav.TRANSLATE) },
+                    onOpenChapterEditor = { navController.navigate(ShellNav.CHAPTER_EDITOR) },
                 )
                 "CBZ", "CBT", "CB7" -> ComicBookRoute(
                     bookKey = key,
@@ -195,23 +375,17 @@ fun ShellNavHost(
             }
         }
 
-        // Reader with an optional CFI target (jump to annotation from Notes).
         composable(
             route = ShellNav.READER_WITH_CFI_PATTERN,
             arguments = listOf(
                 navArgument("bookKey") { type = NavType.StringType },
                 navArgument("cfi") {
                     type = NavType.StringType
-                    // 可选查询参数的正确写法：非空 StringType + 空串默认值。
-                    // 用 defaultValue = null 会在 NavArgument 的 require() 上抛
-                    // IllegalArgumentException；而 NavHost 在【启动构图为每条路由建图】
-                    // 时就会触发这条校验 → 库屏渲染前 App 就崩（"一打开就闪退"根因）。
-                    // 空串在读者屏经 `initialCfi?.takeIf{isNotBlank()}` 被当作"无 CFI"。
                     defaultValue = ""
                 },
             ),
         ) { entry ->
-            val key = Uri.decode(entry.arguments?.getString("bookKey").orEmpty())
+            val key = entry.arguments?.getString("bookKey").orEmpty()
             val cfi = entry.arguments?.getString("cfi")
             val viewModel: LibraryViewModel = viewModel()
             val book by viewModel.book(key).collectAsStateWithLifecycle(initialValue = null)
@@ -222,9 +396,10 @@ fun ShellNavHost(
                     onBack = { navController.popBackStack() },
                     assets = assets,
                     viewModel = viewModel,
+                    initialCfi = cfi,
                 )
                 "EPUB", "TXT", "MD", "MARKDOWN", "MOBI", "AZW", "AZW3",
-                "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX",
+                "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX", "CHM", "PHYSICAL",
                 -> NativeEpubScreen(
                     bookKey = key,
                     onBack = { navController.popBackStack() },
@@ -232,6 +407,7 @@ fun ShellNavHost(
                     initialCfi = cfi,
                     assets = assets,
                     onOpenTranslateSettings = { navController.navigate(ShellNav.TRANSLATE) },
+                    onOpenChapterEditor = { navController.navigate(ShellNav.CHAPTER_EDITOR) },
                 )
                 "CBZ", "CBT", "CB7" -> ComicBookRoute(
                     bookKey = key,
@@ -252,14 +428,6 @@ fun ShellNavHost(
     }
 }
 
-/**
- * 漫画轨在 App 内的入口（P5-CBZ-5 补全）：文件在导入时已落到 filesDir/books，
- * 直接以 EXTRA_FILE 拉起 [ComicViewerActivity]——与外部 VIEW intent 同一条路
- * （MainActivity → IntentRoutePolicy.NATIVE_COMIC）。此前书架点击落
- * ReaderPlaceholderScreen，「外部能开、App 内点开却是占位屏」的缺口。
- *
- * 屏在 Activity 下方：启动动画完成后被盖住；返回键回到书架（back stack 保留）。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ComicBookRoute(
@@ -270,8 +438,6 @@ private fun ComicBookRoute(
     val context = LocalContext.current
     var launched by remember { mutableStateOf(false) }
 
-    // `book` 是 Flow 收集，可能晚于构图到达——以 (book, bookKey) 为 key，
-    // 到齐后重跑效果；launched 守卫防重复启动。解析不到文件则留在提示屏。
     LaunchedEffect(book, bookKey) {
         if (launched) return@LaunchedEffect
         val b = book ?: return@LaunchedEffect
@@ -295,7 +461,7 @@ private fun ComicBookRoute(
                 title = { Text(book?.name.orEmpty()) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(painterResourceIdBack(), contentDescription = "Back")
                     }
                 },
             )
@@ -307,7 +473,11 @@ private fun ComicBookRoute(
                 .padding(padding),
             contentAlignment = Alignment.Center,
         ) {
-            Text("正在打开发票…")
+            Text(book?.name.orEmpty())
         }
     }
 }
+
+@Composable
+private fun painterResourceIdBack() =
+    androidx.compose.ui.res.painterResource(com.koodoreader.reader.R.drawable.ic_back)

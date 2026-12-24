@@ -12,6 +12,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+import com.koodoreader.core.designsystem.ShellColorPalette
 
 val LocalKoodoShellColorScheme = staticCompositionLocalOf<ColorScheme> { koodoLightScheme() }
 
@@ -32,26 +33,48 @@ val LocalKoodoShellColorScheme = staticCompositionLocalOf<ColorScheme> { koodoLi
 @Composable
 fun KoodoTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    palette: ShellColorPalette = ShellColorPalette.DEFAULT,
+    applyToWindow: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val scheme = rememberAnimatedScheme(koodoScheme(darkTheme))
+    val target = androidx.compose.runtime.remember(darkTheme, palette) { koodoScheme(darkTheme, palette) }
+    val scheme = rememberAnimatedScheme(target)
     val view = LocalView.current
-    if (!view.isInEditMode) {
+    val windowBgDrawable = androidx.compose.runtime.remember { ColorDrawable() }
+    if (!view.isInEditMode && applyToWindow) {
         // Keep the window background and system-bar icon colour in lockstep
         // with the animated scheme, so the fade does not leave a stale
         // platform-coloured flash behind the Compose surface.
-        SideEffect {
-            (view.context as? Activity)?.window?.apply {
-                statusBarColor = android.graphics.Color.TRANSPARENT
-                navigationBarColor = android.graphics.Color.TRANSPARENT
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
-                    isStatusBarContrastEnforced = false
-                    isNavigationBarContrastEnforced = false
+        // IMPORTANT: reuse ONE ColorDrawable and mutate its colour in place.
+        // Calling window.setBackgroundDrawable(new ColorDrawable(...)) every
+        // animation frame calls requestLayout() on DecorView -> window relayout
+        // -> Compose recomposition -> another setBackgroundDrawable -> an
+        // unbounded 80+/sec relayout loop that never lets the theme settle.
+        androidx.compose.runtime.LaunchedEffect(windowBgDrawable) {
+            (view.context as? Activity)?.window?.let { w ->
+                w.setBackgroundDrawable(windowBgDrawable)
+                if (w.statusBarColor != android.graphics.Color.TRANSPARENT) {
+                    @Suppress("DEPRECATION") w.statusBarColor = android.graphics.Color.TRANSPARENT
                 }
-                setBackgroundDrawable(ColorDrawable(scheme.background.toArgb()))
-                WindowCompat.getInsetsController(this, view).apply {
-                    isAppearanceLightStatusBars = !darkTheme
-                    isAppearanceLightNavigationBars = !darkTheme
+                if (w.navigationBarColor != android.graphics.Color.TRANSPARENT) {
+                    @Suppress("DEPRECATION") w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    if (w.isStatusBarContrastEnforced) w.isStatusBarContrastEnforced = false
+                    if (w.isNavigationBarContrastEnforced) w.isNavigationBarContrastEnforced = false
+                }
+            }
+        }
+        SideEffect {
+            (view.context as? Activity)?.window?.let { w ->
+                val bgArgb = scheme.background.toArgb()
+                if (windowBgDrawable.color != bgArgb) {
+                    // ColorDrawable.setColor only invalidates (draws), never requestLayout.
+                    windowBgDrawable.color = bgArgb
+                }
+                WindowCompat.getInsetsController(w, view).apply {
+                    if (isAppearanceLightStatusBars == darkTheme) isAppearanceLightStatusBars = !darkTheme
+                    if (isAppearanceLightNavigationBars == darkTheme) isAppearanceLightNavigationBars = !darkTheme
                 }
             }
         }

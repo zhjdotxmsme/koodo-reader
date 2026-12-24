@@ -23,6 +23,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 /**
  * One reading session.
@@ -64,6 +65,10 @@ interface ReadingSessionDao {
 
     @Query("SELECT * FROM reading_sessions ORDER BY startMillis ASC")
     suspend fun loadAll(): List<ReadingSessionEntity>
+
+    /** Reactive stream so readers that save on dispose push updates immediately. */
+    @Query("SELECT * FROM reading_sessions ORDER BY startMillis ASC")
+    fun observeAll(): Flow<List<ReadingSessionEntity>>
 
     @Query("SELECT * FROM reading_sessions WHERE day = :day ORDER BY startMillis ASC")
     suspend fun loadDay(day: String): List<ReadingSessionEntity>
@@ -163,17 +168,20 @@ class ReadingSessionRepository(
     private val idleTimeoutMillis: Long = DEFAULT_IDLE_TIMEOUT_MILLIS,
     private val flushIntervalMillis: Long = DEFAULT_FLUSH_INTERVAL_MILLIS,
     /**
-     * 防挂机封顶（D-ST-01，桌面 `capEntrySeconds` 的原生等效）：同一次
-     * 连续停留（一次 begin 到 end/idle 断开）最多记 [maxPageSeconds] 秒，
-     * 超过后 tick 只保活不再累加；翻到新书或重新 begin 重置。0 = 不封顶。
-     * xlsx 规格「单页停留 10 分钟不无限累加」→ 默认 600。
+     * 防挂机封顶（D-ST-01，桌面 `capEntrySeconds` 的原生等效）：同一页停留
+     * 最多记 [maxPageSeconds] 秒，超过后 tick 只保活不再累加；翻页
+     * （[onPositionChanged]）、换书或 idle 断开都会重置计数。0 = 不封顶。
      */
-    private val maxPageSeconds: Long = DEFAULT_MAX_PAGE_SECONDS,
+    maxPageSeconds: Long = DEFAULT_MAX_PAGE_SECONDS,
 ) {
     private var bookKey: String? = null
     private var cfi: String? = null
     private var lastTickMillis: Long = 0L
     private var sessionStartMillis: Long = 0L
+
+    /** 当前单页防挂机上限（秒，0 = 不封顶）；可变以便设置页改动无需重建仓储。 */
+    @Volatile
+    var maxPageSeconds: Long = maxPageSeconds
 
     /** 本次连续停留已累计的秒数（封顶计数器）。 */
     private var pageAccumulatedSeconds: Long = 0L
@@ -187,6 +195,7 @@ class ReadingSessionRepository(
     private val buffered = LinkedHashMap<String, ReadingSessionEntity>()
     private val dirtyKeys = LinkedHashSet<String>()
     private var unflushedSeconds: Long = 0L
+    private var unflushedWordsSinceFlush: Long = 0L
 
     /** Sub-second carry, so a 1.5 s tick still credits 1 s and never drifts. */
     private var pendingMillis: Long = 0L
@@ -262,6 +271,33 @@ class ReadingSessionRepository(
         maybeFlush(force = false)
     }
 
+    /**
+     * 阅读器翻页 / 位置变更回调：重置当前页防挂机累计秒数，并把本次前进阅读
+     * 估算出的新增阅读字数（`wordsDelta`）记入当天统计。
+     *
+     * 若距离上次 tick 已超过 [idleTimeoutMillis]（例如后台静置后第一次翻页），
+     * 先按 idle 规则断开上一段（后台停留时间不计时），再开启新段。
+     */
+    suspend fun onPositionChanged(wordsDelta: Long = 0L) {
+        val activeBook = bookKey ?: return
+        val now = nowMillis()
+        if (now - lastTickMillis > idleTimeoutMillis) {
+            lastTickMillis = now
+            closeActiveSession()
+            bookKey = activeBook
+            sessionStartMillis = now
+            maybeFlush(force = true)
+        }
+        lastTickMillis = now
+        pageAccumulatedSeconds = 0L
+        if (wordsDelta > 0L) {
+            val day = IsoDay.ofMillis(now, zoneOffsetMinutes(now))
+            creditWords(activeBook, day, wordsDelta, at = now)
+            unflushedWordsSinceFlush += wordsDelta
+            if (unflushedWordsSinceFlush >= 500L) maybeFlush(force = true)
+        }
+    }
+
     /** Closes the open session and flushes everything buffered. */
     suspend fun end() {
         closeActiveSession()
@@ -277,6 +313,7 @@ class ReadingSessionRepository(
         val rows = dirtyKeys.mapNotNull { buffered[it] }
         dirtyKeys.clear()
         unflushedSeconds = 0L
+        unflushedWordsSinceFlush = 0L
         store.upsertAll(rows)
     }
 

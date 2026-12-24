@@ -3,6 +3,7 @@ package com.koodoreader.reader.epubhost
 import android.content.Context
 import android.util.Log
 import android.view.ActionMode
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
@@ -36,10 +37,155 @@ class FoliateHostBridge(
     private var eventSink: EventSink = EventSink.NONE,
 ) {
 
-    private val webView: WebView = object : WebView(context) {
+    private class FoliateWebView(context: Context) : WebView(context) {
+        // startSlop must be smaller than foliate's JS selection touch slop
+        // (14 CSS px = 14dp) and claim well before its 420ms long-press timer,
+        // otherwise a slow downward pull starts text selection first and the
+        // selection overlay steals the gesture mid-pull.
+        private val pullGate = com.koodoreader.reader.shell.PullBookmarkGate(
+            startSlopDp = 10f,
+            triggerRawDp = 68f,
+            directionRatio = 1.5f,
+        )
+        private var pullIntercepting = false
+        private var pullSequenceBlocked = false
+        private var pullDownX = 0f
+        private var pullDownY = 0f
+        private var disallowRequested = false
+
+        var pullEnabled: (() -> Boolean)? = null
+        var pullMove: ((dampedDp: Float, progress: Float, armed: Boolean) -> Unit)? = null
+        var pullEnd: ((commit: Boolean) -> Unit)? = null
+        var onPullClaimed: (() -> Unit)? = null
+
         override fun startActionMode(callback: ActionMode.Callback?): ActionMode? = null
         override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? = null
-    }.apply { configure() }
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (pullEnabled != null || pullIntercepting) {
+                if (handlePullTouch(ev)) return true
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+
+        private fun handlePullTouch(ev: MotionEvent): Boolean {
+            val dens = resources.displayMetrics.density
+            // Multi-finger cancellation blocks the rest of this touch sequence
+            // so lifting one finger never triggers a tap / page turn on WebView.
+            if (pullSequenceBlocked) {
+                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    pullSequenceBlocked = false
+                    pullGate.onCancel()
+                    requestDisallowTouchIntercept(false)
+                    return true
+                }
+                return true
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullSequenceBlocked = false
+                    pullIntercepting = false
+                    pullDownX = ev.x
+                    pullDownY = ev.y
+                    pullGate.onDown(canPull = pullEnabled?.invoke() == true)
+                    // Keep the stream on this view until pull intent is decided,
+                    // so ancestor Compose gesture detectors cannot steal it.
+                    if (pullGateActiveTracking()) requestDisallowTouchIntercept(true)
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.x - pullDownX
+                    val dy = ev.y - pullDownY
+                    if (ev.pointerCount > 1) {
+                        val wasPulling = pullIntercepting
+                        if (pullIntercepting) {
+                            finishPullIntercept()
+                            pullEnd?.invoke(false)
+                        }
+                        pullIntercepting = false
+                        pullSequenceBlocked = true
+                        pullGate.onCancel()
+                        requestDisallowTouchIntercept(true)
+                        if (wasPulling) cancelWebViewTouch(ev)
+                        onPullClaimed?.invoke()
+                        return true
+                    }
+                    if (pullIntercepting) {
+                        // Keep feeding positions every move after claiming; without this the
+                        // gate's rawDy/armed froze at the claim frame and release never committed.
+                        pullGate.onMove(dx, dy, dens, atScrollTop = true)
+                        requestDisallowTouchIntercept(true)
+                    } else {
+                        if (pullEnabled?.invoke() != true) {
+                            pullGate.onCancel()
+                            requestDisallowTouchIntercept(false)
+                            return false
+                        }
+                        val atScrollTop = !canScrollVertically(-1)
+                        val owned = pullGate.onMove(dx, dy, dens, atScrollTop)
+                        if (!owned) {
+                            if (!pullGateActiveTracking()) requestDisallowTouchIntercept(false)
+                            return false
+                        }
+                        pullIntercepting = true
+                        requestDisallowTouchIntercept(true)
+                        cancelWebViewTouch(ev)
+                        onPullClaimed?.invoke()
+                    }
+                    pullMove?.invoke(pullGate.dampedDpNow(), pullGate.progress, pullGate.armed)
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    requestDisallowTouchIntercept(false)
+                    if (pullIntercepting) {
+                        pullIntercepting = false
+                        val commit = pullGate.onUp()
+                        pullEnd?.invoke(commit)
+                        return true
+                    }
+                    pullGate.onCancel()
+                    return false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    requestDisallowTouchIntercept(false)
+                    if (pullIntercepting) {
+                        pullIntercepting = false
+                        pullGate.onCancel()
+                        pullEnd?.invoke(false)
+                        return true
+                    }
+                    pullGate.onCancel()
+                    return false
+                }
+            }
+            return false
+        }
+
+        private fun pullGateActiveTracking(): Boolean = pullGate.isTracking
+
+        private fun requestDisallowTouchIntercept(disallow: Boolean) {
+            if (disallow == disallowRequested) return
+            parent?.requestDisallowInterceptTouchEvent(disallow)
+            disallowRequested = disallow
+        }
+
+        private fun finishPullIntercept() {
+            pullIntercepting = false
+            requestDisallowTouchIntercept(false)
+        }
+
+        private fun cancelWebViewTouch(ref: MotionEvent) {
+            val cancel = MotionEvent.obtain(ref)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            try {
+                super.dispatchTouchEvent(cancel)
+            } finally {
+                cancel.recycle()
+            }
+        }
+    }
+
+    private val webView: FoliateWebView = FoliateWebView(context).apply { configure() }
 
     /** The engine WebView — attach it to fill the reader pane. */
     val view: android.view.View get() = webView
@@ -58,6 +204,36 @@ class FoliateHostBridge(
     /** Replace the event sink after construction. */
     fun setEventSink(sink: EventSink) {
         eventSink = sink
+    }
+
+    /** Enable/disable page pull-down bookmark gesture on the foliate WebView. */
+    fun setBookmarkPullGesture(
+        enabled: () -> Boolean,
+        onMove: (dampedDp: Float, progress: Float, armed: Boolean) -> Unit,
+        onEnd: (commit: Boolean) -> Unit,
+        onClaimed: (() -> Unit)? = null,
+    ) {
+        webView.pullEnabled = enabled
+        webView.pullMove = onMove
+        webView.pullEnd = onEnd
+        webView.onPullClaimed = onClaimed
+    }
+
+    fun clearBookmarkPullGesture() {
+        webView.pullEnabled = null
+        webView.pullMove = null
+        webView.pullEnd = null
+        webView.onPullClaimed = null
+        webView.translationY = 0f
+    }
+
+    /**
+     * Translate the native WebView directly during pull-to-bookmark. A Compose
+     * `graphicsLayer` translation on an ancestor does NOT move an Android
+     * hardware-layer WebView — setting `View.translationY` does.
+     */
+    fun setPullPageOffsetPx(offsetPx: Float) {
+        webView.translationY = offsetPx
     }
 
     data class TocItem(
@@ -161,9 +337,83 @@ class FoliateHostBridge(
      * numeric index has to go through its own entry point — a string "0"
      * would be looked up as a link and resolve to nothing.
      */
+    /** Blocking on caller thread (use Dispatchers.IO): plain text of chapter containing [cfi]. */
+    fun currentChapterText(cfi: String): String =
+        runJs(method = "currentChapterText", args = listOf(JSONObject.quote(cfi)))
+
+    /** Blocking (use Dispatchers.IO): non-whitespace char count across linear sections. */
+    fun computeTotalChars(): Long = runCatching {
+        runJs(method = "computeTotalChars", args = emptyList(), timeoutMs = 30_000L).trim().toLongOrNull() ?: 0L
+    }.getOrDefault(0L)
+
+    /** Blocking (use Dispatchers.IO): Pair<spineIndex, text> for next/previous text section, index -1 at ends. */
+    fun adjacentChapterText(cfiOrIndex: String, forward: Boolean): Triple<Int, String, String> {
+        val raw = runJs(method = "adjacentChapterText", args = listOf(JSONObject.quote(cfiOrIndex), forward.toString()))
+        val obj = JSONObject(raw)
+        return Triple(obj.optInt("index", -1), obj.optString("text", ""), obj.optString("title", ""))
+    }
+
+    data class BookImageEntry(
+        val id: Int,
+        val sectionIndex: Int,
+        val label: String,
+        val sectionTitle: String,
+        val width: Int,
+        val height: Int,
+    )
+
+    /** Blocking (use Dispatchers.IO): all illustrations in the book. */
+    fun listBookImages(): List<BookImageEntry> {
+        val arr = JSONArray(runJs(method = "listBookImages", args = emptyList()))
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            BookImageEntry(
+                id = o.optInt("id", i),
+                sectionIndex = o.optInt("sectionIndex", 0),
+                label = o.optString("label", ""),
+                sectionTitle = o.optString("sectionTitle", ""),
+                width = o.optInt("width", 0),
+                height = o.optInt("height", 0),
+            )
+        }
+    }
+
+    /** Blocking (use Dispatchers.IO): JPEG data URL thumbnail for gallery image [id]. */
+    fun getImageThumb(id: Int, maxSide: Int = 260): String =
+        runJs(method = "getImageThumb", args = listOf(id.toString(), maxSide.toString()))
+
+    /** Blocking (use Dispatchers.IO): insert/remove chapter translations in Foliate DOM. */
+    fun applyChapterTranslations(pairsJson: String, mode: String, spineIndex: Int) {
+        runJs(
+            method = "applyChapterTranslations",
+            args = listOf(JSONObject.quote(pairsJson), JSONObject.quote(mode), spineIndex.toString()),
+        )
+    }
+
+    /** Blocking (use Dispatchers.IO): navigate to the page containing gallery image [id]. */
+    fun goToBookImage(id: Int) {
+        runJs(method = "goToBookImage", args = listOf(id.toString()))
+    }
+
     fun goToIndex(index: Int) {
         if (index < 0) return
         runJs(method = "goToIndex", args = listOf(index.toString()))
+    }
+
+    /**
+     * Jump to a whole-book fraction (0..1) via the live `foliate-view` element.
+     * Used for native-kernel CFIs that foliate's DOM `resolveCFI` cannot parse.
+     * Non-blocking: posts to the WebView thread without awaiting JS completion.
+     */
+    fun goToFraction(fraction: Double) {
+        if (!fraction.isFinite()) return
+        val clamped = fraction.coerceIn(0.0, 1.0)
+        webView.post {
+            webView.evaluateJavascript(
+                "document.querySelector('foliate-view')?.goToFraction?.($clamped)",
+                null,
+            )
+        }
     }
 
     /**

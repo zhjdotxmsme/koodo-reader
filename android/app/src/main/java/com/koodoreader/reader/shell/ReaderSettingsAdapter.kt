@@ -62,10 +62,12 @@ object ReaderSettingsAdapter {
             // The old state has ONE margin for all four sides. It fills the
             // stored four margins when they are still at their default, and
             // is ignored once the reader has set them individually.
-            marginTop = stored.marginTop.takeIf { it != DEFAULT_MARGIN } ?: margin,
-            marginRight = stored.marginRight.takeIf { it != DEFAULT_MARGIN } ?: margin,
-            marginBottom = stored.marginBottom.takeIf { it != DEFAULT_MARGIN } ?: margin,
-            marginLeft = stored.marginLeft.takeIf { it != DEFAULT_MARGIN } ?: margin,
+            // Legacy negative margins in stored prefs are clamped non-negative
+            // so page header/footer and chrome never overlap page text.
+            marginTop = (stored.marginTop.takeIf { it != DEFAULT_MARGIN } ?: margin).coerceIn(0f, 48f),
+            marginRight = (stored.marginRight.takeIf { it != DEFAULT_MARGIN } ?: margin).coerceIn(0f, 48f),
+            marginBottom = (stored.marginBottom.takeIf { it != DEFAULT_MARGIN } ?: margin).coerceIn(0f, 48f),
+            marginLeft = (stored.marginLeft.takeIf { it != DEFAULT_MARGIN } ?: margin).coerceIn(0f, 48f),
             // The column count is the old state's desktop-compatible value,
             // but the reader can also switch two columns on from the new
             // settings panel — so the stored value wins when it differs
