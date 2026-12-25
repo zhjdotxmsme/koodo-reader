@@ -179,7 +179,12 @@ class NotesGroupingAndSelectionTest {
         assertEquals(listOf(standaloneThought), reviews)
 
         val headerCount = items.count { NoteKindSemantics.isHighlight(it) }
-        assertEquals(3, headerCount)
+        assertEquals(2, headerCount, "纯想法与书签均不计入划线，纯划线与带原文想法计入划线")
+        assertTrue(NoteKindSemantics.isHighlight(pureHighlight))
+        assertTrue(NoteKindSemantics.isHighlight(highlightWithThought))
+        assertFalse(NoteKindSemantics.isHighlight(standaloneThought))
+        assertFalse(NoteKindSemantics.isHighlight(bookmark))
+        assertFalse(NoteKindFilter.HIGHLIGHT.matches(standaloneThought))
         assertFalse(NoteKindFilter.BOOKMARK.matches(items.first()))
     }
 

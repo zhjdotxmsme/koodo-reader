@@ -48,7 +48,9 @@ import com.koodoreader.reader.shell.ShellTab
 import com.koodoreader.reader.shell.StatsPrefs
 import com.koodoreader.reader.shell.org.BookOrgStore
 import com.koodoreader.reader.shell.stats.AchievementsLogic
+import com.koodoreader.reader.shell.stats.StatsViewPrefs
 import com.koodoreader.reader.shell.stats.buildStatsBadgeInput
+import com.koodoreader.reader.shell.stats.countVisibleSavedWords
 import com.koodoreader.reader.shell.t
 import com.koodoreader.reader.shell.ui.Reed
 import com.koodoreader.reader.shell.ui.ReedCard
@@ -77,6 +79,7 @@ fun ReedenHomeScreen(
     val progressPrefs = remember { ReaderProgressPrefs(context) }
     val orgStore = remember { BookOrgStore.get(context) }
     val statsPrefs = remember { StatsPrefs(context) }
+    val statsViewPrefs = remember { StatsViewPrefs.get(context) }
 
     LaunchedEffect(Unit) {
         hub.refresh()
@@ -115,6 +118,7 @@ fun ReedenHomeScreen(
 
     val widgetOrder by homePrefs.widgets.collectAsState()
     val bannerDismissed by homePrefs.bannerDismissed.collectAsState()
+    val minSessionSeconds by statsViewPrefs.minSessionSeconds.collectAsState()
 
     val allBooks by hub.books.collectAsState()
     val annotations by hub.annotations.collectAsState()
@@ -139,18 +143,22 @@ fun ReedenHomeScreen(
         allBooks.filter { b -> b.key !in trashedKeys && (!b.isPrivate || allowPrivate) }
     }
     // Same hidden-book definition as AchievementsScreen / ReedenStatsScreen.
-    val hiddenBadgeBookKeys = remember(allBooks, trashedKeys) {
+    // Home statistics aggregates ALWAYS exclude private and trashed books,
+    // even when private books are temporarily visible on the shelf.
+    val hiddenStatsBookKeys = remember(allBooks, trashedKeys) {
         allBooks.filter { it.key in trashedKeys || it.isPrivate }.map { it.key }.toSet() + trashedKeys
     }
 
     val data = remember(
         shelfBooks, allBooks, progressFractions, finishedAtMap, recentMillis, sessions, manualEntries,
         goals, orgSnapshot, annotations, words, progressPrefs,
-        hiddenBadgeBookKeys, resumeTick,
+        hiddenStatsBookKeys, resumeTick, minSessionSeconds,
     ) {
         val updatedAtMillis = shelfBooks.associate { b -> b.key to (progressPrefs.updatedAtOf(b.key) ?: 0L) }
-        val secondsByDay = HomeLogic.secondsByDay(sessions, manualEntries)
-        val wordsByDay = HomeLogic.wordsByDay(sessions, manualEntries)
+        val countedSessions = filterHomeStatsSessions(sessions, hiddenStatsBookKeys, minSessionSeconds.toLong())
+        val countedManual = filterHomeStatsManual(manualEntries, hiddenStatsBookKeys)
+        val secondsByDay = HomeLogic.secondsByDay(countedSessions, countedManual)
+        val wordsByDay = HomeLogic.wordsByDay(countedSessions, countedManual)
         val todayDay = HomeLogic.todayEpochDay()
         val todayIso = HomeLogic.isoDayOf(todayDay)
         val yearRange = HomeLogic.yearDayRange(todayIso.year)
@@ -163,11 +171,11 @@ fun ReedenHomeScreen(
             progress = progressFractions,
             updatedAtMillis = updatedAtMillis,
             recentMillis = recentMillis,
-            sessions = sessions,
-            manualEntries = manualEntries,
+            sessions = countedSessions,
+            manualEntries = countedManual,
             secondsByDay = secondsByDay,
             wordsByDay = wordsByDay,
-            secondsByBook = HomeLogic.secondsByBook(sessions, manualEntries),
+            secondsByBook = HomeLogic.secondsByBook(countedSessions, countedManual),
             goals = goals,
             todayEpochDay = todayDay,
             orgSnapshot = orgSnapshot,
@@ -176,15 +184,16 @@ fun ReedenHomeScreen(
             badges = AchievementsLogic.compute(
                 buildStatsBadgeInput(
                     books = allBooks,
-                    hiddenBookKeys = hiddenBadgeBookKeys,
-                    sessions = sessions,
-                    manualEntries = manualEntries,
+                    hiddenBookKeys = hiddenStatsBookKeys,
+                    sessions = countedSessions,
+                    manualEntries = countedManual,
                     annotations = annotations,
-                    savedWordsCount = words.size,
+                    savedWordsCount = countVisibleSavedWords(words, hiddenStatsBookKeys),
                     progressFractions = progressFractions,
                     orgSnapshot = orgSnapshot,
                     goals = goals,
                     todayEpochDay = todayDay,
+                    minSessionSeconds = minSessionSeconds.toLong(),
                 ),
             ),
             finishedThisYear = HomeLogic.finishedBooksInPeriod(
@@ -200,6 +209,7 @@ fun ReedenHomeScreen(
                 endDay = monthRange.second,
             ),
             finishedAt = finishedAtMap,
+            privateOrTrashedBookKeys = hiddenStatsBookKeys,
         )
     }
 

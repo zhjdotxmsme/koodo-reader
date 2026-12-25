@@ -336,6 +336,6 @@ class NotesAggregationTest {
         assertEquals(listOf("a", "b"), NoteTags.parse("a, b"))
         assertEquals(emptyList<String>(), NoteTags.parse(null))
         assertEquals("""["科幻","经典"]""", NoteTags.serialize(listOf("科幻", " 经典 ", "科幻")))
-        assertEquals(null, NoteTags.serialize(listOf("  ")))
+        assertEquals("[]", NoteTags.serialize(listOf("  ")))
     }
 }

@@ -3,6 +3,7 @@ package com.koodoreader.reader.shell.mine
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import com.koodoreader.reader.shell.ShellAppearancePrefs
 import com.koodoreader.reader.shell.ShellNav
 import com.koodoreader.reader.shell.ShellTab
 import com.koodoreader.reader.shell.SyncPrefs
+import com.koodoreader.reader.shell.darkThemeOf
 import com.koodoreader.reader.shell.languageLabel
 import com.koodoreader.reader.shell.org.BookOrgStore
 import com.koodoreader.reader.shell.t
@@ -99,6 +101,7 @@ fun ReedenMineScreen(
         onDispose { appearancePrefs.close() }
     }
     val appMode by appearancePrefs.appThemeModeFlow.collectAsStateWithLifecycle()
+    val isDarkNow = appMode.darkThemeOf(isSystemInDarkTheme())
     val palette by appearancePrefs.accentPaletteFlow.collectAsStateWithLifecycle()
 
     val i18n = LocalI18n.current
@@ -233,7 +236,7 @@ fun ReedenMineScreen(
                                 label = t("Toggle dark mode"),
                                 onClick = {
                                     appearancePrefs.appThemeMode =
-                                        if (appMode == AppThemeMode.DARK) AppThemeMode.LIGHT else AppThemeMode.DARK
+                                        if (isDarkNow) AppThemeMode.LIGHT else AppThemeMode.DARK
                                 },
                                 icon = R.drawable.ic_r_moon,
                             ),

@@ -163,7 +163,6 @@ import com.koodoreader.reader.shell.ReaderFeaturePrefs
 import com.koodoreader.reader.shell.ReaderFeatureState
 import com.koodoreader.reader.shell.SelectionMenuAction
 import com.koodoreader.reader.shell.SelectionMenuActionPrefs
-import com.koodoreader.reader.shell.ReaderPurifiedText
 import com.koodoreader.reader.shell.SyncAutoHolder
 import com.koodoreader.reader.shell.ReaderTextPipeline
 import com.koodoreader.reader.shell.WordBank
@@ -376,7 +375,7 @@ fun NativeEpubScreen(
     fun commitFeatures(next: ReaderFeatureState) {
         features = next
         featurePrefs.save(next)
-        ReaderTextPipeline.setRulesJson(next.textRulesJson)
+        ReaderTextPipeline.setRulesJson(next.textRulesJson, bookKey)
     }
     fun setFontScale(v: Float) {
         commitFeatures(features.copy(fontScale = ReaderFeatureCodec.snappedFontScale(v)))
@@ -391,11 +390,18 @@ fun NativeEpubScreen(
     val settingsScope = rememberCoroutineScope()
     val storedSettings by remember { settingsStore.settings }
         .collectAsStateWithLifecycle(initialValue = ReaderSettings())
-    val readerSettings = remember(features, chromeState.firstLineIndent, storedSettings) {
+    val marginsPrefStore = remember(context) {
+        context.getSharedPreferences(ReaderFeaturePrefs.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+    }
+    var marginsExplicit by remember {
+        mutableStateOf(marginsPrefStore.getBoolean(KEY_MARGINS_EXPLICIT, false))
+    }
+    val readerSettings = remember(features, chromeState.firstLineIndent, storedSettings, marginsExplicit) {
         ReaderSettingsAdapter.toSettings(
             features = features,
             firstLineIndent = chromeState.firstLineIndent,
             stored = storedSettings,
+            marginsExplicit = marginsExplicit,
         )
     }
 
@@ -410,7 +416,7 @@ fun NativeEpubScreen(
     DisposableEffect(featurePrefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             features = featurePrefs.load()
-            ReaderTextPipeline.setRulesJson(features.textRulesJson)
+            ReaderTextPipeline.setRulesJson(features.textRulesJson, bookKey)
         }
         featurePrefs.register(listener)
         onDispose { featurePrefs.unregister(listener) }
@@ -446,6 +452,8 @@ fun NativeEpubScreen(
     var foliateToc by remember { mutableStateOf<List<FoliateHostBridge.TocItem>>(emptyList()) }
     var foliateReady by remember { mutableStateOf(false) }
     var foliateSearchHits by remember { mutableStateOf<List<FoliateHostBridge.SearchHit>>(emptyList()) }
+    var foliateSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val searchRequestSeq = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var selectionExcerpt by remember { mutableStateOf("") }
     // Live character count of the selection while a handle is being dragged.
     // 0 = no live selection (the badge is hidden).
@@ -474,6 +482,16 @@ fun NativeEpubScreen(
     // ── Reeden-style persistent header/footer & self-drawn selection state ──
     val pageInfoPrefs = remember(context) { ReaderPageInfoPrefs(context) }
     var pageInfoSettings by remember(pageInfoPrefs) { mutableStateOf(pageInfoPrefs.load()) }
+    // New always-on page info and legacy HeaderChromeBar must never render on
+    // top of each other (or stack bands over the first line).
+    val effectiveHeaderConfig = if (
+        headerConfig.enabled && (pageInfoSettings.showHeader || pageInfoSettings.showFooter)
+    ) headerConfig.copy(enabled = false) else headerConfig
+    LaunchedEffect(headerConfig.enabled, pageInfoSettings.showHeader, pageInfoSettings.showFooter) {
+        if (headerConfig.enabled && (pageInfoSettings.showHeader || pageInfoSettings.showFooter)) {
+            headerViewModel.update(headerConfig.copy(enabled = false))
+        }
+    }
     // Dedicated band for Compose page header/footer between system bars and body.
     val bodyDensityPx = LocalDensity.current.density
     val bodyContentInsets = remember(contentInsets, pageInfoSettings.showHeader, pageInfoSettings.showFooter, bodyDensityPx) {
@@ -493,6 +511,7 @@ fun NativeEpubScreen(
     var foliateSecPages by remember { mutableIntStateOf(0) }
     var foliateSelGeometry by remember { mutableStateOf<FoliateSelectionMenu.RootSelectionGeometry?>(null) }
     var foliateGeomRevision by remember { mutableIntStateOf(0) }
+    var foliateLineBoundsPx by remember { mutableStateOf<FloatArray?>(null) }
     var doubleTapLookupSeq by remember { mutableIntStateOf(0) }
     var footnoteBubbleAnchor by remember { mutableStateOf<Rect?>(null) }
     var footnoteJumpHref by remember { mutableStateOf<String?>(null) }
@@ -547,9 +566,19 @@ fun NativeEpubScreen(
                         "selection" -> {
                             val excerpt = payload.optString("excerpt", "")
                             val cfi = payload.optString("cfi", "")
-                            if (!FoliateSelectionMenu.visible(excerpt)) return
                             val phase = payload.optString("phase", "end")
                             val reason = payload.optString("reason", "longPress")
+                            if (phase == "cancel" || reason == "cancel") {
+                                mainHandler.post {
+                                    tapGate.cancelPendingTap()
+                                    // Cancel never opens a card and never wipes
+                                    // an already saved highlight; only touch state closes.
+                                    foliateSelectionTouchActive = false
+                                    showSelectionMenu = false
+                                }
+                                return
+                            }
+                            if (!FoliateSelectionMenu.visible(excerpt)) return
                             mainHandler.post {
                                 tapGate.cancelPendingTap()
                                 selectionExcerpt = excerpt
@@ -562,12 +591,6 @@ fun NativeEpubScreen(
                                         showSelectionMenu = false
                                     }
                                     "update" -> showSelectionMenu = false
-                                    "cancel" -> {
-                                        // Pull-to-bookmark or scroll claimed the gesture:
-                                        // cancelling selection must NEVER open the menu.
-                                        foliateSelectionTouchActive = false
-                                        showSelectionMenu = false
-                                    }
                                     // Finger lifted (or double-tap word): show card / dictionary.
                                     else -> {
                                         foliateSelectionTouchActive = false
@@ -658,7 +681,7 @@ fun NativeEpubScreen(
                         return@setOnTouchListener tapGate.shouldConsumeMotionEvent()
                     }
                     MotionEvent.ACTION_CANCEL -> {
-                        tapGate.cancelPendingTap()
+                        tapGate.onCancel()
                         return@setOnTouchListener false
                     }
                     MotionEvent.ACTION_UP -> {
@@ -756,7 +779,14 @@ fun NativeEpubScreen(
     val annotationScope = rememberCoroutineScope()
     val bookAnnotations = remember(bookKey) {
         val db = KoodoDatabaseProvider.get(context)
-        BookAnnotationsViewModel(db.noteDao(), db.bookmarkDao(), bookKey, annotationScope)
+        BookAnnotationsViewModel(
+            db.noteDao(),
+            db.bookmarkDao(),
+            bookKey,
+            annotationScope,
+            onDeletedNoteKeys = { keys -> com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedNoteKeys(keys) },
+            onDeletedBookmarkKeys = { keys -> com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(keys) },
+        )
     }
     val annotationNotes by bookAnnotations.notes.collectAsStateWithLifecycle()
     val annotationBookmarks by bookAnnotations.bookmarks.collectAsStateWithLifecycle()
@@ -781,6 +811,7 @@ fun NativeEpubScreen(
             features.columnsPerPage,
             features.fontKey,
             features.paragraphSpacingPx,
+            readerSettings.disableAuthorCss,
         ),
     )
     LaunchedEffect(openKey, retryKey, useNativeTextReader) {
@@ -800,7 +831,7 @@ fun NativeEpubScreen(
         }
         opening = true
         openError = null
-        ReaderTextPipeline.setRulesJson(features.textRulesJson)
+        ReaderTextPipeline.setRulesJson(features.textRulesJson, bookKey)
         val prev = session
         val density = context.resources.displayMetrics.density
         val margin = ReaderFeatureCodec.clampedMargin(features)
@@ -829,6 +860,7 @@ fun NativeEpubScreen(
                             settings = readerSettings,
                         ),
                         progressiveEpub = fmt.equals("epub", ignoreCase = true),
+                        disableAuthorCss = readerSettings.disableAuthorCss,
                     )
                 }
             } finally {
@@ -897,7 +929,7 @@ fun NativeEpubScreen(
             // delete with group references and arithmetic) apply to the
             // native text track's pagination too, not just TTS/foliate.
             chapterLoader = if (features.textRulesJson.isNotBlank()) {
-                com.koodoreader.reader.reader.TextRulesChapterLoader(loader, features.textRulesJson)
+                com.koodoreader.reader.reader.TextRulesChapterLoader(loader, features.textRulesJson, bookKey)
             } else {
                 loader
             }
@@ -964,7 +996,11 @@ fun NativeEpubScreen(
                     assets.publish(file) ?: error("publish failed")
                 }
                 foliateBridge.bootstrap()
-                foliateBridge.open(published, format)
+                foliateBridge.open(
+                    published,
+                    format,
+                    txtChapterRegex = com.koodoreader.reader.shell.TxtChapterRules(context).parserRegex,
+                )
                 val items = foliateBridge.toc()
                 val resume = initialCfi?.takeIf { it.isNotBlank() }
                     ?: progressPrefs.cfiOf(bookKey)
@@ -1171,6 +1207,8 @@ fun NativeEpubScreen(
                     haptics.performHapticFeedback(
                         androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
                     )
+                    tapGate.cancelPendingTap()
+                    dismissOverlaysAction.value()
                     when {
                         useFoliate -> foliateBridge?.prevPage()
                         useNativeTextReader -> textReaderControl.goPrevious()
@@ -1182,6 +1220,8 @@ fun NativeEpubScreen(
                     haptics.performHapticFeedback(
                         androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove,
                     )
+                    tapGate.cancelPendingTap()
+                    dismissOverlaysAction.value()
                     when {
                         useFoliate -> foliateBridge?.nextPage()
                         useNativeTextReader -> textReaderControl.goNext()
@@ -1347,6 +1387,7 @@ fun NativeEpubScreen(
             bookmarkedEntity
         }
         if (existing != null) {
+            com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(listOf(existing.key))
             readerScope.launch {
                 db.bookmarkDao().deleteByKey(existing.key)
                 bookmarkFlash = false
@@ -1368,6 +1409,7 @@ fun NativeEpubScreen(
         when (BookmarkLogic.pullBookmarkAction(commit = true, alreadyBookmarked = existing != null)) {
             BookmarkPullAction.REMOVE -> {
                 if (existing != null) {
+                    com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(listOf(existing.key))
                     readerScope.launch { db.bookmarkDao().deleteByKey(existing.key) }
                 }
             }
@@ -1378,12 +1420,15 @@ fun NativeEpubScreen(
 
     fun applyReaderThemeChoice(kind: ThemeKind) {
         appearancePrefs.readerThemeFollowsApp = false
-        appearancePrefs.readerThemeKind = kind
+        // Save custom-background cleanup under the OLD theme key first so
+        // recordFont records the outgoing theme's font, not the incoming one.
         if (features.customBackgroundArgb != null) {
             val next = features.copy(customBackgroundArgb = null)
             features = next
             featurePrefs.save(next)
         }
+        appearancePrefs.readerThemeKind = kind
+        com.koodoreader.reader.shell.FontThemeScope.restoreForTheme(context, kind)
     }
 
     // ── 全页高亮集合（blockIndex → 是否需要画背景色） ─────────────────────────
@@ -1482,48 +1527,91 @@ fun NativeEpubScreen(
     var searchResults by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var nativeSearchHits by remember { mutableStateOf<List<TextSearchHit>>(emptyList()) }
 
-    fun doSearch() {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) return
+    fun clearFoliateSearch() {
+        runCatching { foliateBridge?.clearSearch() }
+    }
+
+    fun closeSearchPanel() {
+        showSearch = false
+        foliateSearchJob?.cancel()
+        foliateSearchJob = null
+        searchRequestSeq.incrementAndGet()
+        clearFoliateSearch()
+    }
+
+    LaunchedEffect(showSearch) {
+        if (!showSearch) {
+            foliateSearchJob?.cancel()
+            foliateSearchJob = null
+            clearFoliateSearch()
+        }
+    }
+
+    fun doSearch(overrideQuery: String? = null) {
+        val q = (overrideQuery ?: searchQuery).trim()
+        val seq = searchRequestSeq.incrementAndGet()
+        if (q.isEmpty()) {
+            foliateSearchJob?.cancel()
+            foliateSearchJob = null
+            clearFoliateSearch()
+            return
+        }
         if (useNativeTextReader) {
             val loader = chapterLoader ?: return
             readerScope.launch {
-                nativeSearchHits = withContext(Dispatchers.Default) {
+                val hitsFound = withContext(Dispatchers.Default) {
                     val hits = mutableListOf<TextSearchHit>()
                     IncrementalBookSearch.search(q, loader).collect { hits += it }
                     hits
                 }
+                if (seq == searchRequestSeq.get()) nativeSearchHits = hitsFound
             }
             return
         }
         if (useFoliate) {
-            readerScope.launch {
-                foliateSearchHits = withContext(Dispatchers.IO) {
-                    runCatching { foliateBridge?.search(q).orEmpty() }.getOrDefault(emptyList())
+            val bridge = foliateBridge ?: return
+            foliateSearchJob?.cancel()
+            clearFoliateSearch()
+            foliateSearchJob = readerScope.launch {
+                val hitsFound = withContext(Dispatchers.IO) {
+                    runCatching { bridge.search(q) }.getOrDefault(emptyList())
+                }
+                if (seq == searchRequestSeq.get() && q == searchQuery.trim()) {
+                    foliateSearchHits = hitsFound
                 }
             }
             return
         }
         val index = searchIndex ?: return
         readerScope.launch {
-            searchResults = withContext(Dispatchers.Default) {
+            val found = withContext(Dispatchers.Default) {
                 index.search(SearchQuery(bookKey, q))
             }
+            if (seq == searchRequestSeq.get()) searchResults = found
         }
     }
 
-    // One-shot search handoff from book character panel ("在书中查找").
-    LaunchedEffect(bookKey, foliateReady, useFoliate) {
-        val pending = com.koodoreader.reader.shell.PendingReaderSearch.consume() ?: return@LaunchedEffect
+    // One-shot search handoff: wait until THIS track is ready, and only consume
+    // an offer belonging to this book (never consume while track is not ready).
+    val searchTrackReady = when {
+        useFoliate -> foliateReady
+        useNativeTextReader -> chapterLoader != null
+        else -> searchIndex != null
+    }
+    LaunchedEffect(bookKey, searchTrackReady) {
+        if (!searchTrackReady) return@LaunchedEffect
+        val pending = com.koodoreader.reader.shell.PendingReaderSearch.consumeFor(bookKey) ?: return@LaunchedEffect
         if (pending.isBlank()) return@LaunchedEffect
-        searchQuery = pending.trim()
+        dismissOverlaysAction.value()
+        val q = pending.trim()
+        searchQuery = q
         showSearch = true
-        kotlinx.coroutines.delay(350L)
-        doSearch()
+        doSearch(q)
     }
 
     fun jumpToCfi(cfi: String) {
         if (cfi.isBlank()) return
+        dismissOverlaysAction.value()
         when {
             useFoliate -> readerScope.launch(Dispatchers.IO) {
                 runCatching {
@@ -1566,6 +1654,7 @@ fun NativeEpubScreen(
     }
 
     fun jumpToHit(hit: SearchHit) {
+        dismissOverlaysAction.value()
         val s = session
         if (s == null || hit.cfiTarget.isBlank()) {
             if (s != null) currentPage = s.pageOfChapter(hit.spineIndex)
@@ -1577,26 +1666,38 @@ fun NativeEpubScreen(
                 currentPage = page
             }
         }
-        showSearch = false
+        closeSearchPanel()
     }
 
     fun jumpToFoliateHit(hit: FoliateHostBridge.SearchHit) {
         val target = hit.cfi.ifBlank { hit.href }
         if (target.isBlank()) return
+        dismissOverlaysAction.value()
         readerScope.launch(Dispatchers.IO) { runCatching { foliateBridge?.goTo(target) } }
-        showSearch = false
+        clearFoliateSearch()
+        closeSearchPanel()
     }
 
     fun jumpToNativeSearchHit(hit: TextSearchHit) {
+        closeSearchPanel()
+        dismissOverlaysAction.value()
         nativeInitialLocation = TextLocation(hit.chapterId, hit.start)
         textReaderControl.jumpTo(nativeInitialLocation)
-        showSearch = false
     }
 
     // ── 双击选词 + 高亮/笔记 ────────────────────────────────────────────────
     var selectedLine: LayoutLine? by remember { mutableStateOf(null) }
     val selectionMeasurePaint = remember { android.graphics.Paint() }
-    val lineSel = remember { LineSelectionController() }
+    // Unique, non-overlapping document-global coordinate space across blocks:
+    // (block.globalStart + line.start). `line.position.charOffset` is the line's
+    // block-local start offset (`l.start`), so CFI offsets add local line offset.
+    val lineSel = remember(session) {
+        val layoutBlocks = session?.layoutResult()?.blocks.orEmpty()
+        LineSelectionController(lineStartOf = { l ->
+            val blockBase = layoutBlocks.getOrNull(l.blockIndex)?.globalStart ?: l.start
+            blockBase + l.start
+        })
+    }
     var lineSelRevision by remember { mutableIntStateOf(0) }
     var nativeSelectingInProgress by remember { mutableStateOf(false) }
     var nativeHandleDragging by remember { mutableStateOf(false) }
@@ -1662,8 +1763,9 @@ fun NativeEpubScreen(
         val rawText = withContext(Dispatchers.IO) {
             runCatching { bridge.currentChapterText(ftSpineIndex?.toString() ?: foliateCfi) }.getOrDefault("")
         }
-        if (rawText.isBlank()) return@LaunchedEffect
-        val purified = ReaderPurifiedText.plain(rawText, features.textRulesJson)
+        // Engine currentChapterText already runs the same DOM text rules as screen.
+        val purified = rawText
+        if (purified.isBlank()) return@LaunchedEffect
         val modeEnum = FullTextTranslationMode.fromName(ftMode) ?: FullTextTranslationMode.INLINE
         fullTextEngine.translateChapter(
             bookKey = bookKey,
@@ -1739,7 +1841,8 @@ fun NativeEpubScreen(
                 val initialCfi = foliateCfi
                 ttsSpineRef.set(BookmarkLogic.foliateSpineIndex(initialCfi) ?: 0)
                 val rawInitial = withContext(Dispatchers.IO) { bridge.currentChapterText(initialCfi) }
-                val chapterText = ReaderPurifiedText.plain(rawInitial, features.textRulesJson)
+                // Already purified by engine's DOM text-rule pipeline.
+                val chapterText = rawInitial
                 if (chapterText.isBlank()) {
                     android.widget.Toast.makeText(context, i18nState.localization.t("No readable text for TTS"), android.widget.Toast.LENGTH_SHORT).show()
                     return@launch
@@ -1754,16 +1857,18 @@ fun NativeEpubScreen(
                             bridge.adjacentChapterText(ttsSpineRef.get().toString(), forward)
                         }
                         if (res.first >= 0 && res.second.isNotBlank()) {
-                            ttsSpineRef.set(res.first)
-                            val clean = ReaderPurifiedText.plain(res.second, features.textRulesJson)
+                            val clean = res.second
                             if (clean.isNotBlank()) {
+                                ttsSpineRef.set(res.first)
                                 val label = res.third.ifBlank { i18nState.localization.t("Reading") }
+                                // Load audio queue first, then move Foliate screen (fixed
+                                // numeric goToIndex), then start speaking.
                                 svc.loadChapter(bookKey, BookTitleCleaner.shortTitle(book?.name), label, clean)
-                                svc.play()
-                                ttsSessionActive = true
-                                ttsScope.launch(Dispatchers.IO) {
+                                withContext(Dispatchers.IO) {
                                     runCatching { bridge.goToIndex(res.first) }
                                 }
+                                svc.play()
+                                ttsSessionActive = true
                             }
                         }
                     }
@@ -1795,12 +1900,10 @@ fun NativeEpubScreen(
                 )
             }
             ttsScope.launch {
-                val chapterText = ReaderPurifiedText.plain(
-                    withContext(Dispatchers.IO) {
-                        loader.load(chapterId).blocks.joinToString("\n") { it.text }
-                    },
-                    features.textRulesJson,
-                )
+                // chapterLoader is already wrapped by TextRulesChapterLoader.
+                val chapterText = withContext(Dispatchers.IO) {
+                    loader.load(chapterId).blocks.joinToString("\n") { it.text }
+                }
                 if (chapterText.isBlank()) return@launch
                 for (i in 0 until 30) { if (connectedTtsSvc != null) break; delay(100) }
                 val svc = connectedTtsSvc ?: return@launch
@@ -1812,12 +1915,9 @@ fun NativeEpubScreen(
                             textReaderControl.goNext()
                             val nextId = textReaderControl.currentChapterId()
                             if (nextId.isBlank()) return@launch
-                            val nextText = ReaderPurifiedText.plain(
-                                withContext(Dispatchers.IO) {
-                                    loader.load(nextId).blocks.joinToString("\n") { it.text }
-                                },
-                                features.textRulesJson,
-                            )
+                            val nextText = withContext(Dispatchers.IO) {
+                                loader.load(nextId).blocks.joinToString("\n") { it.text }
+                            }
                             if (nextText.isNotBlank()) {
                                 svc.loadChapter(
                                     bookKey,
@@ -1840,7 +1940,7 @@ fun NativeEpubScreen(
         val s = session ?: return
         val chapterIdx = (0 until s.chapterCount)
             .lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
-        val chapterText = ReaderPurifiedText.plain(s.chapterText(chapterIdx), features.textRulesJson)
+        val chapterText = s.chapterText(chapterIdx) // session spine already applies textTransform
         if (chapterText.isBlank()) return
         if (connectedTtsSvc == null) {
             context.bindService(
@@ -1861,10 +1961,7 @@ fun NativeEpubScreen(
                             val nextIdx = (0 until s.chapterCount)
                                 .lastOrNull { c -> s.pageOfChapter(c) <= currentPage }
                                 ?: s.chapterCount - 1
-                            val nextText = ReaderPurifiedText.plain(
-                                s.chapterText(nextIdx),
-                                features.textRulesJson,
-                            )
+                            val nextText = s.chapterText(nextIdx)
                             if (nextText.isNotBlank()) {
                                 svc.loadChapter(bookKey, book?.name ?: "", s.chapterLabel(nextIdx), nextText)
                                 svc.play()
@@ -1904,7 +2001,7 @@ fun NativeEpubScreen(
         return CfiAddressing.toCfi(LayoutPosition(
             line.position.spineIndex,
             line.position.elementIndex,
-            line.start,
+            line.position.charOffset,
         ))
     }
 
@@ -2009,14 +2106,20 @@ fun NativeEpubScreen(
             HighlightColor.BLUE,
         )
         val color = palette.getOrElse(colorIdx) { HighlightColor.YELLOW }.code.toLong()
-        val existing = matchingNotesForCfi(cfi).firstOrNull()
+        // D-NT-01: never overwrite an existing thought or partially-overlapping highlight.
+        // Only recolor an exact pure-highlight row; otherwise insert a new independent row.
+        val existingPlain = if (cfi.isNotBlank()) {
+            bookNotes.firstOrNull { it.cfi == cfi && it.notes.isNullOrBlank() }
+        } else {
+            null
+        }
         val meta = noteMetaForCurrentPosition()
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val entity = if (existing != null) {
-            existing.copy(color = color)
+        val entity = if (existingPlain != null) {
+            existingPlain.copy(color = color)
         } else {
             NoteEntity(
-                key = System.currentTimeMillis().toString(),
+                key = nextLocalAnnotationKey(),
                 bookKey = bookKey,
                 date = today,
                 chapter = meta.chapter,
@@ -2054,18 +2157,35 @@ fun NativeEpubScreen(
             showSelectionMenu = false
             return
         }
+        // Only remove plain-highlight rows. Rows that carry a written thought must
+        // never lose their thought text because the user tapped "delete highlight".
         val matching = matchingNotesForCfi(cfi)
+        val plainRows = matching.filter { it.notes.isNullOrBlank() }
+        val keptThoughtRows = matching.filter { !it.notes.isNullOrBlank() }
+        if (plainRows.isNotEmpty()) {
+            com.koodoreader.reader.shell.SyncTombstoneStore.get(context)
+                .recordDeletedNoteKeys(plainRows.map { it.key })
+        }
         readerScope.launch {
-            matching.forEach { db.noteDao().deleteByKey(it.key) }
+            plainRows.forEach { db.noteDao().deleteByKey(it.key) }
             if (useNativeTextReader) {
                 textReaderControl.selectionLocation = null
                 textReaderControl.selectionText = ""
             }
             if (useFoliate) {
-                val toRemove = (matching.mapNotNull { it.cfi } + cfi).distinct()
+                val keptCfis = keptThoughtRows.mapNotNull { it.cfi }.toSet()
+                val toRemove = plainRows.mapNotNull { it.cfi }.distinct().filter { it !in keptCfis }
                 withContext(Dispatchers.IO) {
                     toRemove.forEach { target ->
                         runCatching { foliateBridge?.removeHighlight(target) }
+                    }
+                    for (t in keptThoughtRows) {
+                        val tc = t.cfi.orEmpty()
+                        if (tc.isNotBlank()) {
+                            runCatching {
+                                foliateBridge?.addHighlight(tc, HighlightPalette.readerCss(t.color, readerPageIsDark))
+                            }
+                        }
                     }
                 }
             }
@@ -2110,9 +2230,9 @@ fun NativeEpubScreen(
 
     fun startTranslation() {
         val raw = currentSelectionText().trim().takeIf { it.isNotEmpty() } ?: return
-        val text = ReaderPurifiedText.plain(raw, features.textRulesJson)
+        // Display text is already purified once by its render pipeline.
         val cfi = currentSelectionCfi()
-        translateController.show(text, bookKey = bookKey, cfi = cfi)
+        translateController.show(raw, bookKey = bookKey, cfi = cfi)
         showSelectionMenu = false
         showDictDialog = false
         readerScope.launch { translateController.translate() }
@@ -2136,28 +2256,23 @@ fun NativeEpubScreen(
                 else -> session?.cfiForPage(currentPage).orEmpty()
             }
         }
-        val existing = matchingNotesForCfi(cfi).firstOrNull()
+        // D-NT-01: each new thought on the same passage is its own row so overlapping
+        // notes remain viewable and exportable separately. Editing of an existing note
+        // happens by explicit row key in notes center / per-book notes panel.
         val meta = noteMetaForCurrentPosition()
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-        val entity = if (existing != null) {
-            existing.copy(
-                notes = cleanNote,
-                color = existing.color ?: HighlightColor.YELLOW.code.toLong(),
-            )
-        } else {
-            NoteEntity(
-                key = System.currentTimeMillis().toString(),
-                bookKey = bookKey,
-                date = today,
-                chapter = meta.chapter,
-                chapterIndex = meta.chapterIndex,
-                text = excerpt,
-                cfi = cfi.ifBlank { null },
-                notes = cleanNote,
-                percentage = meta.percentage,
-                color = HighlightColor.YELLOW.code.toLong(),
-            )
-        }
+        val entity = NoteEntity(
+            key = nextLocalAnnotationKey(),
+            bookKey = bookKey,
+            date = today,
+            chapter = meta.chapter,
+            chapterIndex = meta.chapterIndex,
+            text = excerpt,
+            cfi = cfi.ifBlank { null },
+            notes = cleanNote,
+            percentage = meta.percentage,
+            color = HighlightColor.YELLOW.code.toLong(),
+        )
         readerScope.launch {
             db.noteDao().upsert(entity)
             val targetCfi = entity.cfi.orEmpty()
@@ -2195,28 +2310,18 @@ fun NativeEpubScreen(
                 showSelectionMenu = false
             }
             SelectionMenuAction.SEARCH -> {
-                searchQuery = currentSelectionText()
-                showSelectionMenu = false
+                val q = currentSelectionText()
+                dismissOverlaysAction.value()
+                searchQuery = q
                 showSearch = true
-                doSearch()
+                doSearch(q)
             }
             SelectionMenuAction.DICTIONARY -> lookupDictionary()
             SelectionMenuAction.TRANSLATE -> startTranslation()
             SelectionMenuAction.NOTE -> {
-                val selCfi = currentSelectionCfi()
-                val existing = if (selCfi.isNotBlank()) {
-                    bookNotes.firstOrNull { e ->
-                        val ec = e.cfi
-                        ec != null && (
-                            ec == selCfi ||
-                                NativeHighlightMatcher.matches(selCfi, ec) ||
-                                NativeHighlightMatcher.matches(ec, selCfi)
-                            )
-                    }
-                } else {
-                    null
-                }
-                noteText = existing?.notes.orEmpty()
+                // Start a fresh note entry so stacking multiple notes on the same
+                // passage creates separate entries rather than duplicating/overwriting.
+                noteText = ""
                 showSelectionMenu = false
                 showNoteDialog = true
             }
@@ -2347,24 +2452,75 @@ fun NativeEpubScreen(
     }
 
     fun runAi(summarize: Boolean) {
-        val s = session ?: return
-        val idx = if (s is PagedDocumentSession) s.chapterOf(currentPage)
-        else (0 until s.chapterCount).lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
-        val excerpt = com.koodoreader.core.common.Utf16Clusters.takeSafe(s.chapterText(idx), 6_000)
-        val assistant = AiAssistant(AiModelPrefs(context).load(), AppHttpTransport())
+        aiJob?.cancel()
         aiJob = readerScope.launch {
             aiBusy = true
-            val out = if (summarize) {
-                assistant.summarize(excerpt)
-            } else {
-                assistant.ask(aiQuestion, excerpt)
+            try {
+                if (!summarize && aiQuestion.isBlank()) {
+                    aiAnswer = "Please enter a question"
+                    return@launch
+                }
+                val chapterText = withContext(Dispatchers.IO) {
+                    when {
+                        useFoliate -> {
+                            val bridge = foliateBridge
+                            if (bridge == null) {
+                                ""
+                            } else {
+                                val target = foliateCfi.ifBlank {
+                                    (BookmarkLogic.foliateSpineIndex(foliateCfi) ?: 0).toString()
+                                }
+                                runCatching { bridge.currentChapterText(target) }.getOrDefault("")
+                            }
+                        }
+                        useNativeTextReader -> {
+                            val loader = chapterLoader
+                            val id = nativeCurrentLocation.chapterId.ifBlank { nativeInitialLocation.chapterId }
+                            if (loader == null || id.isBlank()) {
+                                ""
+                            } else {
+                                runCatching {
+                                    loader.load(id).blocks.joinToString("\n") { b -> b.text }
+                                }.getOrDefault("")
+                            }
+                        }
+                        else -> {
+                            val s = session
+                            if (s == null) {
+                                ""
+                            } else {
+                                val idx = if (s is PagedDocumentSession) s.chapterOf(currentPage)
+                                    else (0 until s.chapterCount).lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
+                                s.chapterText(idx)
+                            }
+                        }
+                    }
+                }
+                // All three tracks already apply rules once in their own pipeline
+                // (engine DOM rules / TextRulesChapterLoader / session textTransform).
+                val excerpt = com.koodoreader.core.common.Utf16Clusters.takeSafe(chapterText, 6_000)
+                if (excerpt.isBlank()) {
+                    aiAnswer = "No readable chapter text"
+                    return@launch
+                }
+                val assistant = AiAssistant(AiModelPrefs(context).load(), AppHttpTransport())
+                val out = if (summarize) {
+                    assistant.summarize(excerpt)
+                } else {
+                    assistant.ask(aiQuestion, excerpt)
+                }
+                aiAnswer = when (out) {
+                    is AiOutcome.Success -> out.text
+                    AiOutcome.NotConfigured -> "Configure an AI service"
+                    is AiOutcome.Failure -> out.detail
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                aiAnswer = e.message ?: e.javaClass.simpleName
+            } finally {
+                aiBusy = false
             }
-            aiAnswer = when (out) {
-                is AiOutcome.Success -> out.text
-                AiOutcome.NotConfigured -> "Configure an AI service"
-                is AiOutcome.Failure -> out.detail
-            }
-            aiBusy = false
         }
     }
 
@@ -2390,13 +2546,18 @@ fun NativeEpubScreen(
         selectionExcerpt = excerpt
         lineSelRevision++
         selectionCharCount = if (nativeSelectingInProgress) excerpt.length else 0
-        val firstLine = lines.firstOrNull { it.imageSrc == null && lineSel.start in it.start until it.end }
+        val firstLine = lines.firstOrNull { lineSel.intersects(it) }
+            ?: lines.firstOrNull { it.imageSrc == null && lineSel.start in lineSel.globalStartOf(it)..lineSel.globalEndOf(it) }
             ?: lines.firstOrNull { it.imageSrc == null }
         if (firstLine != null && lineSel.hasSelection) {
             selectedLine = firstLine
-            val local = (lineSel.start - firstLine.start).coerceIn(0, firstLine.text.length)
+            val localInLine = lineSel.localStartIn(firstLine)
+            // position.charOffset is the line's start offset inside its block;
+            // localInLine is the selection's offset relative to the line start.
+            val blockCharOffset = (firstLine.position.charOffset + localInLine)
+                .coerceIn(0, firstLine.end)
             selectionCfi = CfiAddressing.toCfi(
-                LayoutPosition(firstLine.position.spineIndex, firstLine.position.elementIndex, local),
+                LayoutPosition(firstLine.position.spineIndex, firstLine.position.elementIndex, blockCharOffset),
             )
         } else {
             selectionCfi = ""
@@ -2419,6 +2580,7 @@ fun NativeEpubScreen(
         textReaderControl.selectionLocation = null
         textReaderControl.selectionClearRequest = textReaderControl.selectionClearRequest + 1
         foliateSelGeometry = null
+        foliateLineBoundsPx = null
         if (useFoliate && foliateBridge != null) {
             foliateBridge?.clearSelection()
         }
@@ -2430,6 +2592,31 @@ fun NativeEpubScreen(
         footnoteBody = null
         footnoteBubbleAnchor = null
         footnoteJumpHref = null
+        openAnnotationKey = null
+        annotationPopupAnchor = null
+    }
+
+    // Typography / text-rule changes reflow lines and invalidate selection offsets.
+    val selectionTypographyKey = listOf<Any?>(
+        features.fontScale, features.lineHeightRatio, features.letterSpacingSp,
+        features.marginHorizontalPx, features.columnsPerPage, features.fontKey,
+        features.paragraphSpacingPx, features.scrolled, features.doublePage,
+        features.textRulesJson, readerSettings.marginTop, readerSettings.marginRight,
+        readerSettings.marginBottom, readerSettings.marginLeft, readerSettings.alignment,
+    )
+    var typographyKeyPrimed by remember { mutableStateOf(false) }
+    LaunchedEffect(selectionTypographyKey) {
+        if (!typographyKeyPrimed) {
+            typographyKeyPrimed = true
+        } else {
+            closeFloatingOverlays()
+        }
+    }
+    var lastSessionForSelection by remember { mutableStateOf(session) }
+    LaunchedEffect(session) {
+        val prev = lastSessionForSelection
+        lastSessionForSelection = session
+        if (prev != null && prev !== session) closeFloatingOverlays()
     }
 
     fun handleDoubleTapLookupFlow() {
@@ -2451,15 +2638,17 @@ fun NativeEpubScreen(
         if (!useFoliate) return@LaunchedEffect
         if (selectionExcerpt.isBlank()) {
             foliateSelGeometry = null
+            foliateLineBoundsPx = null
             return@LaunchedEffect
-        }
-        val cssG = withContext(Dispatchers.IO) {
-            runCatching { foliateBridge?.selectionGeometry() }.getOrNull()
         }
         val originLeft = foliateViewBounds.left - rootBoxOriginInRoot.x
         val originTop = foliateViewBounds.top - rootBoxOriginInRoot.y
-        foliateSelGeometry = cssG?.let {
-            FoliateSelectionMenu.toRootGeometry(it, originLeft, originTop, density)
+        val details = withContext(Dispatchers.IO) {
+            runCatching { foliateBridge?.selectionGeometryRoot(originLeft, originTop, density) }.getOrNull()
+        }
+        foliateSelGeometry = details?.root
+        foliateLineBoundsPx = details?.let {
+            floatArrayOf(it.startLineTop, it.startLineBottom, it.endLineTop, it.endLineBottom)
         }
     }
 
@@ -2473,18 +2662,21 @@ fun NativeEpubScreen(
     LaunchedEffect(foliateBridge) {
         val b = foliateBridge ?: return@LaunchedEffect
         for (move in foliateHandleMoves) {
-            val (r, g) = withContext(Dispatchers.IO) {
+            val originLeft = foliateViewBounds.left - rootBoxOriginInRoot.x
+            val originTop = foliateViewBounds.top - rootBoxOriginInRoot.y
+            val (r, details) = withContext(Dispatchers.IO) {
                 b.extendSelectionSync(move.xCss, move.yCss, move.startEdge)
-                Pair(b.selectedRange(), b.selectionGeometry())
+                Pair(b.selectedRange(), b.selectionGeometryRoot(originLeft, originTop, density))
             }
             if (r != null && r.excerpt.isNotBlank()) {
                 selectionExcerpt = r.excerpt
                 selectionCfi = r.cfi
             }
-            val originLeft = foliateViewBounds.left - rootBoxOriginInRoot.x
-            val originTop = foliateViewBounds.top - rootBoxOriginInRoot.y
-            if (g != null) {
-                foliateSelGeometry = FoliateSelectionMenu.toRootGeometry(g, originLeft, originTop, density)
+            if (details != null) {
+                foliateSelGeometry = details.root
+                foliateLineBoundsPx = floatArrayOf(
+                    details.startLineTop, details.startLineBottom, details.endLineTop, details.endLineBottom,
+                )
             }
             if (move.isLast) {
                 nativeHandleDragging = false
@@ -2538,7 +2730,7 @@ fun NativeEpubScreen(
         readerThemeKind, features.fontScale, features.fontKey,
         readerSettings, features.scrolled, features.doublePage,
         features.textRulesJson, features.customBookCss, features.customBookCssEnabled,
-        features.perfTier, foliateFontDecl,
+        features.perfTier, foliateFontDecl, bookKey, fixedLayoutEpub,
         chromeState.horizontalMarginDp, contentInsets,
     ) {
         // The same settings the native track reads: one object, so the two
@@ -2549,18 +2741,16 @@ fun NativeEpubScreen(
             foliateFontFamily = foliateFontDecl?.family,
             extraUserStylesheet = foliateFontDecl?.css.orEmpty(),
             density = density,
+            isFixedLayout = fixedLayoutEpub,
             scrolled = features.scrolled,
             doublePage = features.doublePage,
             // Same page colour the Compose chrome uses: a custom background
             // must not stop at the WebView's edge.
             customBackgroundArgb = features.customBackgroundArgb,
         ).copy(
-            // The text rules are the reader's own state, not typography.
-            // The margins come from ReaderSettings only: the old chrome margin
-            // was applied on top of them (three times, through the renderer,
-            // the html/body padding and the paginator), which is what made the
-            // page gap feel too large.
-            textRulesJson = features.textRulesJson,
+            // Book-scoped rules are filtered for this book before crossing JS;
+            // JS also receives bookKey for rule-level scope checks.
+            textRulesJson = com.koodoreader.reader.shell.filterRulesJsonForBook(features.textRulesJson, bookKey),
         )
     }
     // Every push re-paginates the whole book, and a slider emits dozens of
@@ -2581,7 +2771,7 @@ fun NativeEpubScreen(
         if (appearanceApplied) delay(ReaderAppearance.SETTLE_MS)
         val bgArgb = CssColor.parse(viewSettings.bg).toInt()
         withContext(Dispatchers.IO) {
-            runCatching { host.setViewSettings(viewSettings, bgArgb, selectionColor = selectionTintCss) }
+            runCatching { host.setViewSettings(viewSettings, bgArgb, selectionColor = selectionTintCss, bookKey = bookKey) }
         }
         appearanceApplied = true
     }
@@ -2675,7 +2865,8 @@ fun NativeEpubScreen(
 
     androidx.compose.runtime.SideEffect {
         webOverlayCheckState.value = {
-            showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null
+            showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null ||
+                openAnnotationKey != null
         }
         dismissOverlaysAction.value = { closeFloatingOverlays() }
         webSingleTapAction.value = { upX: Float, upY: Float ->
@@ -2713,7 +2904,8 @@ fun NativeEpubScreen(
         textReaderControl.onSelectionCardVisibilityChange = { open -> showSelectionMenu = open }
         textReaderControl.onDoubleTapLookupRequest = { handleDoubleTapLookupFlow() }
         textReaderControl.overlaysOpenProvider = {
-            showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null
+            showSelectionMenu || showDictDialog || footnoteText != null || footnoteBody != null ||
+                openAnnotationKey != null
         }
         textReaderControl.onDismissOverlaysRequest = { closeFloatingOverlays() }
     }
@@ -2826,7 +3018,9 @@ fun NativeEpubScreen(
             bridge.setBookmarkPullGesture(
                 enabled = {
                     openError == null && foliateReady && !showChrome &&
-                        !showSelectionMenu && !webOverlayCheckState.value()
+                        !showSelectionMenu && !foliateSelectionTouchActive &&
+                        !webOverlayCheckState.value() &&
+                        (!features.scrolled || bridge.isAtScrollTop())
                 },
                 onMove = { damped, _, armedNow ->
                     android.util.Log.i("KoodoPull", "UI.onMove damped=$damped armed=$armedNow")
@@ -2853,8 +3047,21 @@ fun NativeEpubScreen(
         onDispose { foliateBridge?.clearBookmarkPullGesture() }
     }
 
-    // Local reading timer for the bottom chrome duration stat.
-    var readerElapsedSec by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    // Reading duration accumulates only while app is STARTED and this reader has
+    // no modal/dialog/panel covering the page; keyed by bookKey so switching
+    // books never mixes timers.
+    var readerElapsedSec by remember(bookKey) { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val timerLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var timerLifecycleState by remember(timerLifecycleOwner) {
+        mutableStateOf(timerLifecycleOwner.lifecycle.currentState)
+    }
+    androidx.compose.runtime.DisposableEffect(timerLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            timerLifecycleState = timerLifecycleOwner.lifecycle.currentState
+        }
+        timerLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { timerLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var foliateTotalChars by remember(bookKey) { androidx.compose.runtime.mutableLongStateOf(0L) }
     androidx.compose.runtime.LaunchedEffect(useFoliate, foliateReady, foliateBridge, bookKey) {
         if (useFoliate && foliateReady) {
@@ -2865,8 +3072,12 @@ fun NativeEpubScreen(
             }
         }
     }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        while (true) {
+    val timerReadingActive = timerLifecycleState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+        !opening && openError == null && !showSearch && !showControlCenter && !showTtsControl &&
+        !showToc && !showBookAnnotations && !showBookImages && !showTextRules && !showAi &&
+        !showNoteDialog && imagePreview == null
+    androidx.compose.runtime.LaunchedEffect(timerReadingActive) {
+        while (timerReadingActive) {
             kotlinx.coroutines.delay(1000L)
             readerElapsedSec++
         }
@@ -2953,11 +3164,22 @@ fun NativeEpubScreen(
                                 onReadingOptions = { showControlCenter = true },
                                 onBookmark = { toggleBookmarkAtCurrentPage() },
                                 onNotes = { showBookAnnotations = true },
-                                onTts = { if (showTtsControl) stopTts() else startTts() },
+                                onTts = {
+                                    val s = connectedTtsSvc
+                                    val activeInFlow = if (s != null) {
+                                        runCatching { s.uiStateFlow.value.let { u -> u.isPlaying || u.canPlay } }.getOrDefault(false)
+                                    } else {
+                                        false
+                                    }
+                                    if (ttsSessionActive || showTtsControl || activeInFlow) {
+                                        showTtsControl = !showTtsControl
+                                    } else {
+                                        startTts()
+                                    }
+                                },
                                 onAskAi = { showAi = true },
                                 onSyncNow = {
-                                    syncAuto.pullNow()
-                                    syncAuto.pushNow()
+                                    syncAuto.syncNow()
                                 },
                                 onCommitFeatures = { commitFeatures(it) },
                                 isBookmarked = bookmarkedEntity != null,
@@ -3001,6 +3223,8 @@ fun NativeEpubScreen(
                                                     com.koodoreader.reader.shell.ReaderChapterEditorHolder.put(
                                                         book?.name.orEmpty(),
                                                         text,
+                                                        bookKey = bookKey,
+                                                        chapterId = chapterId,
                                                     )
                                                     onOpenChapterEditor?.invoke()
                                                 }
@@ -3038,18 +3262,82 @@ fun NativeEpubScreen(
             val remainMinutes = ReaderChromeStatsFormatter.estimateRemainingMinutes(
                 fraction = curFrac,
                 totalChars = effTotalChars,
-                charsPerMinute = ReadingPace.DEFAULT_WPM,
+                charsPerMinute = ReaderFeatureCodec.clampedWpm(features),
             )
+            val remainCompact = ReaderChromeStatsFormatter.formatRemainingCompact(remainMinutes, statLabels)
+            val remainDisplay = if (remainMinutes != null && remainMinutes > 0) "~$remainCompact" else remainCompact
             val bottomStats = listOf<Triple<String, String, (() -> Unit)?>>(
                 Triple(ReaderChromeStatsFormatter.formatDurationCompact(readerElapsedSec, statLabels), t("Reader stat duration"), null),
                 Triple("${kotlin.math.round(curFrac * 100.0).toInt()}%", t("Reader stat progress"), null),
-                Triple(ReaderChromeStatsFormatter.formatRemainingCompact(remainMinutes, statLabels), t("Reader remaining label"), null),
+                Triple(remainDisplay, t("Reader remaining label"), null),
                 Triple(bookNotes.size.coerceAtLeast(0).toString(), t("Notes Tab"), { showBookAnnotations = true }),
             )
+            fun goToAdjacentChapter(forward: Boolean) {
+                closeFloatingOverlays()
+                tapGate.cancelPendingTap()
+                if (useFoliate) {
+                    val mapped = TocMappings.fromFoliate(foliateToc)
+                    val entries = mapped.map {
+                        ChapterNavigation.Entry(it.title, it.href.orEmpty(), it.cfi.orEmpty(), it.level)
+                    }
+                    val spineIdx = BookmarkLogic.foliateSpineIndex(foliateCfi)
+                    val boundary = ChapterNavigation.boundaryState(
+                        entries, foliateLabel, foliateCfi, forward, spineIdx,
+                    )
+                    when (boundary) {
+                        ChapterNavigation.NavBoundary.FOUND -> {
+                            val target = ChapterNavigation.adjacentTarget(
+                                entries, foliateLabel, foliateCfi, forward, spineIdx,
+                            )?.href
+                            if (!target.isNullOrBlank()) {
+                                readerScope.launch(Dispatchers.IO) {
+                                    runCatching { foliateBridge?.goTo(target) }
+                                }
+                            }
+                        }
+                        ChapterNavigation.NavBoundary.AT_START_OR_END -> {
+                            // Already at first/last chapter: never turn a page blindly.
+                        }
+                        ChapterNavigation.NavBoundary.UNKNOWN -> {
+                            readerScope.launch(Dispatchers.IO) {
+                                val b = foliateBridge ?: return@launch
+                                if (spineIdx != null) {
+                                    b.goToIndex(if (forward) spineIdx + 1 else spineIdx - 1)
+                                } else if (forward) {
+                                    b.nextPage()
+                                } else {
+                                    b.prevPage()
+                                }
+                            }
+                        }
+                    }
+                } else if (useNativeTextReader) {
+                    val loader = chapterLoader ?: return
+                    val descs = loader.descriptors()
+                    if (descs.isEmpty()) return
+                    val curId = nativeCurrentLocation.chapterId.ifBlank { textReaderControl.currentChapterId() }
+                        .ifBlank { nativeInitialLocation.chapterId }
+                    val targetIdx = ChapterNavigation.adjacentIndexById(descs.map { it.id }, curId, forward)
+                        ?: return
+                    val loc = TextLocation(descs[targetIdx].id, 0)
+                    nativeInitialLocation = loc
+                    textReaderControl.jumpTo(loc)
+                } else {
+                    val s = session ?: return
+                    if (s.chapterCount <= 0) return
+                    val curCh = if (s is PagedDocumentSession) s.chapterOf(currentPage)
+                        else (0 until s.chapterCount).lastOrNull { c -> s.pageOfChapter(c) <= currentPage } ?: 0
+                    val targetCh = if (forward) curCh + 1 else curCh - 1
+                    if (targetCh !in 0 until s.chapterCount) return
+                    currentPage = s.pageOfChapter(targetCh).coerceIn(0, (s.pageCount - 1).coerceAtLeast(0))
+                }
+            }
             ReaderBottomControlBar(
                 visible = showChrome && (pageCount > 0 || (useFoliate && foliateReady) || (useNativeTextReader && chapterLoader != null)),
                 fraction = curFrac.toFloat(),
                 onSeekFraction = { f ->
+                    tapGate.cancelPendingTap()
+                    closeFloatingOverlays()
                     when {
                         useFoliate -> foliateBridge?.goToFraction(f.toDouble())
                         useNativeTextReader -> {
@@ -3070,40 +3358,8 @@ fun NativeEpubScreen(
                 stats = bottomStats,
                 prevLabel = t("Previous chapter"),
                 nextLabel = t("Next chapter"),
-                onPrevChapter = {
-                    if (useFoliate) {
-                        val mapped = TocMappings.fromFoliate(foliateToc)
-                        val entries = mapped.map {
-                            ChapterNavigation.Entry(it.title, it.href.orEmpty(), it.cfi.orEmpty(), it.level)
-                        }
-                        val target = ChapterNavigation.adjacentTarget(entries, foliateLabel, foliateCfi, false)?.href
-                        readerScope.launch(Dispatchers.IO) {
-                            if (target != null) runCatching { foliateBridge?.goTo(target) } else foliateBridge?.prevPage()
-                        }
-                    } else if (useNativeTextReader) {
-                        textReaderControl.goPrevious()
-                    } else {
-                        val s = session
-                        if (s != null) currentPage = (currentPage - 1).coerceAtLeast(0)
-                    }
-                },
-                onNextChapter = {
-                    if (useFoliate) {
-                        val mapped = TocMappings.fromFoliate(foliateToc)
-                        val entries = mapped.map {
-                            ChapterNavigation.Entry(it.title, it.href.orEmpty(), it.cfi.orEmpty(), it.level)
-                        }
-                        val target = ChapterNavigation.adjacentTarget(entries, foliateLabel, foliateCfi, true)?.href
-                        readerScope.launch(Dispatchers.IO) {
-                            if (target != null) runCatching { foliateBridge?.goTo(target) } else foliateBridge?.nextPage()
-                        }
-                    } else if (useNativeTextReader) {
-                        textReaderControl.goNext()
-                    } else {
-                        val s = session
-                        if (s != null) currentPage = (currentPage + 1).coerceAtMost((s.pageCount - 1).coerceAtLeast(0))
-                    }
-                },
+                onPrevChapter = { goToAdjacentChapter(false) },
+                onNextChapter = { goToAdjacentChapter(true) },
                 tocLabel = t("Content"),
                 notesLabel = t("Notes Tab"),
                 nightLabel = t("Night"),
@@ -3427,6 +3683,12 @@ fun NativeEpubScreen(
                                 page = previousPage,
                                 isDarkPage = readerPageIsDark,
                             )
+                            val previousLineSpans = lineSpanTintsForPage(
+                                bookNotes = bookNotes,
+                                session = session,
+                                page = previousPage,
+                                isDarkPage = readerPageIsDark,
+                            )
                             val previousSidemarks = remember(previousHighlights, readerPageIsDark) {
                                 SidemarkGeometry.tickColors(previousHighlights, readerPageIsDark)
                             }
@@ -3442,6 +3704,7 @@ fun NativeEpubScreen(
                                         paint,
                                         pageImages,
                                         previousHighlights,
+                                        lineSpans = previousLineSpans,
                                         bionic = features.bionic,
                                         sidemarkColors = previousSidemarks,
                                         rtl = readerLayoutDirection == LayoutDirection.Rtl,
@@ -3456,6 +3719,12 @@ fun NativeEpubScreen(
                     // frames, not every frame), NOT inside remember: this
                     // trailing lambda is not a composable context.
                     val pageHighlights: Map<Int, Long> = pageHighlightsFor(
+                        bookNotes = bookNotes,
+                        session = session,
+                        page = currentPage,
+                        isDarkPage = readerPageIsDark,
+                    )
+                    val pageLineSpans = lineSpanTintsForPage(
                         bookNotes = bookNotes,
                         session = session,
                         page = currentPage,
@@ -3546,6 +3815,7 @@ fun NativeEpubScreen(
                                 paint,
                                 pageImages,
                                 pageHighlights,
+                                lineSpans = pageLineSpans,
                                 bionic = features.bionic,
                                 sidemarkColors = pageSidemarks,
                                 rtl = readerLayoutDirection == LayoutDirection.Rtl,
@@ -3594,7 +3864,7 @@ fun NativeEpubScreen(
                             LaunchedEffect(ftSession, ftChapter, features.fullTextTranslationMode) {
                                 val raw = ftSession.chapterText(ftChapter)
                                 if (raw.isBlank()) return@LaunchedEffect
-                                val text = ReaderPurifiedText.plain(raw, features.textRulesJson)
+                                val text = raw
                                 val mode = FullTextTranslationMode.fromName(features.fullTextTranslationMode)
                                     ?: FullTextTranslationMode.INLINE
                                 fullTextEngine.translateChapter(
@@ -3611,11 +3881,13 @@ fun NativeEpubScreen(
                             chapter = ftChapter,
                             state = fullTextState,
                             onPrevChapter = {
+                                closeFloatingOverlays()
                                 if (ftChapter > 0) {
                                     currentPage = ftSession.pageOfChapter(ftChapter - 1)
                                 }
                             },
                             onNextChapter = {
+                                closeFloatingOverlays()
                                 if (ftChapter + 1 < ftSession.chapterCount) {
                                     currentPage = ftSession.pageOfChapter(ftChapter + 1)
                                 }
@@ -3650,7 +3922,7 @@ fun NativeEpubScreen(
     // resizing it — the viewport the engine paginated for must not change
     // when the bar is switched on, or every page break moves.
     ReaderChromeBar(
-        config = headerConfig,
+        config = effectiveHeaderConfig,
         contextProvider = {
             val s = session
             val chapterIdx = if (s is PagedDocumentSession) {
@@ -4013,77 +4285,135 @@ fun NativeEpubScreen(
         }
     }
     if (unifiedHandles != null) {
-        val lastProbe = remember { floatArrayOf(0f, 0f) }
-        ReedenSelectionHandle(
-            anchorX = unifiedHandles[0],
-            lineTop = unifiedHandles[1],
-            lineBottom = unifiedHandles[1],
-            isStartHandle = true,
-            color = handleGreen,
-            onDragStart = {
-                nativeHandleDragging = true
-                selectionAdjusting = true
-            },
-            onDragProbe = { px, py ->
-                lastProbe[0] = px; lastProbe[1] = py
-                if (useFoliate) {
-                    val cssX = (px + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
-                    val cssY = (py + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
-                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = true, isLast = false))
+        val handles = unifiedHandles
+        val textLines = if (!useFoliate && !useNativeTextReader && lineSel.hasSelection) {
+            nativePagedLinesForSel.filter { lineSel.intersects(it) }
+        } else {
+            emptyList()
+        }
+        val firstSelLine = textLines.minWithOrNull(compareBy({ it.column }, { it.y }))
+        val lastSelLine = textLines.maxWithOrNull(compareBy({ it.column }, { it.y }))
+        val lineBounds: HandleLineBounds? = when {
+            useFoliate -> {
+                val arr = foliateLineBoundsPx
+                if (arr != null && arr.size >= 4) {
+                    HandleLineBounds(arr[0], arr[1], arr[2], arr[3])
                 } else {
-                    lineSel.dragHandleTo(
-                        true, nativePagedLinesForSel,
-                        px - nativeSelOffsetX, py - nativeSelOffsetY, lineMeasure,
-                    )
-                    syncNativePagedSelection()
+                    foliateSelGeometry?.let {
+                        HandleLineBounds(
+                            it.startLineTop, it.startLineTop + 24f * density,
+                            it.endLineBottom - 24f * density, it.endLineBottom,
+                        )
+                    }
                 }
-            },
-            onDragEnd = {
-                if (useFoliate) {
-                    val cssX = (lastProbe[0] + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
-                    val cssY = (lastProbe[1] + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
-                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = true, isLast = true))
-                } else {
-                    nativeHandleDragging = false
-                    selectionAdjusting = false
-                }
-            },
-        )
-        ReedenSelectionHandle(
-            anchorX = unifiedHandles[2],
-            lineTop = unifiedHandles[3],
-            lineBottom = unifiedHandles[3],
-            isStartHandle = false,
-            color = handleGreen,
-            onDragStart = {
-                nativeHandleDragging = true
-                selectionAdjusting = true
-            },
-            onDragProbe = { px, py ->
-                lastProbe[0] = px; lastProbe[1] = py
-                if (useFoliate) {
-                    val cssX = (px + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
-                    val cssY = (py + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
-                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = false, isLast = false))
-                } else {
-                    lineSel.dragHandleTo(
-                        false, nativePagedLinesForSel,
-                        px - nativeSelOffsetX, py - nativeSelOffsetY, lineMeasure,
-                    )
-                    syncNativePagedSelection()
-                }
-            },
-            onDragEnd = {
-                if (useFoliate) {
-                    val cssX = (lastProbe[0] + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
-                    val cssY = (lastProbe[1] + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
-                    foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = false, isLast = true))
-                } else {
-                    nativeHandleDragging = false
-                    selectionAdjusting = false
-                }
-            },
-        )
+            }
+            firstSelLine != null && lastSelLine != null -> HandleLineBounds(
+                firstSelLine.y + nativeSelOffsetY,
+                firstSelLine.y + firstSelLine.height + nativeSelOffsetY,
+                lastSelLine.y + nativeSelOffsetY,
+                lastSelLine.y + lastSelLine.height + nativeSelOffsetY,
+            )
+            else -> null
+        }
+        if (lineBounds != null) {
+            val lb = lineBounds
+            val halfHandleBoxPx = 22f * density
+            val handleEdgeGapPx = 2f * density
+            val minHandleCenterX = halfHandleBoxPx
+            val maxHandleCenterX = (vpW - halfHandleBoxPx).coerceAtLeast(minHandleCenterX)
+            val minHandleCenterY = bodyContentInsets.topPx.toFloat() + halfHandleBoxPx + handleEdgeGapPx
+            val maxHandleCenterY = (
+                vpH - bodyContentInsets.bottomPx.toFloat() - halfHandleBoxPx - handleEdgeGapPx
+            ).coerceAtLeast(minHandleCenterY)
+            val startProbe = remember { floatArrayOf(0f, 0f) }
+            val endProbe = remember { floatArrayOf(0f, 0f) }
+            var startProbed by remember { mutableStateOf(false) }
+            var endProbed by remember { mutableStateOf(false) }
+            ReedenSelectionHandle(
+                anchorX = handles[0],
+                lineTop = lb.startTop,
+                lineBottom = lb.startBottom,
+                isStartHandle = true,
+                color = handleGreen,
+                minCenterXPx = minHandleCenterX,
+                maxCenterXPx = maxHandleCenterX,
+                minCenterYPx = minHandleCenterY,
+                maxCenterYPx = maxHandleCenterY,
+                onDragStart = {
+                    startProbe[0] = handles[0]; startProbe[1] = lb.startTop
+                    startProbed = false
+                    nativeHandleDragging = true
+                    selectionAdjusting = true
+                },
+                onDragProbe = { px, py ->
+                    startProbe[0] = px; startProbe[1] = py
+                    startProbed = true
+                    if (useFoliate) {
+                        val cssX = (px + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                        val cssY = (py + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                        foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = true, isLast = false))
+                    } else {
+                        lineSel.dragHandleTo(
+                            true, nativePagedLinesForSel,
+                            px - nativeSelOffsetX, py - nativeSelOffsetY, lineMeasure,
+                        )
+                        syncNativePagedSelection()
+                    }
+                },
+                onDragEnd = {
+                    if (useFoliate && startProbed) {
+                        val cssX = (startProbe[0] + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                        val cssY = (startProbe[1] + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                        foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = true, isLast = true))
+                    } else {
+                        nativeHandleDragging = false
+                        selectionAdjusting = false
+                    }
+                },
+            )
+            ReedenSelectionHandle(
+                anchorX = handles[2],
+                lineTop = lb.endTop,
+                lineBottom = lb.endBottom,
+                isStartHandle = false,
+                color = handleGreen,
+                minCenterXPx = minHandleCenterX,
+                maxCenterXPx = maxHandleCenterX,
+                minCenterYPx = minHandleCenterY,
+                maxCenterYPx = maxHandleCenterY,
+                onDragStart = {
+                    endProbe[0] = handles[2]; endProbe[1] = lb.endBottom
+                    endProbed = false
+                    nativeHandleDragging = true
+                    selectionAdjusting = true
+                },
+                onDragProbe = { px, py ->
+                    endProbe[0] = px; endProbe[1] = py
+                    endProbed = true
+                    if (useFoliate) {
+                        val cssX = (px + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                        val cssY = (py + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                        foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = false, isLast = false))
+                    } else {
+                        lineSel.dragHandleTo(
+                            false, nativePagedLinesForSel,
+                            px - nativeSelOffsetX, py - nativeSelOffsetY, lineMeasure,
+                        )
+                        syncNativePagedSelection()
+                    }
+                },
+                onDragEnd = {
+                    if (useFoliate && endProbed) {
+                        val cssX = (endProbe[0] + rootBoxOriginInRoot.x - foliateViewBounds.left) / density
+                        val cssY = (endProbe[1] + rootBoxOriginInRoot.y - foliateViewBounds.top) / density
+                        foliateHandleMoves.trySend(FoliateHandleMove(cssX, cssY, startEdge = false, isLast = true))
+                    } else {
+                        nativeHandleDragging = false
+                        selectionAdjusting = false
+                    }
+                },
+            )
+        }
     }
 
     val cardAnchorRect: Rect? = when {
@@ -4240,7 +4570,7 @@ fun NativeEpubScreen(
     // (the native text renderer highlights whole blocks). The foliate WebView
     // track is not covered: P1-3 scopes the highlight to the text renderer.
     LaunchedEffect(
-        showTtsControl,
+        ttsSessionActive,
         connectedTtsSvc,
         useNativeTextReader,
         chapterLoader,
@@ -4249,19 +4579,18 @@ fun NativeEpubScreen(
         val svc = connectedTtsSvc
         val loader = chapterLoader
         val chapterId = nativeCurrentLocation.chapterId
-        if (!showTtsControl || svc == null || loader == null || !useNativeTextReader ||
+        if (!ttsSessionActive || svc == null || loader == null || !useNativeTextReader ||
             chapterId.isBlank()
         ) {
             ttsHighlightBlock = null
             return@LaunchedEffect
         }
-        // Per-block purification keeps block indices; it can differ by a few
-        // characters from purifying the joined chapter text, which only shifts
-        // the highlight at text-rule boundaries.
+        // loader is TextRulesChapterLoader when rules exist: block text already
+        // matches what startTts handed to svc.loadChapter (purified once).
         val blocks = withContext(Dispatchers.IO) { loader.load(chapterId).blocks }
         val follower = TtsHighlightFollower.fromBlocks(
             blocks.mapIndexed { index, block ->
-                index to ReaderPurifiedText.plain(block.text, features.textRulesJson)
+                index to block.text
             },
         )
         while (isActive) {
@@ -4273,16 +4602,7 @@ fun NativeEpubScreen(
     // ── 可收起悬浮 TTS 迷你播放条（收起不停播） ─────────────────────────────────
     if (ttsSessionActive && !showTtsControl && connectedTtsSvc != null) {
         val miniSvc = connectedTtsSvc!!
-        var miniTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-        androidx.compose.runtime.LaunchedEffect(ttsSessionActive) {
-            while (ttsSessionActive) {
-                kotlinx.coroutines.delay(1000L)
-                miniTick++
-            }
-        }
-        val isPlayingNow = miniTick.let {
-            runCatching { miniSvc.snapshot().state == com.koodoreader.feature.tts.TtsPlaybackState.PLAYING }.getOrDefault(false)
-        }
+        val miniUi = miniSvc.uiStateFlow.collectAsStateWithLifecycle().value
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             androidx.compose.material3.Surface(
                 modifier = Modifier.padding(bottom = if (showChrome) 205.dp else 56.dp),
@@ -4298,9 +4618,9 @@ fun NativeEpubScreen(
                     IconButton(onClick = { miniSvc.previous() }, modifier = Modifier.size(36.dp)) {
                         Text("‹", fontSize = 22.sp, color = fgColor, fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = { if (isPlayingNow) miniSvc.pause() else miniSvc.play() }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { if (miniUi.isPlaying) miniSvc.pause() else miniSvc.play() }, modifier = Modifier.size(38.dp)) {
                         Icon(
-                            painter = painterResource(if (isPlayingNow) R.drawable.ic_r_pause else R.drawable.ic_r_play),
+                            painter = painterResource(if (miniUi.isPlaying) R.drawable.ic_r_pause else R.drawable.ic_r_play),
                             contentDescription = t("Play"),
                             tint = fgColor,
                             modifier = Modifier.size(22.dp),
@@ -4310,7 +4630,14 @@ fun NativeEpubScreen(
                         Text("›", fontSize = 22.sp, color = fgColor, fontWeight = FontWeight.Bold)
                     }
                     androidx.compose.material3.TextButton(onClick = { showTtsControl = true }) {
-                        Text(i18nState.localization.t("Controls"), fontSize = 12.sp, color = fgColor)
+                        val statusText = miniUi.progressLabel.ifBlank { i18nState.localization.t(miniUi.primaryLabelKey) }
+                        Text(
+                            "${i18nState.localization.t("Controls")}" + if (statusText.isNotBlank()) " · $statusText" else "",
+                            fontSize = 12.sp,
+                            color = fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     IconButton(onClick = { stopTts() }, modifier = Modifier.size(34.dp)) {
                         Icon(painter = painterResource(R.drawable.ic_r_close), contentDescription = t("Close"), tint = fgColor, modifier = Modifier.size(18.dp))
@@ -4324,37 +4651,35 @@ fun NativeEpubScreen(
     if (showTtsControl) {
         val svc = connectedTtsSvc
         if (svc != null) {
-            val uiState = try { svc.controlState() } catch (_: Exception) { null }
-            if (uiState != null) {
-                TtsControlSheet(
-                    state = uiState,
-                    onCommand = { cmd ->
-                        when (cmd) {
-                            TtsMediaCommand.PLAY        -> svc.play()
-                            TtsMediaCommand.PAUSE       -> svc.pause()
-                            TtsMediaCommand.STOP        -> stopTts()
-                            TtsMediaCommand.NEXT        -> svc.next()
-                            TtsMediaCommand.PREVIOUS    -> svc.previous()
-                            TtsMediaCommand.PLAY_PAUSE  -> if (svc.snapshot().state == com.koodoreader.feature.tts.TtsPlaybackState.PLAYING) svc.pause() else svc.play()
-                            TtsMediaCommand.FAST_FORWARD -> svc.next()
-                            TtsMediaCommand.REWIND      -> svc.previous()
-                            else -> {}
-                        }
-                    },
-                    onDismiss = { showTtsControl = false },
-                    onVoiceClick = {
-                        runCatching {
-                            context.startActivity(android.content.Intent("android.settings.TTS_SETTINGS"))
-                        }
-                    },
-                    onSpeedChange = { value -> svc.updateConfig { it.copy(voiceSpeed = value) } },
-                    onPitchChange = { value -> svc.updateConfig { it.copy(pitch = value) } },
-                    onVolumeChange = { value -> svc.updateConfig { it.copy(volume = value) } },
-                    onSleepTimer = { minutes -> svc.armSleepTimer(minutes) },
-                    onStopAtChapterEnd = { enabled -> svc.setStopAtChapterEnd(enabled) },
-                    translate = { key -> i18nState.localization.t(key) },
-                )
-            }
+            val uiState = svc.uiStateFlow.collectAsStateWithLifecycle().value
+            TtsControlSheet(
+                state = uiState,
+                onCommand = { cmd ->
+                    when (cmd) {
+                        TtsMediaCommand.PLAY        -> svc.play()
+                        TtsMediaCommand.PAUSE       -> svc.pause()
+                        TtsMediaCommand.STOP        -> stopTts()
+                        TtsMediaCommand.NEXT        -> svc.next()
+                        TtsMediaCommand.PREVIOUS    -> svc.previous()
+                        TtsMediaCommand.PLAY_PAUSE  -> if (uiState.isPlaying) svc.pause() else svc.play()
+                        TtsMediaCommand.FAST_FORWARD -> svc.next()
+                        TtsMediaCommand.REWIND      -> svc.previous()
+                        else -> {}
+                    }
+                },
+                onDismiss = { showTtsControl = false },
+                onVoiceClick = {
+                    runCatching {
+                        context.startActivity(android.content.Intent("android.settings.TTS_SETTINGS"))
+                    }
+                },
+                onSpeedChange = { value -> svc.updateConfig { it.copy(voiceSpeed = value) } },
+                onPitchChange = { value -> svc.updateConfig { it.copy(pitch = value) } },
+                onVolumeChange = { value -> svc.updateConfig { it.copy(volume = value) } },
+                onSleepTimer = { minutes -> svc.armSleepTimer(minutes) },
+                onStopAtChapterEnd = { enabled -> svc.setStopAtChapterEnd(enabled) },
+                translate = { key -> i18nState.localization.t(key) },
+            )
         }
     }
 
@@ -4453,6 +4778,8 @@ fun NativeEpubScreen(
                             items = tocItems,
                             currentId = tocCurrentId,
                             onJump = { item ->
+                                closeFloatingOverlays()
+                                tapGate.cancelPendingTap()
                                 when {
                                     useFoliate -> {
                                         val target = item.cfi?.takeIf { it.isNotBlank() } ?: item.href.orEmpty()
@@ -4637,7 +4964,7 @@ fun NativeEpubScreen(
     // ── 搜索对话框 ──────────────────────────────────────────────────────────────
     if (showSearch) {
         AlertDialog(
-            onDismissRequest = { showSearch = false },
+            onDismissRequest = { closeSearchPanel() },
             title = { Text(t("Search in book")) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -4745,7 +5072,7 @@ fun NativeEpubScreen(
                 TextButton(onClick = { doSearch() }, modifier = Modifier.koodoPressScale()) { Text(t("Search")) }
             },
             dismissButton = {
-                TextButton(onClick = { showSearch = false }, modifier = Modifier.koodoPressScale()) { Text(t("Close")) }
+                TextButton(onClick = { closeSearchPanel() }, modifier = Modifier.koodoPressScale()) { Text(t("Close")) }
             },
         )
     }
@@ -4809,6 +5136,7 @@ fun NativeEpubScreen(
                                 }
                                 TextButton(
                                     onClick = {
+                                        com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(listOf(b.key))
                                         readerScope.launch { db.bookmarkDao().deleteByKey(b.key) }
                                     },
                                     modifier = Modifier.koodoPressScale(),
@@ -4919,6 +5247,7 @@ fun NativeEpubScreen(
             rulesJson = features.textRulesJson,
             onSave = { nextJson -> commitFeatures(features.copy(textRulesJson = nextJson)) },
             onDismiss = { showTextRules = false },
+            bookKey = bookKey,
         )
     }
 
@@ -4943,11 +5272,13 @@ fun NativeEpubScreen(
                 pageInfoSettings = next
                 pageInfoPrefs.save(next)
             },
-            marginTop = storedSettings.marginTop,
-            marginRight = storedSettings.marginRight,
-            marginBottom = storedSettings.marginBottom,
-            marginLeft = storedSettings.marginLeft,
+            marginTop = readerSettings.marginTop,
+            marginRight = readerSettings.marginRight,
+            marginBottom = readerSettings.marginBottom,
+            marginLeft = readerSettings.marginLeft,
             onMargins = { top, right, bottom, left ->
+                marginsExplicit = true
+                marginsPrefStore.edit().putBoolean(KEY_MARGINS_EXPLICIT, true).apply()
                 if (features.marginHorizontalPx != 0f) {
                     commitFeatures(features.copy(marginHorizontalPx = 0f))
                 }
@@ -5036,6 +5367,27 @@ private fun pageHighlightsFor(
     }.toMap()
 }
 
+@Composable
+private fun lineSpanTintsForPage(
+    bookNotes: List<NoteEntity>,
+    session: ReaderSession?,
+    page: Int,
+    isDarkPage: Boolean,
+): Map<String, List<com.koodoreader.reader.reader.NativeNoteHighlights.LineSpanTint>> =
+    remember(bookNotes, session, page, isDarkPage) {
+        val s = session ?: return@remember emptyMap()
+        val layout = s.layoutResult() ?: return@remember emptyMap()
+        com.koodoreader.reader.reader.NativeNoteHighlights.lineSpanTintsFor(bookNotes, layout, page, isDarkPage)
+    }
+
+private val localAnnotationKeySeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+/** Strictly increasing numeric string key per process so same-ms inserts never REPLACE each other. */
+private fun nextLocalAnnotationKey(): String {
+    val base = System.currentTimeMillis() * 1000L
+    return localAnnotationKeySeq.getAndUpdate { prev -> maxOf(prev + 1L, base) }.toString()
+}
+
 private fun DrawScope.drawLayoutLine(
     line: LayoutLine,
     paint: android.graphics.Paint,
@@ -5045,25 +5397,52 @@ private fun DrawScope.drawLayoutLine(
     sidemarkColors: Map<Int, Long> = emptyMap(),
     rtl: Boolean = false,
     fallback: com.koodoreader.reader.shell.FontFallbackResolver? = null,
+    lineSpans: Map<String, List<com.koodoreader.reader.reader.NativeNoteHighlights.LineSpanTint>> = emptyMap(),
 ) {
-    // 高亮背景色（使用笔记存储的颜色，默认半透明黄）
+    // 高亮背景色：优先按精确选区字符区间绘制（多条笔记/多色/重叠各自独立保留），
+    // 未传区间表时回退旧的块级整行底色以兼容其它调用。
     if (line.imageSrc == null) {
-        val color = highlightColors[line.blockIndex]
-        if (color != null) {
-            // The map already holds the final ARGB (the mode-aware tint and the
-            // 30% alpha were applied where the map was built) — re-applying the
-            // alpha here would double it.
-            val canvas = drawContext.canvas.nativeCanvas
+        val spans = lineSpans[com.koodoreader.reader.reader.NativeNoteHighlights.spanLineKey(line)]
+        val canvas = drawContext.canvas.nativeCanvas
+        if (spans != null) {
+            val measureSpan: (com.koodoreader.engine.layout.LayoutLine, String) -> Float = { l, txt ->
+                val savedSize = paint.textSize
+                paint.textSize = l.fontSizePx * this@drawLayoutLine.density
+                val w = paint.measureText(txt)
+                paint.textSize = savedSize
+                w
+            }
             val bg = android.graphics.Paint()
-            bg.color = color.toInt()
             bg.style = android.graphics.Paint.Style.FILL
-            canvas.drawRect(
-                line.x - 2f,
-                line.y,
-                line.rightPx + 2f,
-                line.y + line.height,
-                bg,
-            )
+            for (sp in spans) {
+                if (sp.toLocal <= sp.fromLocal) continue
+                val x1 = com.koodoreader.engine.layout.SelectionGeometry.charXAt(line, sp.fromLocal, measureSpan)
+                val x2 = com.koodoreader.engine.layout.SelectionGeometry.charXAt(line, sp.toLocal, measureSpan)
+                bg.color = sp.colorArgb.toInt()
+                canvas.drawRect(
+                    minOf(x1, x2) - 1f,
+                    line.y,
+                    maxOf(x1, x2) + 1f,
+                    line.y + line.height,
+                    bg,
+                )
+            }
+        } else {
+            val color = highlightColors[line.blockIndex]
+            if (color != null) {
+                val bg = android.graphics.Paint()
+                bg.color = color.toInt()
+                bg.style = android.graphics.Paint.Style.FILL
+                canvas.drawRect(
+                    line.x - 2f,
+                    line.y,
+                    line.rightPx + 2f,
+                    line.y + line.height,
+                    bg,
+                )
+            }
+        }
+        run {
             sidemarkColors[line.blockIndex]?.let { mark ->
                 // The column edge, not the ink edge: an indented first line
                 // must not drag the tick right with it.
@@ -5257,6 +5636,15 @@ private data class FoliateHandleMove(
     val startEdge: Boolean,
     val isLast: Boolean,
 )
+
+private data class HandleLineBounds(
+    val startTop: Float,
+    val startBottom: Float,
+    val endTop: Float,
+    val endBottom: Float,
+)
+
+private const val KEY_MARGINS_EXPLICIT = "readerMarginsExplicit"
 
 /** 离开多久才弹“欢迎回来”回顾卡（6 小时）。 */
 private const val RECAP_MIN_AWAY_MS: Long = 6L * 60 * 60 * 1000

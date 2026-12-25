@@ -34,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.room.withTransaction
+import com.koodoreader.feature.stats.ManualStatEntry
+import com.koodoreader.feature.stats.ReadingSessionEntity
 import com.koodoreader.feature.stats.platform.StatsDatabase
 import com.koodoreader.reader.R
 import com.koodoreader.reader.shell.LibraryPrefs
@@ -46,10 +49,12 @@ import com.koodoreader.reader.shell.ui.ReedIcon
 import com.koodoreader.reader.shell.ui.ReedSheet
 import com.koodoreader.reader.shell.ui.ReedSheetHeader
 import com.koodoreader.reader.shell.ui.ReedSheetScrollContent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.UUID
 
 private const val MAX_IMPORT_FILE_BYTES: Int = 32 * 1024 * 1024
 
@@ -59,8 +64,10 @@ private const val MAX_IMPORT_FILE_BYTES: Int = 32 * 1024 * 1024
  *
  * - Export: JSON (`type=koodo_reading_stats`) or Excel-friendly UTF-8 CSV via SAF
  *   `CreateDocument`.
- * - Import: JSON or CSV via SAF `OpenDocument`, imported into `manual_stats` via
- *   `ManualStatsRepository.add` with dedup and a 5000-row cap.
+ * - Import: JSON or CSV via SAF `OpenDocument`. Session rows are written back to
+ *   `reading_sessions` (insert-only, deduplicated against existing sessions by key /
+ *   natural identity); manual rows are batch-inserted into `manual_stats` with a
+ *   single capacity trim and dedup, inside one Room transaction.
  * - Bottom link jumps to the full backup page ([onOpenBackup]) for notes,
  *   highlights and Kindle clippings.
  */
@@ -91,8 +98,8 @@ fun ReadingDataTransferSheet(
         busy = true
         errorText = null
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
+            val ok = try {
+                withContext(Dispatchers.IO) {
                     val dao = StatsDatabase.get(app).readingSessionDao()
                     val sessionEntities = dao.loadAll()
                     val manualEntities = manualRepo.all()
@@ -107,6 +114,8 @@ fun ReadingDataTransferSheet(
                             seconds = r.seconds,
                             words = r.words,
                             bookName = bookNames[r.bookKey],
+                            key = r.key,
+                            cfi = r.cfi,
                         )
                     }
                     val manualRecords = manualEntities.map { m ->
@@ -138,9 +147,14 @@ fun ReadingDataTransferSheet(
                         it.flush()
                     }
                     true
-                }.getOrDefault(false)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                false
+            } finally {
+                busy = false
             }
-            busy = false
             if (ok) {
                 Toast.makeText(context, exportOkMsg, Toast.LENGTH_SHORT).show()
             } else {
@@ -154,8 +168,10 @@ fun ReadingDataTransferSheet(
         busy = true
         errorText = null
         scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
+            val counts: Pair<Int, Int>? = try {
+                withContext(Dispatchers.IO) {
+                    val db = StatsDatabase.get(app)
+                    val sessionDao = db.readingSessionDao()
                     val input = context.contentResolver.openInputStream(uri)
                         ?: throw IOException("Cannot open input stream")
                     val bytes = input.use { stream -> stream.readBytes() }
@@ -164,51 +180,91 @@ fun ReadingDataTransferSheet(
                     }
                     val parsed = parseImportText(String(bytes, Charsets.UTF_8))
 
-                    // Fresh DB snapshot for dedup (not a possibly stale composition list).
-                    val existing = manualRepo.all().map { e ->
-                        ExistingManualItem(e.day, e.seconds, e.words, e.bookKey)
-                    }
-                    val prefs = LibraryPrefs(context)
-                    val trashed = prefs.trashed()
-                    val currentBooks = hub.books.value
-                    // Prefer non-trashed books when matching by title; prefer active books in list.
-                    val lookup = currentBooks
-                        .sortedWith(compareBy({ it.key in trashed }, { it.name.orEmpty() }))
-                        .map { ImportBookItem(it.key, it.name.orEmpty()) }
+                    // Single Room transaction: consistent dedup snapshot, insert-only
+                    // session writes and one-shot manual batch insert/trim commit or roll back together.
+                    db.withTransaction {
+                        val sessionRows = sessionDao.loadAll()
+                        val existingSessions = sessionRows.map { r ->
+                            ExistingSessionItem(
+                                key = r.key,
+                                day = r.day,
+                                seconds = r.seconds,
+                                words = r.words,
+                                bookKey = r.bookKey,
+                                startMillis = r.startMillis,
+                            )
+                        }
+                        val existing = manualRepo.all().map { e ->
+                            ExistingManualItem(e.day, e.seconds, e.words, e.bookKey)
+                        }
+                        val prefs = LibraryPrefs(context)
+                        val trashed = prefs.trashed()
+                        val currentBooks = hub.books.value
+                        // Prefer non-trashed books when matching by title; prefer active books in list.
+                        val lookup = currentBooks
+                            .sortedWith(compareBy({ it.key in trashed }, { it.name.orEmpty() }))
+                            .map { ImportBookItem(it.key, it.name.orEmpty()) }
 
-                    val plan = planManualImport(
-                        rows = parsed.rows,
-                        books = lookup,
-                        existingManual = existing,
-                        maxRows = DEFAULT_MAX_IMPORT_ROWS,
-                    )
+                        val plan = planManualImport(
+                            rows = parsed.rows,
+                            books = lookup,
+                            existingManual = existing,
+                            maxRows = DEFAULT_MAX_IMPORT_ROWS,
+                            existingSessionKeys = sessionRows.map { it.key },
+                            existingSessions = existingSessions,
+                        )
 
-                    var imported = 0
-                    var failedExtra = 0
-                    val baseNow = System.currentTimeMillis()
-                    plan.toImport.forEachIndexed { index, c ->
-                        val ok = runCatching {
-                            manualRepo.add(
+                        var sessionsWritten = 0
+                        if (plan.sessionsToImport.isNotEmpty()) {
+                            val entities = plan.sessionsToImport.map { s ->
+                                ReadingSessionEntity(
+                                    key = s.key,
+                                    bookKey = s.bookKey,
+                                    day = s.day,
+                                    startMillis = s.startMillis,
+                                    endMillis = s.endMillis,
+                                    seconds = s.seconds,
+                                    words = s.words,
+                                    cfi = s.cfi,
+                                )
+                            }
+                            // IGNORE guarantees an existing row is never overwritten even on a race.
+                            val rowIds = sessionDao.insertAllIgnore(entities)
+                            sessionsWritten = rowIds.count { it != -1L }
+                        }
+                        val sessionIgnoredExtra = plan.sessionsToImport.size - sessionsWritten
+
+                        val batchTag = UUID.randomUUID().toString().take(8)
+                        val baseNow = System.currentTimeMillis()
+                        val manualEntries = plan.toImport.mapIndexed { index, c ->
+                            ManualStatEntry(
+                                key = "m-${baseNow + index}-$batchTag",
                                 day = c.day,
                                 seconds = c.seconds,
                                 words = c.words,
                                 bookKey = c.bookKey,
                                 note = c.note,
-                                nowMillis = baseNow + index * 10L,
                             )
-                            true
-                        }.getOrDefault(false)
-                        if (ok) imported++ else failedExtra++
+                        }
+                        val manualResult = manualRepo.addBatch(manualEntries)
+
+                        val imported = sessionsWritten + manualResult.retainedFromBatch
+                        val skipped = plan.skippedTotal + sessionIgnoredExtra + manualResult.droppedFromBatch
+                        imported to skipped
                     }
-                    Triple(imported, plan.skippedTotal + failedExtra, true)
-                }.getOrElse { Triple(0, 0, false) }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                null
+            } finally {
+                busy = false
             }
-            busy = false
-            if (outcome.third) {
+            if (counts != null) {
                 hub.refresh()
                 val summary = importResultTemplate
-                    .replace("{imported}", outcome.first.toString())
-                    .replace("{skipped}", outcome.second.toString())
+                    .replace("{imported}", counts.first.toString())
+                    .replace("{skipped}", counts.second.toString())
                 resultText = summary
                 showResultDialog = true
             } else {
@@ -254,7 +310,7 @@ fun ReadingDataTransferSheet(
                         color = Reed.primaryText,
                     )
                     Text(
-                        text = t("Includes sessions and manual backfills from this device. Importing merges them into manual entries."),
+                        text = t("Export or restore reading sessions and manual entries"),
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                         color = Reed.secondaryText,

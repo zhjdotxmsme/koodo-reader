@@ -294,9 +294,13 @@ class BackupBundleRoundTripTest {
     }
 
     private fun makeDate(year: Int, month: Int, day: Int): Date {
-        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"), java.util.Locale.US)
+        // Local midnight matches DataExport.formatLocalDate (local calendar day).
+        val cal = java.util.Calendar.getInstance(
+            java.util.TimeZone.getDefault(),
+            java.util.Locale.US,
+        )
+        cal.clear()
         cal.set(year, month - 1, day, 0, 0, 0)
-        cal.set(java.util.Calendar.MILLISECOND, 0)
         return cal.time
     }
 }

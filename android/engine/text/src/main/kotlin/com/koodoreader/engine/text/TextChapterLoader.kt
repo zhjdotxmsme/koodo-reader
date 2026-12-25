@@ -27,7 +27,8 @@ class TextChapterLoader(
 
     override fun load(id: String, disableAuthorCss: Boolean): SpineItem {
         val span = index.span(id)
-        val start = span.byteStart + index.bomLength
+        // span.byteStart 已是排除 BOM 后的文件绝对字节偏移，不再加 index.bomLength。
+        val start = span.byteStart
         val text = decoder.decodeWindow(source, start, span.byteEnd)
         val order = index.indexOf(id)
         val blocks = if (text.isEmpty()) {

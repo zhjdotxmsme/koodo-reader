@@ -100,4 +100,23 @@ class PullBookmarkGateTest {
         assertEquals(BookmarkPullAction.NONE, BookmarkLogic.pullBookmarkAction(commit = false, alreadyBookmarked = false))
         assertEquals(BookmarkPullAction.NONE, BookmarkLogic.pullBookmarkAction(commit = false, alreadyBookmarked = true))
     }
+
+    @Test
+    fun foliate_bridge_22dp_slop_ignores_selection_tremor_and_checks_top_once() {
+        val g = PullBookmarkGate(startSlopDp = 22f, triggerRawDp = 68f, directionRatio = 1.5f)
+        g.onDown(true)
+        // 15dp jitter (below 22dp bridge slop and above old 10dp slop) never starts pull.
+        assertFalse(g.onMove(dxPx = 0f, dyPx = 15f, density = 1f, atScrollTop = true))
+        assertFalse(g.active)
+        // Even crossing slop away from real paginator top never starts pull.
+        assertFalse(g.onMove(dxPx = 0f, dyPx = 80f, density = 1f, atScrollTop = false))
+        assertFalse(g.active)
+        // Fresh down at top starts cleanly and once active tolerates transient atScrollTop=false.
+        g.onDown(true)
+        assertFalse(g.onMove(dxPx = 0f, dyPx = 15f, density = 1f, atScrollTop = true))
+        assertTrue(g.onMove(dxPx = 2f, dyPx = 60f, density = 1f, atScrollTop = true))
+        assertTrue(g.active)
+        assertTrue(g.onMove(dxPx = 0f, dyPx = 150f, density = 1f, atScrollTop = false))
+        assertTrue(g.armed)
+    }
 }

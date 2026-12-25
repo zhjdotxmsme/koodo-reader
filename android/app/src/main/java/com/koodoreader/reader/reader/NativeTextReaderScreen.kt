@@ -158,6 +158,14 @@ fun NativeTextReaderScreen(
     val viewModel = remember(loader, measurer) {
         TextReaderViewModel(loader, annotationStore, measurer)
     }
+    // D-LAY-03 on ChapterLoader track: observe disableAuthorCss setting and push to VM.
+    val authorCssStore = remember(context) { com.koodoreader.reader.shell.ReaderSettingsStore(context) }
+    val disableAuthorCssState = androidx.compose.runtime.produceState(initialValue = false, authorCssStore) {
+        authorCssStore.settings.collect { value = it.disableAuthorCss }
+    }
+    LaunchedEffect(viewModel, disableAuthorCssState.value) {
+        viewModel.setDisableAuthorCss(disableAuthorCssState.value)
+    }
     // Published by the view model after each layout (background pagination):
     // the single source the screen renders from — no manual re-reads.
     val readerView by viewModel.readerViews.collectAsState()

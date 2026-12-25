@@ -1,6 +1,8 @@
 package com.koodoreader.reader.shell.stats
 
 import android.app.DatePickerDialog
+import android.content.Context
+import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -47,9 +49,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.koodoreader.reader.R
 import com.koodoreader.reader.shell.LibraryPrefs
+import com.koodoreader.reader.shell.PrivateBooksGate
 import com.koodoreader.reader.shell.ShellDataHub
 import com.koodoreader.reader.shell.StatsWiring
 import com.koodoreader.reader.shell.t
@@ -60,7 +64,6 @@ import com.koodoreader.reader.shell.ui.ReedSheetHeader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Calendar
 import java.util.Locale
 
 /**
@@ -90,20 +93,67 @@ fun ManualStatsSheet(
     val books by hub.books.collectAsStateWithLifecycle()
     val manualEntries by hub.manualEntries.collectAsStateWithLifecycle()
 
-    val visibleBooks = remember(books) {
-        val prefs = LibraryPrefs(context)
-        val trashed = prefs.trashed()
-        val showPrivate = prefs.showPrivate
-        books.filter { it.key !in trashed && (!it.isPrivate || showPrivate) }
-            .sortedBy { it.name.orEmpty() }
+    val libraryPrefs = remember(context) { LibraryPrefs(context) }
+    val gate = remember(libraryPrefs) { PrivateBooksGate.shared(libraryPrefs) }
+    val gateUnlocked by gate.unlockedFlow.collectAsStateWithLifecycle()
+    val resumeTick = statsRememberResumeTick()
+    val showPrivatePref = remember(libraryPrefs, resumeTick, gateUnlocked) { libraryPrefs.showPrivate }
+    val trashedKeys = remember(libraryPrefs, resumeTick) { libraryPrefs.trashed() }
+
+    // Private books only appear when the shelf intent switch is on AND this
+    // session has passed the private-books unlock gate. Trashed books never appear.
+    val visibleBooks = remember(books, trashedKeys, showPrivatePref, gateUnlocked) {
+        filterManualSheetVisibleBooks(books, trashedKeys, showPrivatePref, gateUnlocked)
     }
-    val booksByKey = remember(books) { books.associateBy { it.key } }
+    val visibleBookKeys = remember(visibleBooks) { visibleBooks.mapTo(HashSet()) { it.key } }
+    // Only visible books are ever used to resolve display titles, so a locked or
+    // hidden private book's name can never be rendered here.
+    val booksByKey = remember(visibleBooks) { visibleBooks.associateBy { it.key } }
 
     var dayText by rememberSaveable { mutableStateOf(statsLocalTodayIso().toString()) }
     var selectedBookKey by rememberSaveable {
         mutableStateOf(initialBookKey?.takeIf { it.isNotBlank() })
     }
     var bookSelectionInitialized by remember { mutableStateOf(initialBookKey != null) }
+    var unlockRequested by rememberSaveable { mutableStateOf(false) }
+
+    // Opened from a private book's detail page while still locked: refuse to show
+    // or backfill against that private book until the gate is unlocked.
+    LaunchedEffect(books, initialBookKey, gateUnlocked) {
+        val initKey = initialBookKey?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val targetBook = books.firstOrNull { it.key == initKey } ?: return@LaunchedEffect
+        if (targetBook.isPrivate && !gateUnlocked) {
+            if (selectedBookKey == initKey) selectedBookKey = null
+            bookSelectionInitialized = true
+            if (!unlockRequested) {
+                unlockRequested = true
+                val activity = context.findFragmentActivity()
+                if (activity != null) {
+                    if (gate.canAuthenticate(activity)) {
+                        gate.showUnlockPrompt(activity) { ok ->
+                            if (ok && LibraryPrefs(context).showPrivate) {
+                                selectedBookKey = initKey
+                            }
+                        }
+                    } else {
+                        gate.grantSessionUnlock()
+                        if (LibraryPrefs(context).showPrivate) selectedBookKey = initKey
+                    }
+                }
+            }
+        }
+    }
+
+    // If the lock state or showPrivate switch changes while the sheet is open,
+    // drop any selection that is no longer allowed to be shown.
+    LaunchedEffect(selectedBookKey, visibleBookKeys, books) {
+        val key = selectedBookKey ?: return@LaunchedEffect
+        if (books.isNotEmpty() && key !in visibleBookKeys) {
+            selectedBookKey = null
+            bookSelectionInitialized = true
+        }
+    }
+
     LaunchedEffect(visibleBooks) {
         if (!bookSelectionInitialized && visibleBooks.isNotEmpty()) {
             selectedBookKey = visibleBooks.first().key
@@ -126,8 +176,11 @@ fun ManualStatsSheet(
     val failedToast = t("Failed to save manual entry")
     val deletedToast = t("Manual entry deleted")
 
-    val recentEntries = remember(manualEntries) {
-        manualEntries
+    val visibleManualEntries = remember(manualEntries, visibleBookKeys) {
+        filterManualSheetRecentEntries(manualEntries, visibleBookKeys)
+    }
+    val recentEntries = remember(visibleManualEntries) {
+        visibleManualEntries
             .sortedWith(compareByDescending<com.koodoreader.feature.stats.ManualStatEntry> { it.day }.thenByDescending { it.key })
             .take(25)
     }
@@ -282,7 +335,7 @@ fun ManualStatsSheet(
                             errorText = null
                             saving = true
                             val dayStr = dayIso.toString()
-                            val bookKeyToSave = selectedBookKey
+                            val bookKeyToSave = selectedBookKey?.takeIf { it in visibleBookKeys }
                             val noteClean = noteText.trim().takeIf { it.isNotEmpty() }
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) {
@@ -324,7 +377,7 @@ fun ManualStatsSheet(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = manualEntries.size.toString(),
+                    text = visibleManualEntries.size.toString(),
                     fontSize = 13.sp,
                     color = Reed.secondaryText,
                 )
@@ -496,4 +549,14 @@ private fun ManualBookPickerDialog(
             TextButton(onClick = onDismiss) { Text(t("Cancel")) }
         },
     )
+}
+
+private fun Context.findFragmentActivity(): FragmentActivity? {
+    var current: Context = this
+    while (true) {
+        if (current is FragmentActivity) return current
+        val base = (current as? ContextWrapper)?.baseContext ?: return null
+        if (base === current) return null
+        current = base
+    }
 }

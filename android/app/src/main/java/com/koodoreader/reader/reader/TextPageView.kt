@@ -130,7 +130,9 @@ fun TextPageView(
         val l = ordered.lastOrNull { sel.globalStartOf(it) <= globalOffset } ?: ordered.firstOrNull() ?: return globalOffset
         val local = (globalOffset - sel.globalStartOf(l)).coerceIn(0, l.text.length)
         val b = view.layout.blocks.getOrNull(l.blockIndex) ?: return globalOffset
-        return b.globalStart + l.blockIndex + local
+        // Block cursor start is (sum of prev block lengths) + l.blockIndex (+1 separator per block);
+        // add l.start so non-first lines map to their true block char offset.
+        return b.globalStart + l.blockIndex + l.start + local
     }
 
     fun publishSelection(menuOpen: Boolean) {
@@ -154,6 +156,7 @@ fun TextPageView(
     fun clearSelectionLocal(notify: Boolean = true) {
         val had = sel.hasSelection
         sel.clear()
+        handleDragging = false
         selRev++
         control.selectionText = ""
         control.selectionLocation = null
@@ -289,8 +292,9 @@ fun TextPageView(
             }
         }
 
-        // Round handles drawn in the same Box/local space as the Canvas — exact.
-        if (selVisuals != null && !handleDragging) {
+        // Keep handles mounted while dragging; hiding them would cancel pointerInput
+        // and (in foundation 1.6.8 detectDragGestures) skip onDragEnd, sticking the flag.
+        if (selVisuals != null) {
             val v = selVisuals
             val handleColor = Color(0xFF3E8E5A)
             ReedenSelectionHandle(

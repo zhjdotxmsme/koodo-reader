@@ -11,6 +11,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -189,17 +193,30 @@ private fun LabelledSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
 ) {
+    // Local drag preview keeps the thumb under the finger while the host's
+    // DataStore-backed `updateConfig` round-trips; once released we commit and
+    // fall back to the external `value` again.
+    var dragVal by remember { mutableStateOf<Float?>(null) }
+    val shownValue = (dragVal ?: value).coerceIn(valueRange.start, valueRange.endInclusive)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(text = label, style = MaterialTheme.typography.bodySmall)
-            Text(text = formatValue(value), style = MaterialTheme.typography.bodySmall)
+            Text(text = formatValue(shownValue), style = MaterialTheme.typography.bodySmall)
         }
         Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
+            value = shownValue,
+            onValueChange = {
+                dragVal = it
+                onValueChange(it)
+            },
+            onValueChangeFinished = {
+                val finished = dragVal
+                dragVal = null
+                if (finished != null) onValueChange(finished)
+            },
             valueRange = valueRange,
             modifier = Modifier.padding(horizontal = 4.dp),
         )

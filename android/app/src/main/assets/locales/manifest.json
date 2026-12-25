@@ -14,12 +14,12 @@
   ],
   "source": {
     "en": {
-      "keys": 2799,
-      "sha256": "89e536956c15d001065f4d867bf82f288e1f9d611d28e0106274bfc6f7ea1ecf"
+      "keys": 2804,
+      "sha256": "3a8176e785fde65b69ddda5541b9ba6ea01ccb3d6fce446a28dc462de296b5ff"
     },
     "zh-CN": {
-      "keys": 2819,
-      "sha256": "2352cb84a88424cbb36fe8038c3611bd8f7b2f5752a72bdaa7eaf0e28fd4b495"
+      "keys": 2824,
+      "sha256": "841499efa2beaf7ffc0daeb5a29e3254ac6db4209aaa4f7a2b49cf9a09f5e37d"
     },
     "zh-TW": {
       "keys": 1328,
@@ -58,5 +58,5 @@
       "sha256": "acc77a3cf523593579ffdab1547e86ff8bb1ae71a0423a5c4654f4286bd42c73"
     }
   },
-  "syncedAt": "2026-12-24T04:52:54.899Z"
+  "syncedAt": "2026-12-25T01:59:20.838Z"
 }

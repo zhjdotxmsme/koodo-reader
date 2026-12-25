@@ -127,24 +127,48 @@ object TocMappings {
         return List(n) { 1 }
     }
 
-    private fun chineseNumberOrNull(s: String): Int? {
-        if (s.isEmpty()) return null
-        val tenIdx = s.indexOf('十')
-        if (tenIdx >= 0) {
-            val tensPart = s.substring(0, tenIdx)
-            val onesPart = s.substring(tenIdx + 1)
-            val tensChar = if (tensPart.isEmpty()) null else tensPart.singleOrNull()
-            val tens = if (tensPart.isEmpty()) 1 else (tensChar?.let { CN_DIGITS[it] } ?: return null)
-            val onesChar = if (onesPart.isEmpty()) null else onesPart.singleOrNull()
-            val ones = if (onesPart.isEmpty()) 0 else (onesChar?.let { CN_DIGITS[it] } ?: return null)
-            return tens * 10 + ones
+    /**
+     * Standard Chinese numeral parser for 1..999999 supporting `十/百/千` units,
+     * `零/〇` placeholders and `两`: e.g. `一百` = 100, `第一百零三` = 103,
+     * `一千二百三十四` = 1234, `二十三` = 23, `两千零五` = 2005.
+     */
+    internal fun chineseNumberOrNull(s: String): Int? {
+        val num = s.removePrefix("第")
+        if (num.isEmpty()) return null
+        val hasUnit = num.any { it == '十' || it == '百' || it == '千' }
+        if (!hasUnit) {
+            // Pure digit sequence without units ("二三" -> 23) or single digit.
+            var value = 0L
+            for (ch in num) {
+                val d = CN_DIGITS[ch] ?: return null
+                value = value * 10 + d
+                if (value > 999_999L) return null
+            }
+            return value.toInt()
         }
-        var value = 0
-        for (ch in s) {
-            val d = CN_DIGITS[ch] ?: return null
-            value = value * 10 + d
+        var total = 0L
+        var currentDigit = 0
+        var lastUnit = Int.MAX_VALUE
+        for (ch in num) {
+            val digit = CN_DIGITS[ch]
+            if (digit != null) {
+                currentDigit = digit
+            } else {
+                val unit = when (ch) {
+                    '十' -> 10
+                    '百' -> 100
+                    '千' -> 1000
+                    else -> return null
+                }
+                // Units must strictly descend (e.g. 千百十 rejected).
+                if (unit >= lastUnit) return null
+                lastUnit = unit
+                total += (if (currentDigit == 0) 1L else currentDigit.toLong()) * unit
+                currentDigit = 0
+            }
         }
-        return value
+        total += currentDigit
+        return if (total in 0L..999_999L) total.toInt() else null
     }
 
     private val CN_DIGITS = mapOf(
@@ -153,8 +177,8 @@ object TocMappings {
     )
 
     private val DOTTED_RE = Regex("""^(\d+(?:\.\d+)+)(?=[\s　.、])""")
-    private val CN_SPACE_RE = Regex("""^([一二三四五六七八九十百零〇两]{1,4})[\s　]+\S""")
-    private val CN_PAREN_RE = Regex("""^[（(]([一二三四五六七八九十百零〇0-9]{1,4})[）)]\s*\S""")
+    private val CN_SPACE_RE = Regex("""^([一二三四五六七八九十百千零〇两]{1,6})[\s　]+\S""")
+    private val CN_PAREN_RE = Regex("""^[（(]([一二三四五六七八九十百千零〇两0-9]{1,6})[）)]\s*\S""")
     private val ARAB_PAREN_RE = Regex("""^[（(](\d{1,3})[）)]\s*\S""")
 
     /**

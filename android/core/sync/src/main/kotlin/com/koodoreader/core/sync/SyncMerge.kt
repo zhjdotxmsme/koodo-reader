@@ -124,6 +124,25 @@ object SyncMerge {
         return out
     }
 
+    /**
+     * A row that explicitly records a position reset (no CFI, fraction 0) rather
+     * than an unstamped legacy row. Carries its reset time in [ProgressSnapshot.updatedAt].
+     */
+    fun isPositionReset(row: ProgressSnapshot): Boolean =
+        row.cfi.isNullOrBlank() && (row.fraction ?: 0.0) <= 0.0
+
+    /**
+     * Deterministic per-book winner for push pre-merge (where asking the user
+     * per book would block an upload). Never invents a backwards move without
+     * timestamp proof: falls back to keeping local on unresolved conflicts.
+     */
+    fun chooseProgressWinner(local: ProgressSnapshot, remote: ProgressSnapshot): ProgressSnapshot =
+        when (decide(local, remote)) {
+            Decision.TAKE_REMOTE -> remote
+            Decision.KEEP_LOCAL -> local
+            Decision.CONFLICT -> local
+        }
+
     private fun decide(local: ProgressSnapshot, remote: ProgressSnapshot): Decision {
         val localFraction = (local.fraction ?: 0.0).coerceIn(0.0, 1.0)
         val remoteFraction = (remote.fraction ?: 0.0).coerceIn(0.0, 1.0)
@@ -136,6 +155,18 @@ object SyncMerge {
 
         val localAt = local.updatedAt
         val remoteAt = remote.updatedAt
+        // Position-reset protection: a reset is an explicit user action stamped
+        // at reset time. An unstamped (legacy) remote row — or an older stamped
+        // one — cannot prove it was written after the reset, so it must not pull
+        // the reader back to 99%. Once the peer genuinely reads again at a newer
+        // timestamp, the normal timestamp rule below applies it.
+        if (isPositionReset(local) && localAt != null) {
+            if (remoteAt == null || localAt > remoteAt) return Decision.KEEP_LOCAL
+        }
+        if (isPositionReset(remote) && remoteAt != null && localAt == null) {
+            return Decision.TAKE_REMOTE
+        }
+
         if (localAt != null && remoteAt != null) {
             return when {
                 remoteAt > localAt -> Decision.TAKE_REMOTE

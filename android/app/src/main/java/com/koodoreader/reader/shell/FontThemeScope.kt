@@ -63,4 +63,34 @@ object FontThemeScope {
             features.edit().putString(ReaderFeatureCodec.KEY_FONT, recorded).apply()
         }
     }
+
+    /**
+     * Applies an explicit reader-page theme pick from Settings → Appearance with
+     * `fontScopedToTheme` (D-LAY-07) ordering preserved:
+     *
+     *  1. record/clear custom background and record the current font while the prefs
+     *     still point at the **outgoing** theme (`KEY_READER_THEME` and
+     *     `readerThemeFollowsApp` untouched), so neither the explicit
+     *     [recordFont] call nor `featurePrefs.save`'s internal hook writes the old
+     *     font into the incoming theme's bucket;
+     *  2. flip `readerThemeFollowsApp` off and write the new `readerThemeKind`;
+     *  3. restore the picked theme's remembered font (writes `KEY_FONT` directly,
+     *     so it never re-triggers [recordFont]).
+     */
+    fun selectExplicitTheme(context: Context, kind: ThemeKind) {
+        val prefs = ShellAppearancePrefs(context)
+        try {
+            val featurePrefs = ReaderFeaturePrefs(context)
+            val features = featurePrefs.load()
+            if (features.customBackgroundArgb != null) {
+                featurePrefs.save(features.copy(customBackgroundArgb = null))
+            }
+            recordFont(context, features.fontKey)
+            prefs.readerThemeFollowsApp = false
+            prefs.readerThemeKind = kind
+        } finally {
+            prefs.close()
+        }
+        restoreForTheme(context, kind)
+    }
 }

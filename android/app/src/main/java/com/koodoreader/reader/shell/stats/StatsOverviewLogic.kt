@@ -1,6 +1,7 @@
 package com.koodoreader.reader.shell.stats
 
 import com.koodoreader.core.data.entity.BookEntity
+import com.koodoreader.core.data.entity.WordEntity
 import com.koodoreader.feature.stats.IsoDay
 import com.koodoreader.feature.stats.ManualStatEntry
 import com.koodoreader.feature.stats.ReadingSession
@@ -172,6 +173,30 @@ fun splitNumberAndUnitSpans(text: String): List<Pair<String, Boolean>> {
 
 // ── Period metric aggregates (current & previous use identical rules) ───────
 
+/**
+ * Canonical "effective reading sessions" filter shared by the stats overview,
+ * period slice, annual report, goal records, badge input and Home aggregates.
+ *
+ * A session shorter than [minSessionSeconds] is excluded as a whole (both its
+ * seconds and its words), so no surface counts a short session's words while
+ * dropping its duration. Manual entries are NOT filtered by minimum duration
+ * (words-only backfills have `seconds == 0`).
+ */
+internal fun effectiveSessionsForStats(
+    sessions: List<ReadingSession> = emptyList(),
+    minSessionSeconds: Long = 0L,
+): List<ReadingSession> =
+    if (minSessionSeconds <= 0L) sessions else sessions.filter { it.seconds >= minSessionSeconds }
+
+/** Active reading days = local days with merged seconds > 0 OR merged words > 0. */
+internal fun statsActiveDayCount(
+    secondsByDay: Map<Long, Long> = emptyMap(),
+    wordsByDay: Map<Long, Long> = emptyMap(),
+): Int =
+    (secondsByDay.keys + wordsByDay.keys).count { day ->
+        (secondsByDay[day] ?: 0L) > 0L || (wordsByDay[day] ?: 0L) > 0L
+    }
+
 data class OverviewPeriodTotals(
     val totalSeconds: Long,
     val totalWords: Long,
@@ -197,7 +222,8 @@ private fun manualEntryEpochDay(entry: ManualStatEntry): Long? =
  * - hidden books (trashed/private) and sessions below [minSessionSeconds] are excluded;
  * - a day counts as an active reading day when merged seconds OR words > 0, so
  *   words-only manual backfills count as reading days;
- * - reading speed is `words / effectiveMinutes` rounded to whole words/minute;
+ * - reading speed is `words / word-recording minutes` rounded to whole words/minute
+ *   (durations from entries with `words == 0` do not dilute speed; `0` when unavailable);
  * - [noteEpochDays] are pre-filtered epoch days of notes (non-hidden thoughts).
  */
 fun computeOverviewPeriodTotals(
@@ -208,8 +234,8 @@ fun computeOverviewPeriodTotals(
     sessions: List<ReadingSession>,
     manualEntries: List<ManualStatEntry>,
     hiddenBookKeys: Set<String>,
-    minSessionSeconds: Int,
-    averageByReadingDays: Boolean,
+    minSessionSeconds: Int = 0,
+    averageByReadingDays: Boolean = false,
     finishedAtByKey: Map<String, Long>,
     activeBookKeys: Collection<String>,
     noteEpochDays: List<Long>,
@@ -219,16 +245,22 @@ fun computeOverviewPeriodTotals(
     val secByDay = HashMap<Long, Long>()
     val wordByDay = HashMap<Long, Long>()
     val touched = HashSet<String>()
+    var timedWordsSeconds = 0L
 
-    for (s in sessions) {
-        if (s.bookKey in hiddenBookKeys) continue
-        if (minSessionSeconds > 0 && s.seconds < minSessionSeconds) continue
+    // Same effective-session rule as computeStatsPeriodSlice: short sessions are
+    // excluded as a whole (seconds AND words together), never split apart.
+    val countedSessions = effectiveSessionsForStats(
+        sessions.filter { it.bookKey !in hiddenBookKeys },
+        minSessionSeconds.toLong(),
+    )
+    for (s in countedSessions) {
         val ep = s.day.epochDay
         if (!inPeriod(ep)) continue
         val sec = s.seconds.coerceAtLeast(0L)
         val w = s.words.coerceAtLeast(0L)
         secByDay[ep] = (secByDay[ep] ?: 0L) + sec
         wordByDay[ep] = (wordByDay[ep] ?: 0L) + w
+        if (w > 0L && sec > 0L) timedWordsSeconds += sec
         if (s.bookKey.isNotBlank() && (sec > 0L || w > 0L)) touched.add(s.bookKey)
     }
     for (e in manualEntries) {
@@ -239,15 +271,14 @@ fun computeOverviewPeriodTotals(
         val w = e.words.coerceAtLeast(0L)
         secByDay[ep] = (secByDay[ep] ?: 0L) + sec
         wordByDay[ep] = (wordByDay[ep] ?: 0L) + w
+        if (w > 0L && sec > 0L) timedWordsSeconds += sec
         val bk = e.bookKey
         if (!bk.isNullOrBlank() && (sec > 0L || w > 0L)) touched.add(bk)
     }
 
     val totalSeconds = secByDay.values.sum()
     val totalWords = wordByDay.values.sum()
-    val activeDays = secByDay.keys.count { ep ->
-        (secByDay[ep] ?: 0L) > 0L || (wordByDay[ep] ?: 0L) > 0L
-    }
+    val activeDays = statsActiveDayCount(secByDay, wordByDay)
     val effectiveEnd = minOf(endEpoch, todayEpochDay)
     val calendarDays = (effectiveEnd - startEpoch + 1L).coerceAtLeast(1L)
     val avgDenominator = if (averageByReadingDays) activeDays.coerceAtLeast(1).toLong() else calendarDays
@@ -269,10 +300,13 @@ fun computeOverviewPeriodTotals(
     }
 
     val notesAdded = noteEpochDays.count { inPeriod(it) }
-    val wordsPerMinute = if (totalSeconds <= 0L || totalWords <= 0L) {
+    // Speed denominator only includes time from entries that actually recorded
+    // words; words=0 timer-only sessions must not dilute reading speed. Total
+    // reading duration (totalSeconds) still keeps all counted durations.
+    val wordsPerMinute = if (totalWords <= 0L || timedWordsSeconds <= 0L) {
         0L
     } else {
-        Math.round(totalWords.toDouble() * 60.0 / totalSeconds.toDouble())
+        Math.round(totalWords.toDouble() * 60.0 / timedWordsSeconds.toDouble())
     }
 
     return OverviewPeriodTotals(
@@ -323,3 +357,66 @@ fun previousAdjacentRange(
     val r = StatsPeriods.range(period, today, offset - 1, earliest)
     return Pair(r.start, r.end)
 }
+
+// ── Shared privacy & honesty helpers (pure JVM) ─────────────────────────────
+
+/**
+ * Saved words counted toward badges/cards: words bound to a hidden (private or
+ * trashed) book are excluded; dictionary words with `bookKey == null` remain.
+ */
+fun countVisibleSavedWords(
+    words: List<WordEntity> = emptyList(),
+    hiddenBookKeys: Set<String> = emptySet(),
+): Int =
+    words.count { it.bookKey == null || it.bookKey !in hiddenBookKeys }
+
+/**
+ * Books selectable in the manual backfill sheet. Private books require BOTH the
+ * shelf intent switch [showPrivate] and an unlocked session [gateUnlocked].
+ * Trashed books are never selectable.
+ */
+fun filterManualSheetVisibleBooks(
+    books: List<BookEntity> = emptyList(),
+    trashedKeys: Set<String> = emptySet(),
+    showPrivate: Boolean = false,
+    gateUnlocked: Boolean = false,
+): List<BookEntity> {
+    val canShowPrivate = showPrivate && gateUnlocked
+    return books
+        .filter { it.key !in trashedKeys && (!it.isPrivate || canShowPrivate) }
+        .sortedBy { it.name.orEmpty() }
+}
+
+/**
+ * Recent manual entries shown in the backfill sheet. Entries tied to books that
+ * are not currently visible (private while locked/switched off, trashed, or
+ * deleted) are omitted so neither their title nor their note leaks.
+ */
+fun filterManualSheetRecentEntries(
+    entries: List<ManualStatEntry> = emptyList(),
+    visibleBookKeys: Set<String> = emptySet(),
+): List<ManualStatEntry> =
+    entries.filter { it.bookKey == null || it.bookKey in visibleBookKeys }
+
+/** Cover "Nth year as a reader" relative to the [selectedYear] being viewed. */
+fun annualReaderYearCount(selectedYear: Int = 0, sinceYear: Int = 0): Int =
+    (selectedYear - sinceYear + 1).coerceAtLeast(1)
+
+/**
+ * Timeline word count + whether it is estimated from book character count ×
+ * progress because no measured words have been recorded yet.
+ */
+fun timelineWordsWithEstimate(
+    recordedWords: Long = 0L,
+    totalChars: Int? = null,
+    fraction: Double = 0.0,
+): Pair<Long, Boolean> {
+    if (recordedWords > 0L) return recordedWords to false
+    val chars = totalChars ?: 0
+    val est = if (chars > 0) (chars * fraction.coerceIn(0.0, 1.0)).toLong() else 0L
+    return est to (est > 0L)
+}
+
+/** Formats a timeline word value with a cross-language `~` prefix when estimated. */
+fun formatTimelineWordsValue(words: Long = 0L, estimated: Boolean = false, compactText: String = ""): String =
+    (if (estimated && words > 0L) "~" else "") + compactText

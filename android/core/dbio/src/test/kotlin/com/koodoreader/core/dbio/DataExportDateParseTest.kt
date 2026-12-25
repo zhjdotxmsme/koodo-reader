@@ -12,11 +12,49 @@ import org.junit.jupiter.api.Test
 class DataExportDateParseTest {
 
     @Test
-    fun `plain yyyy-MM-dd parses to UTC midnight and round-trips`() {
+    fun `plain yyyy-MM-dd parses to UTC midnight`() {
         val date = DataExport.parseDate("2026-12-22")
         assertNotNull(date)
         assertEquals(utcMillis(2026, 12, 22), date!!.time)
-        assertTrue(encodeJsonDate(date).contains("\"date\":\"2026-12-22\""))
+    }
+
+    @Test
+    fun `date with timezone suffix and no seconds parses`() {
+        val cases = listOf(
+            "2025-08-09T07:05Z",
+            "2025-08-09T07:05z",
+            "2025-08-09T07:05+08:00",
+            "2025-08-09T07:05-04:00",
+            "2025-08-09T07:05-0400",
+            "2025-08-09T07:05:30+08:00",
+            "2025-08-09T07:05:30.123Z",
+            "2025-08-09 07:05 Z",
+        )
+        for (raw in cases) {
+            val parsed = DataExport.parseDate(raw)
+            assertNotNull(parsed, "expected date for $raw")
+            assertEquals(utcMillis(2025, 8, 9), parsed!!.time, "unexpected UTC day for $raw")
+        }
+        assertNull(DataExport.parseDate("2025-08-09T25:05Z"))
+    }
+
+    @Test
+    fun `formatLocalDate formats instants in default local calendar day`() {
+        val original = TimeZone.getDefault()
+        try {
+            // 2025-08-08T20:30:00Z
+            val instant = 1_754_685_000_000L
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT+08:00"))
+            assertEquals("2025-08-09", DataExport.formatLocalDate(Date(instant)))
+            val parsed = DataExport.parseDate(instant.toString())
+            assertEquals(Date(instant), parsed)
+            assertEquals("2025-08-09", DataExport.formatLocalDate(parsed!!))
+
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT-05:00"))
+            assertEquals("2025-08-08", DataExport.formatLocalDate(Date(instant)))
+        } finally {
+            TimeZone.setDefault(original)
+        }
     }
 
     @Test
@@ -103,6 +141,14 @@ class DataExportDateParseTest {
             date = date,
             exportType = DataExport.ExportType.NOTE,
         )
-        return DataExport.encode(listOf(row), DataExport.Format.JSON)
+        // NoteRow.date is a Date (instant); pin default TZ to UTC to check round-trip
+        // of the UTC-midnight value returned by parseDate, restoring TZ afterwards.
+        val prev = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        try {
+            return DataExport.encode(listOf(row), DataExport.Format.JSON)
+        } finally {
+            TimeZone.setDefault(prev)
+        }
     }
 }

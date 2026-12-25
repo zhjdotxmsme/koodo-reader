@@ -132,6 +132,8 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         db,
                         progressPrefs,
                         ReaderFeatureCodec.toMap(featureState),
+                        trashedKeys = LibraryPrefs(getApplication()).trashed(),
+                        tombstoneStore = SyncTombstoneStore.get(getApplication()),
                     )
                     var bytes = SyncSnapshotBuilder.encode(snapshot)
                     if (settings.encryptBeforeUpload) {
@@ -200,7 +202,10 @@ class BackupViewModel(app: Application) : AndroidViewModel(app) {
                         remote = snapshot.progress,
                     )
                     if (plan.isClean) {
-                        SyncSnapshotBuilder.apply(db, snapshot, progressPrefs, plan.applyRemote)
+                        SyncSnapshotBuilder.apply(
+                            db, snapshot, progressPrefs, plan.applyRemote,
+                            tombstoneStore = SyncTombstoneStore.get(getApplication()),
+                        )
                             .let {
                                 // 合并是只增不减的（apply 语义），更新健康基线。
                                 syncPrefs.lastHealthyCounts = currentCounts

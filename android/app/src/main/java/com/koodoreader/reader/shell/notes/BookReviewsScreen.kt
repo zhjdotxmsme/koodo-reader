@@ -113,6 +113,7 @@ fun BookReviewsScreen(
     val noShareMsg = t("No notes to share")
     val shareErrorMsg = t("Share failed")
     val reviewSaveFailedMsg = t("Failed to save review")
+    val reviewTagLabel = t("Book review")
 
     fun openReviewEditorForBook(key: String, knownTitle: String? = null) {
         scope.launch {
@@ -187,7 +188,11 @@ fun BookReviewsScreen(
                                         if (filteredReviews.isEmpty()) {
                                             toast(context, noShareMsg)
                                         } else {
-                                            val body = notesToMarkdown(filteredReviews, state.titles)
+                                            val body = notesToMarkdown(
+                                                filteredReviews,
+                                                state.titles,
+                                                reviewTagLabel = reviewTagLabel,
+                                            )
                                             scope.launch {
                                                 writeAndShareCacheText(context, "my-reviews.md", body, shareErrorMsg)
                                             }
@@ -439,7 +444,14 @@ fun BookReviewsScreen(
                 onDismiss = { editingItem = null },
                 onSave = { stars, reviewText ->
                     scope.launch {
-                        val ok = saveBookReview(context, item.bookKey, stars, reviewText, orgStore)
+                        val ok = saveBookReview(
+                            context,
+                            item.bookKey,
+                            stars,
+                            reviewText,
+                            orgStore,
+                            reviewRowKey = item.key,
+                        )
                         if (ok) {
                             editingItem = null
                         } else {
@@ -460,7 +472,10 @@ fun BookReviewsScreen(
     tagEditingItem?.let { item ->
         if (item.kind != AnnotationKind.BOOKMARK) {
             val bookTags = remember(state.items, item.bookKey) {
-                state.items.filter { it.bookKey == item.bookKey }.flatMap { it.tags }.distinct()
+                state.items.filter { it.bookKey == item.bookKey }
+                    .flatMap { it.tags }
+                    .filter { it != BOOK_REVIEW_TAG }
+                    .distinct()
             }
             NoteTagEditSheet(
                 item = item,

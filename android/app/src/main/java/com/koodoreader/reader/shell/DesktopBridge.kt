@@ -23,7 +23,6 @@ import com.koodoreader.engine.annotate.asString
 import com.koodoreader.engine.annotate.parseJson
 import com.koodoreader.engine.annotate.toJsonString
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -90,10 +89,17 @@ object DesktopBridge {
             // Bundled book files land at <booksDir>/<key>.<ext>; this map lets
             // the books rows' `path` be REWRITTEN to the local copy so the
             // imported books open natively (desktop rows carry desktop paths).
-            val localBookFiles = bundle.bookFiles.associate { bf ->
-                val dot = bf.name.lastIndexOf('.')
-                val key = if (dot > 0) bf.name.substring(0, dot) else bf.name
-                key to File(booksDir, sanitize(bf.name))
+            val localBookFiles = LinkedHashMap<String, File>()
+            val destToEntry = LinkedHashMap<String, String>()
+            for (bf in bundle.bookFiles) {
+                val safeName = runCatching { sanitize(bf.name) }.getOrNull()
+                if (safeName == null) {
+                    failures.add("book ${bf.name}: unsafe book file name")
+                    continue
+                }
+                val dest = File(booksDir, safeName)
+                localBookFiles[bookKeyFromBundledName(safeName)] = dest
+                destToEntry[dest.absolutePath] = bf.name
             }
             for (ts in bundle.tables) {
                 val imported = importTable(ts, db, localBookFiles, failures)
@@ -108,14 +114,14 @@ object DesktopBridge {
                 val ok = runCatching { writeCover(coverDir, c.name, bytes) }
                 if (ok.isFailure) failures.add("cover ${c.name}: ${ok.exceptionOrNull()}") else coverCount++
             }
-            for ((key, dest) in localBookFiles) {
-                val bf = bundle.bookFiles.firstOrNull { sanitize(it.name) == dest.name } ?: continue
+            for ((_, dest) in localBookFiles) {
+                val entryName = destToEntry[dest.absolutePath] ?: continue
                 val ok = runCatching {
                     dest.parentFile?.mkdirs()
-                    java.io.FileOutputStream(dest).use { bundle.bookStream(bf.name, it) }
+                    java.io.FileOutputStream(dest).use { bundle.bookStream(entryName, it) }
                 }
                 if (ok.isFailure) {
-                    failures.add("book ${bf.name}: ${ok.exceptionOrNull()}")
+                    failures.add("book $entryName: ${ok.exceptionOrNull()}")
                 } else {
                     bookCount++
                 }
@@ -152,16 +158,55 @@ object DesktopBridge {
         androidPrefsJson: String = "",
     ): ExportReport = withContext(Dispatchers.IO) {
         outDir.mkdirs()
+        val allBooks = db.bookDao().observeAll().first()
+        // Private books (and their .enc ciphertexts, covers and annotations) are
+        // device-local: their Keystore key never leaves this device, so exporting
+        // them into a cross-device/desktop backup would leak metadata and ship
+        // undecryptable ciphertext. Exclude them from the full desktop backup.
+        val privateKeys = db.bookDao().privateKeys().toSet() +
+            allBooks.filter { it.isPrivate }.map { it.key }
+        val privateBooks = allBooks.filter { it.isPrivate || it.key in privateKeys }
+
+        val privateBookPaths = HashSet<String>()
+        for (pb in privateBooks) {
+            pb.path?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { File(raw).canonicalPath }.onSuccess(privateBookPaths::add)
+            }
+            booksDir?.let { dir ->
+                pb.path?.takeIf { it.isNotBlank() }?.let { raw ->
+                    runCatching { File(dir, raw).canonicalPath }.onSuccess(privateBookPaths::add)
+                }
+                ReaderFiles.resolveBookFile(dir, pb.key, pb.format, pb.path)?.let { f ->
+                    runCatching { f.canonicalPath }.onSuccess(privateBookPaths::add)
+                }
+            }
+        }
+        val privateCoverPaths = HashSet<String>()
+        for (pb in privateBooks) {
+            val raw = pb.cover?.takeIf { it.isNotBlank() } ?: continue
+            listOf(File(raw), File(coverDir, raw), File(coverDir, File(raw).name)).forEach { f ->
+                runCatching { f.canonicalPath }.onSuccess(privateCoverPaths::add)
+            }
+        }
+
         val tables: Map<String, List<Row>> = mapOf(
-            "books" to db.bookDao().observeAll().first().map { rowOf(it) },
-            "notes" to db.noteDao().observeAll().first().map { noteToDesktopRow(it) },
-            "bookmarks" to db.bookmarkDao().observeAll().first().map { bookmarkToDesktopRow(it) },
+            "books" to allBooks.filterNot { it.key in privateKeys }.map { rowOf(it) },
+            "notes" to db.noteDao().observeAll().first()
+                .filterNot { it.bookKey.orEmpty() in privateKeys }.map { noteToDesktopRow(it) },
+            "bookmarks" to db.bookmarkDao().observeAll().first()
+                .filterNot { it.bookKey.orEmpty() in privateKeys }.map { bookmarkToDesktopRow(it) },
             "plugins" to db.pluginDao().getAll().map { rowOf(it) },
-            "words" to db.wordDao().observeAll().first().map { rowOf(it) },
+            "words" to db.wordDao().observeAll().first()
+                .filterNot { it.bookKey.orEmpty() in privateKeys }.map { rowOf(it) },
         )
         val covers = coverDir.listFiles()
             .orEmpty()
             .filter { it.isFile }
+            .filter { f ->
+                val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                canon !in privateCoverPaths &&
+                    privateKeys.none { pk -> f.name == pk || f.name.startsWith("$pk.") }
+            }
             .map { CoverRef.of(it) } // streamed, not held in memory
         // P7: bundle book files when the device has them — the desktop restore
         // expects `book/<key>.<ext>` entries so imported rows' `path` resolves
@@ -169,6 +214,15 @@ object DesktopBridge {
         val bookFiles: List<BookRef> = booksDir?.listFiles()
             .orEmpty()
             .filter { it.isFile }
+            .filter { f ->
+                val canon = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                !f.name.endsWith(BookCipher.SUFFIX, ignoreCase = true) &&
+                    !BookCipher.isEncrypted(f) &&
+                    !f.name.endsWith(".tmp") &&
+                    !f.name.endsWith(".part") &&
+                    canon !in privateBookPaths &&
+                    privateKeys.none { pk -> f.name.startsWith("$pk.") }
+            }
             .map { BookRef.of(it) }
             ?: emptyList()
         // Desktop naming (backup.ts): KoodoReader-Backup-y-m-d-<epoch>.zip
@@ -197,13 +251,19 @@ object DesktopBridge {
         return try {
             when (ts.table) {
                 "books" -> {
-                    // Bundled book files win over desktop-absolute paths.
-                    val rows = ts.rows.map { row ->
-                        rowOfBook(row).withLocalPath(localBookFiles[str(row, "key")]?.absolutePath)
+                    // Bundled book files win over desktop-absolute paths; Android-only
+                    // columns (isPrivate, totalChars/totalChapters, createdAt) survive.
+                    val imported = ts.rows.map { row ->
+                        val localPath = str(row, "key")?.let { localBookFiles[it]?.absolutePath }
+                        rowOfBook(row).withLocalPath(localPath)
                     }
                     var n = 0
                     db.withTransaction {
-                        for (chunk in rows.chunked(BATCH)) { db.bookDao().upsertAll(chunk); n += chunk.size }
+                        val merged = ArrayList<BookEntity>(imported.size)
+                        for (b in imported) {
+                            merged.add(mergeImportedBook(b, db.bookDao().getByKey(b.key)))
+                        }
+                        for (chunk in merged.chunked(BATCH)) { db.bookDao().upsertAll(chunk); n += chunk.size }
                     }
                     n
                 }
@@ -255,6 +315,28 @@ object DesktopBridge {
     /** Point the row at the locally copied book file when the bundle carried one. */
     private fun BookEntity.withLocalPath(localPath: String?): BookEntity =
         if (localPath != null) copy(path = localPath) else this
+
+    /**
+     * Merge a desktop `books` row into Room without clobbering Android-only local
+     * fields (`isPrivate`, measured stats, `createdAt`) or pointing a private book
+     * away from its local encrypted file.
+     */
+    internal fun mergeImportedBook(imported: BookEntity, existing: BookEntity?): BookEntity {
+        if (existing == null) return imported
+        val existingPath = existing.path
+        return imported.copy(
+            isPrivate = existing.isPrivate,
+            totalChars = existing.totalChars ?: imported.totalChars,
+            totalChapters = existing.totalChapters ?: imported.totalChapters,
+            createdAt = existing.createdAt ?: imported.createdAt,
+            path = when {
+                !existing.isPrivate -> imported.path
+                imported.path?.endsWith(BookCipher.SUFFIX) == true -> imported.path
+                existingPath != null && File(existingPath).isFile -> existingPath
+                else -> imported.path
+            },
+        )
+    }
 
     private fun rowOfBook(r: Row) = BookEntity(
         key = requireNotNull(str(r, "key")) { "books row without key" },
@@ -386,6 +468,14 @@ object DesktopBridge {
             createdAt = resolvedDate.time,
         )
         val entries = LinkedHashMap<String, JsonValue>(AnnotationCodec.toNoteRecord(annotation).entries)
+        // Desktop export.ts does item.color.split("-") -> `styleType-#RRGGBB`;
+        // bare hex would split to color=undefined on desktop export/import.
+        val styleType = if (n.color != null && n.color !in 1L..8L) {
+            DataExport.splitColor(n.color).first.ifBlank { "background" }
+        } else {
+            "background"
+        }
+        entries["color"] = JsonValue.of("$styleType-${annotation.color.hex}")
         entries["date"] = desktopDateObject(n.date, n.key, nowMillis)
         val row = LinkedHashMap<String, Any?>(entries.size)
         for ((k, v) in entries) row[k] = v.toSqliteValue()
@@ -453,6 +543,8 @@ object DesktopBridge {
             tag = parseTag(n.tag),
             date = parsedDate,
             exportType = if (isHighlight) DataExport.ExportType.HIGHLIGHT else DataExport.ExportType.NOTE,
+            cfi = noteToDesktopRow(n, nowMillis = parsedDate.time)["cfi"] as? String,
+            range = n.range,
         )
     }
 
@@ -484,10 +576,35 @@ object DesktopBridge {
         rawDate: String?,
         key: String,
         nowMillis: Long = System.currentTimeMillis(),
-    ): Date =
-        rawDate?.let { DataExport.parseDate(it) }
-            ?: key.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { Date(it) }
+    ): Date {
+        val raw = rawDate?.trim().orEmpty()
+        if (raw.isNotEmpty()) {
+            // Epoch strings stay exact instants; pure calendar-date strings become
+            // LOCAL midnight of that same calendar day so local formatters keep day.
+            localMidnightOfCalendarDay(raw)?.let { return it }
+            DataExport.parseDate(raw)?.let { return it }
+        }
+        return key.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { Date(it) }
             ?: Date(nowMillis)
+    }
+
+    /** Local-midnight [Date] for a calendar-date string (never epoch strings). */
+    private fun localMidnightOfCalendarDay(raw: String): Date? {
+        val trimmed = raw.trim().removePrefix("\uFEFF").trim()
+        if (trimmed.toLongOrNull() != null) return null
+        val utc = DataExport.parseDate(trimmed) ?: return null
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US).apply { time = utc }
+        val y = utcCal.get(Calendar.YEAR)
+        val m = utcCal.get(Calendar.MONTH)
+        val d = utcCal.get(Calendar.DAY_OF_MONTH)
+        val localCal = Calendar.getInstance(TimeZone.getDefault(), Locale.US).apply {
+            isLenient = false
+            clear()
+            set(y, m, d, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return runCatching { localCal.time }.getOrNull()
+    }
 
     /**
      * `DataExport.splitColor` unpacks `0xSTTT....` packed integers (style byte
@@ -532,7 +649,7 @@ object DesktopBridge {
     }
 
     private fun desktopDateObject(rawDate: String?, key: String, nowMillis: Long): JsonValue.JsonObject {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+        val cal = Calendar.getInstance(TimeZone.getDefault(), Locale.US)
         cal.time = resolveExportDate(rawDate, key, nowMillis)
         return JsonValue.JsonObject(
             "year" to JsonValue.of(cal.get(Calendar.YEAR)),
@@ -541,15 +658,14 @@ object DesktopBridge {
         )
     }
 
-    /** Room `NoteEntity.date` normalization: `yyyy-MM-dd` (UTC), or null when unknown. */
+    /** Room `NoteEntity.date` normalization: local-calendar `yyyy-MM-dd`, or null when unknown. */
     private fun normalizeIsoDate(rawDate: Any?, key: String): String? {
-        val rawString = rawDate as? String ?: rawDate?.toString()
-        val parsed = rawString?.let { DataExport.parseDate(it) }
-            ?: key.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { Date(it) }
+        val rawString = (rawDate as? String ?: rawDate?.toString())?.takeIf { it.isNotBlank() }
+        val parsed = rawString?.let {
+            localMidnightOfCalendarDay(it) ?: DataExport.parseDate(it)
+        } ?: key.toLongOrNull()?.takeIf { it > 100_000_000_000L }?.let { Date(it) }
             ?: return null
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        fmt.timeZone = TimeZone.getTimeZone("UTC")
-        return fmt.format(parsed)
+        return DataExport.formatLocalDate(parsed)
     }
 
     /**
@@ -697,6 +813,7 @@ object DesktopBridge {
             val noteRows = mutableListOf<NoteEntity>()
             val wordRows = mutableListOf<WordEntity>()
             fresh.forEach { d ->
+                if (d.raw["key"].isNullOrBlank()) return@forEach
                 when (d.exportType) {
                     DataImport.ExportType.NOTE,
                     DataImport.ExportType.HIGHLIGHT -> noteRows.add(noteFromImport(d))
@@ -714,20 +831,33 @@ object DesktopBridge {
         return inserted
     }
 
-    private fun noteFromImport(d: DataImport.DecodedRow): NoteEntity = NoteEntity(
-        key = d.raw["key"].orEmpty(),
-        bookKey = d.raw["bookKey"].orEmpty().ifBlank { null },
-        date = d.raw["date"]?.takeIf { it.isNotEmpty() },
-        chapter = d.raw["chapter"]?.takeIf { it.isNotEmpty() },
-        chapterIndex = d.raw["chapterIndex"]?.toLongOrNull(),
-        text = d.raw["text"]?.takeIf { it.isNotEmpty() },
-        cfi = d.raw["cfi"]?.takeIf { it.isNotEmpty() },
-        range = d.raw["range"]?.takeIf { it.isNotEmpty() },
-        notes = d.raw["notes"]?.takeIf { it.isNotEmpty() },
-        percentage = d.raw["percentage"]?.takeIf { it.isNotEmpty() },
-        color = d.raw["color"]?.takeIf { it.isNotBlank() }?.let { parseColorToCode(it) },
-        tag = serializeTag(d.raw["tag"]),
-    )
+    /**
+     * Decode a CSV/JSON import row through the SAME pipeline as desktop `.db`
+     * rows ([noteFromDesktopRow] -> [AnnotationCodec.fromNoteRecord]), so a
+     * `cfi` column holding desktop `recordLocation` JSON (`{"cfi":...,"cfiEnd":...}`)
+     * and a bare `epubcfi(...)` both become canonical bare/range Room CFIs.
+     */
+    internal fun noteFromImport(d: DataImport.DecodedRow): NoteEntity {
+        val row = HashMap<String, Any?>()
+        d.raw.forEach { (k, v) -> row[k] = v }
+        fun opt(key: String) {
+            val v = d.raw[key]
+            row[key] = if (v.isNullOrBlank()) null else v
+        }
+        opt("chapter"); opt("text"); opt("notes"); opt("percentage"); opt("range")
+        row["bookKey"] = d.raw["bookKey"].orEmpty().ifBlank { null }
+        row["chapterIndex"] = d.raw["chapterIndex"]?.trim()?.toLongOrNull() ?: 0L
+        row["date"] = d.raw["date"]?.takeIf { it.isNotBlank() }
+        row["tag"] = d.raw["tag"]?.takeIf { it.isNotBlank() }
+        val rawColor = d.raw["color"]?.trim()
+        val styleType = d.raw["styleType"]?.trim().orEmpty()
+        row["color"] = when {
+            rawColor.isNullOrEmpty() -> "background-#FEF3CD"
+            styleType.isNotEmpty() && !rawColor.contains('-') -> "$styleType-$rawColor"
+            else -> rawColor
+        }
+        return noteFromDesktopRow(row)
+    }
 
     private fun wordFromImport(d: DataImport.DecodedRow): WordEntity = WordEntity(
         key = d.raw["key"].orEmpty(),
@@ -737,15 +867,6 @@ object DesktopBridge {
         sentence = d.raw["sentence"]?.takeIf { it.isNotEmpty() },
         chapter = d.raw["chapter"]?.takeIf { it.isNotEmpty() },
     )
-
-    /** JSON-array-tag the desktop stores; we mirror that exactly so the
-     *  next export preserves the literal shape. */
-    private fun serializeTag(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val parts = parseTag(raw)
-        if (parts.isEmpty()) return null
-        return toJsonString(JsonValue.stringArray(parts))
-    }
 
     // ---------------------------------------------------------------- utils
 
@@ -758,6 +879,13 @@ object DesktopBridge {
         val dest = File(coverDir, name)
         java.io.FileOutputStream(dest).use { it.write(bytes) }
         return dest
+    }
+
+    /** Map bundled `book/<key>.<ext>` or `<key>.epub.enc` names back to the book key. */
+    internal fun bookKeyFromBundledName(name: String): String {
+        val base = name.removeSuffix(BookCipher.SUFFIX)
+        val dot = base.lastIndexOf('.')
+        return if (dot > 0) base.substring(0, dot) else base
     }
 
     private fun sanitize(name: String): String {

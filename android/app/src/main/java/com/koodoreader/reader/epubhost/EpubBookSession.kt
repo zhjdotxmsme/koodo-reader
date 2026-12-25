@@ -26,6 +26,7 @@ class EpubBookSession private constructor(
     private val layoutOptions: PaginatorOptions,
     private val chapterDescriptors: List<ChapterDesc>,
     private val loadedChapters: MutableList<PagedDocumentSession.Chapter>,
+    private val disableAuthorCss: Boolean = false,
 ) : ReaderSession {
 
     private var layoutGeneration: Int = 0
@@ -139,7 +140,7 @@ class EpubBookSession private constructor(
     }
 
     private fun loadChapter(desc: ChapterDesc): PagedDocumentSession.Chapter {
-        val item = loader.load(desc.id)
+        val item = loader.load(desc.id, disableAuthorCss)
         return PagedDocumentSession.Chapter(
             index = item.index,
             label = desc.title ?: item.href.substringAfterLast('/'),
@@ -169,6 +170,7 @@ class EpubBookSession private constructor(
             measurer: TextMeasurer,
             options: PaginatorOptions = PaginatorOptions(),
             chapterLimit: Int? = null,
+            disableAuthorCss: Boolean = false,
         ): EpubBookSession {
             val loader = EpubChapterLoader.open(file)
             return try {
@@ -176,7 +178,7 @@ class EpubBookSession private constructor(
                 val take = chapterLimit?.coerceIn(1, descriptors.size) ?: descriptors.size
                 val chapters = ArrayList<PagedDocumentSession.Chapter>(take)
                 for (i in 0 until take) {
-                    val item = loader.load(descriptors[i].id)
+                    val item = loader.load(descriptors[i].id, disableAuthorCss)
                     chapters.add(
                         PagedDocumentSession.Chapter(
                             index = item.index,
@@ -201,6 +203,7 @@ class EpubBookSession private constructor(
                     layoutOptions = options,
                     chapterDescriptors = descriptors,
                     loadedChapters = chapters.toMutableList(),
+                    disableAuthorCss = disableAuthorCss,
                 )
             } catch (t: Throwable) {
                 loader.close()

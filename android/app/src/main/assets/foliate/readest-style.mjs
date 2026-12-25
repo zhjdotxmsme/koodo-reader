@@ -384,11 +384,11 @@ var getColorStyles = (overrideColor, invertImgColorInDark, themeCode, background
        apply: multiply with a dark page background erases the image (#5250). */
     img {
       ${isDarkMode && invertImgColorInDark ? "filter: invert(100%);" : ""}
-      ${isDarkMode && !invertImgColorInDark && overrideColor ? "filter: grayscale(100%) contrast(1.2) brightness(1.2);" : ""}
-      ${overrideColor && !(isDarkMode && invertImgColorInDark) ? "mix-blend-mode: multiply;" : ""}
+      ${isDarkMode && !invertImgColorInDark && override ? "filter: grayscale(100%) contrast(1.2) brightness(1.2);" : ""}
+      ${override && !(isDarkMode && invertImgColorInDark) ? "mix-blend-mode: multiply;" : ""}
     }
     svg, img {
-      ${overrideColor ? `background-color: transparent !important;` : ""};
+      ${override ? `background-color: transparent !important;` : ""};
     }
     /* horizontal rule #1649 */
     *:has(> hr.background-img):not(body) {

@@ -1,13 +1,24 @@
 package com.koodoreader.reader.shell
 
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -27,6 +40,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.koodoreader.reader.epubhost.NativeEpubScreen
 import com.koodoreader.reader.translate.TranslateSettingsRoute
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.koodoreader.reader.shell.home.ReedenHomeScreen
 import com.koodoreader.reader.shell.mine.AuthorManageScreen
 import com.koodoreader.reader.shell.mine.BooklistBooksScreen
@@ -342,37 +358,12 @@ fun ShellNavHost(
             arguments = listOf(navArgument("bookKey") { type = NavType.StringType }),
         ) { entry ->
             val key = entry.arguments?.getString("bookKey").orEmpty()
-            val viewModel: LibraryViewModel = viewModel()
-            val book by viewModel.book(key).collectAsStateWithLifecycle(initialValue = null)
-            val format = book?.format?.uppercase()
-            when (format) {
-                "PDF" -> NativePdfScreen(
-                    bookKey = key,
-                    onBack = { navController.popBackStack() },
-                    assets = assets,
-                    viewModel = viewModel,
-                )
-                "EPUB", "TXT", "MD", "MARKDOWN", "MOBI", "AZW", "AZW3",
-                "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX", "CHM", "PHYSICAL",
-                -> NativeEpubScreen(
-                    bookKey = key,
-                    onBack = { navController.popBackStack() },
-                    viewModel = viewModel,
-                    assets = assets,
-                    onOpenTranslateSettings = { navController.navigate(ShellNav.TRANSLATE) },
-                    onOpenChapterEditor = { navController.navigate(ShellNav.CHAPTER_EDITOR) },
-                )
-                "CBZ", "CBT", "CB7" -> ComicBookRoute(
-                    bookKey = key,
-                    book = book,
-                    onBack = { navController.popBackStack() },
-                )
-                else -> ReaderPlaceholderScreen(
-                    bookKey = key,
-                    onBack = { navController.popBackStack() },
-                    viewModel = viewModel,
-                )
-            }
+            ReaderRouteEntry(
+                key = key,
+                initialCfi = null,
+                assets = assets,
+                navController = navController,
+            )
         }
 
         composable(
@@ -387,45 +378,153 @@ fun ShellNavHost(
         ) { entry ->
             val key = entry.arguments?.getString("bookKey").orEmpty()
             val cfi = entry.arguments?.getString("cfi")
-            val viewModel: LibraryViewModel = viewModel()
-            val book by viewModel.book(key).collectAsStateWithLifecycle(initialValue = null)
-            val format = book?.format?.uppercase()
-            when (format) {
-                "PDF" -> NativePdfScreen(
-                    bookKey = key,
-                    onBack = { navController.popBackStack() },
-                    assets = assets,
-                    viewModel = viewModel,
-                    initialCfi = cfi,
-                )
-                "EPUB", "TXT", "MD", "MARKDOWN", "MOBI", "AZW", "AZW3",
-                "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX", "CHM", "PHYSICAL",
-                -> NativeEpubScreen(
-                    bookKey = key,
-                    onBack = { navController.popBackStack() },
-                    viewModel = viewModel,
-                    initialCfi = cfi,
-                    assets = assets,
-                    onOpenTranslateSettings = { navController.navigate(ShellNav.TRANSLATE) },
-                    onOpenChapterEditor = { navController.navigate(ShellNav.CHAPTER_EDITOR) },
-                )
-                "CBZ", "CBT", "CB7" -> ComicBookRoute(
-                    bookKey = key,
-                    book = book,
-                    onBack = { navController.popBackStack() },
-                )
-                else -> ReaderPlaceholderScreen(
-                    bookKey = key,
-                    onBack = { navController.popBackStack() },
-                    viewModel = viewModel,
-                )
-            }
+            ReaderRouteEntry(
+                key = key,
+                initialCfi = cfi,
+                assets = assets,
+                navController = navController,
+            )
         }
     }
 
     LaunchedEffect(initialBookKey) {
         initialBookKey?.let { key -> navController.navigate(ShellNav.reader(key)) }
     }
+}
+
+/**
+ * Shared reader dispatch for both reader route patterns. The private-books
+ * gate runs BEFORE mounting any reader/placeholder composable so neither a
+ * reader nor a child collector can flash title/cover/body while locked.
+ */
+@Composable
+private fun ReaderRouteEntry(
+    key: String,
+    initialCfi: String?,
+    assets: ReaderAssetHost,
+    navController: NavHostController,
+) {
+    val context = LocalContext.current
+    val viewModel: LibraryViewModel = viewModel()
+    val libraryPrefs = remember(context) { LibraryPrefs(context.applicationContext) }
+    val gate = remember(libraryPrefs) { PrivateBooksGate.shared(libraryPrefs) }
+    val gateUnlocked by gate.unlockedFlow.collectAsStateWithLifecycle()
+    val bookFlow = remember(viewModel, key) { viewModel.book(key) }
+    val book by bookFlow.collectAsStateWithLifecycle(initialValue = null)
+    val onBack: () -> Unit = { navController.popBackStack() }
+
+    val b = book
+    if (b != null && b.isPrivate && !gateUnlocked) {
+        PrivateBookLockedScreen(
+            onUnlock = { requestPrivateGateUnlock(context, gate) },
+            onBack = onBack,
+        )
+        return
+    }
+    if (b == null) {
+        // Neutral loading box: never mount ReaderPlaceholderScreen (it runs its own
+        // book collector and could briefly render a private row's fields).
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
+    val format = b.format?.uppercase()
+    when (format) {
+        "PDF" -> NativePdfScreen(
+            bookKey = key,
+            onBack = onBack,
+            assets = assets,
+            viewModel = viewModel,
+            initialCfi = initialCfi,
+        )
+        "EPUB", "TXT", "MD", "MARKDOWN", "MOBI", "AZW", "AZW3",
+        "HTML", "HTM", "XHTML", "XML", "MHTML", "MHT", "FB2", "DOCX", "CHM", "PHYSICAL",
+        -> NativeEpubScreen(
+            bookKey = key,
+            onBack = onBack,
+            viewModel = viewModel,
+            initialCfi = initialCfi,
+            assets = assets,
+            onOpenTranslateSettings = { navController.navigate(ShellNav.TRANSLATE) },
+            onOpenChapterEditor = { navController.navigate(ShellNav.CHAPTER_EDITOR) },
+        )
+        "CBZ", "CBT", "CB7" -> ComicBookRoute(
+            bookKey = key,
+            book = b,
+            onBack = onBack,
+        )
+        else -> ReaderPlaceholderScreen(
+            bookKey = key,
+            onBack = onBack,
+            viewModel = viewModel,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PrivateBookLockedScreen(
+    onUnlock: () -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler { onBack() }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(PrivateBooksGate.UNLOCK_TITLE, maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResourceIdBack(), contentDescription = t("Back"))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(text = PrivateBooksGate.UNLOCK_TITLE, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "This book is private. Unlock to view its cover, title and content.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = onUnlock) { Text(PrivateBooksGate.UNLOCK_TITLE) }
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = onBack) { Text(t("Back")) }
+        }
+    }
+}
+
+private fun requestPrivateGateUnlock(
+    context: Context,
+    gate: PrivateBooksGate,
+) {
+    val activity = context.findFragmentActivity()
+    when {
+        gate.mayShowPrivate() -> Unit
+        activity == null -> Unit
+        gate.canAuthenticate(activity) -> gate.showUnlockPrompt(activity) { }
+        else -> gate.grantSessionUnlock()
+    }
+}
+
+private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> {
+        val base = baseContext
+        if (base === this) null else base.findFragmentActivity()
+    }
+    else -> null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -436,22 +535,55 @@ private fun ComicBookRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    var launched by remember { mutableStateOf(false) }
+    val libraryPrefs = remember(context) { LibraryPrefs(context.applicationContext) }
+    val gate = remember(libraryPrefs) { PrivateBooksGate.shared(libraryPrefs) }
+    val gateUnlocked by gate.unlockedFlow.collectAsStateWithLifecycle()
+    val locked = book?.isPrivate == true && !gateUnlocked
+    var launched by remember(bookKey) { mutableStateOf(false) }
+    var failed by remember(bookKey) { mutableStateOf(false) }
+    var attempt by remember(bookKey) { mutableStateOf(0) }
 
-    LaunchedEffect(book, bookKey) {
+    if (locked) {
+        PrivateBookLockedScreen(
+            onUnlock = { requestPrivateGateUnlock(context, gate) },
+            onBack = onBack,
+        )
+        return
+    }
+
+    LaunchedEffect(book, bookKey, gateUnlocked, attempt) {
         if (launched) return@LaunchedEffect
         val b = book ?: return@LaunchedEffect
-        val file = ReaderFiles.resolveBookFile(
-            booksDir = java.io.File(context.filesDir, "books"),
-            bookKey = b.key,
-            format = b.format,
-            recordedPath = b.path,
-        )
-        if (file != null && file.isFile) {
-            launched = true
-            context.startActivity(
-                com.koodoreader.reader.imagehost.ComicViewerActivity.intent(context, file),
-            )
+        if (b.isPrivate && !gate.mayShowPrivate()) return@LaunchedEffect
+        failed = false
+        val booksDir = File(context.filesDir, "books")
+        val openFile = withContext(Dispatchers.IO) {
+            val file = ReaderFiles.resolveBookFile(
+                booksDir = booksDir,
+                bookKey = b.key,
+                format = b.format,
+                recordedPath = b.path,
+            ) ?: return@withContext null
+            if (!file.isFile) return@withContext null
+            // Decrypt `.enc` into cacheDir/open-decrypted/... for ComicViewerActivity.
+            // Do NOT delete after startActivity — the separate activity reads it later;
+            // stale copies are reclaimed on cold start via ReaderFiles.cleanDecryptedCache.
+            ReaderFiles.decryptForReading(booksDir, file, context.cacheDir)
+        }
+        if (openFile != null && openFile.isFile) {
+            val started = runCatching {
+                launched = true
+                context.startActivity(
+                    com.koodoreader.reader.imagehost.ComicViewerActivity.intent(context, openFile),
+                )
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                launched = false
+                failed = true
+            }
+        } else {
+            failed = true
         }
     }
 
@@ -467,13 +599,20 @@ private fun ComicBookRoute(
             )
         },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
-            contentAlignment = Alignment.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
-            Text(book?.name.orEmpty())
+            if (failed) {
+                Text(t("Could not open this book"))
+                Spacer(Modifier.height(12.dp))
+                TextButton(onClick = { attempt++ }) { Text(t("Retry")) }
+            } else {
+                Text(book?.name.orEmpty())
+            }
         }
     }
 }

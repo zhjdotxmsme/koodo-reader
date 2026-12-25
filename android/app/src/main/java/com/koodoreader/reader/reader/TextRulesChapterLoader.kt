@@ -1,27 +1,19 @@
 package com.koodoreader.reader.reader
 
 import com.koodoreader.engine.layout.SpineItem
-import com.koodoreader.engine.layout.reader.ChapterDescriptor
 import com.koodoreader.engine.layout.reader.ChapterLoader
-import com.koodoreader.reader.shell.ReaderPurifiedText
+import com.koodoreader.reader.shell.filterRulesForBook
 
 /**
  * Wraps a [ChapterLoader] so every loaded chapter passes through the reader's
- * text rules (D-EDIT-02: the regex replace/delete rules configured in
- * Settings → Reading).
- *
- * Why a decorator: the rules live in the app's feature state, the loaders live
- * in the format layer, and the engine must not know about either. Wrapping at
- * the host applies the rules one hop before pagination — the blocks are
- * transformed before [com.koodoreader.engine.layout.LayoutEngine] sees them,
- * so pagination, TTS offsets and highlights all agree on the same text.
- *
- * The rules snapshot is taken at construction: changing a rule takes effect
- * the next time the book is opened (same as the desktop's per-book set).
+ * text rules. Rules with `scope == "book"` only apply when [bookKey] matches
+ * their `rule.bookKey`; a null [bookKey] disables per-book rules rather than
+ * risking cross-book pollution.
  */
 class TextRulesChapterLoader(
     private val inner: ChapterLoader,
     private val rulesJson: String,
+    private val bookKey: String? = null,
 ) : ChapterLoader by inner {
 
     private val engine = com.koodoreader.engine.feature.TextRuleEngine()
@@ -29,7 +21,10 @@ class TextRulesChapterLoader(
         emptyList()
     } else {
         runCatching {
-            com.koodoreader.engine.feature.TextRuleJson.importRules(rulesJson).rules
+            filterRulesForBook(
+                com.koodoreader.engine.feature.TextRuleJson.importRules(rulesJson).rules,
+                bookKey,
+            )
         }.getOrDefault(emptyList())
     }
 
@@ -40,10 +35,6 @@ class TextRulesChapterLoader(
             if (block.text.isEmpty()) {
                 block
             } else {
-                // The engine applies replace/delete rules (regex or plain, with
-                // group references and arithmetic); it never throws for a text
-                // it cannot transform. Text replacement shifts character
-                // offsets by design — the same behaviour as the desktop.
                 block.copy(text = engine.applyToText(block.text, rules))
             }
         }

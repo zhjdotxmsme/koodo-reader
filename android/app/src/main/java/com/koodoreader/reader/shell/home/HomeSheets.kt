@@ -59,6 +59,7 @@ import com.koodoreader.feature.stats.ReadingGoal
 import com.koodoreader.feature.stats.ReadingGoals
 import com.koodoreader.reader.R
 import com.koodoreader.reader.shell.StatsPrefs
+import com.koodoreader.reader.shell.stats.GoalHistoryStore
 import com.koodoreader.reader.shell.t
 import com.koodoreader.reader.shell.ui.Reed
 import com.koodoreader.reader.shell.ui.ReedBackArrow
@@ -140,7 +141,9 @@ fun ReadingGoalSheet(
                     val w = if (wordsText.isBlank()) 0 else wordsText.trim().toIntOrNull() ?: 0
                     val m = if (minutesText.isBlank()) 0 else minutesText.trim().toIntOrNull() ?: 0
                     val y = if (yearlyText.isBlank()) 0 else yearlyText.trim().toIntOrNull() ?: 0
-                    statsPrefs.saveGoals(ReadingGoals.of(w, m, y))
+                    val savedGoals = ReadingGoals.of(w, m, y)
+                    statsPrefs.saveGoals(savedGoals)
+                    GoalHistoryStore.recordGoalSnapshot(context, savedGoals, HomeLogic.todayEpochDay())
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Reed.primary),

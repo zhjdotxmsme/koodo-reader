@@ -115,6 +115,8 @@ private class AnnualPosterData(
     val topTags: List<String>,
     val formatSeconds: List<Pair<String, Long>>,
     val quotes: List<Pair<String, String>>,
+    val currentStreakDays: Int = 0,
+    val longestStreakDays: Int = 0,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -128,6 +130,7 @@ fun AnnualReportScreen(
     val app = context.applicationContext as Application
     val hub = remember(context) { ShellDataHub.get(app) }
     val statsPrefs = remember(context) { StatsPrefs(context) }
+    val statsViewPrefs = remember(context) { StatsViewPrefs.get(context) }
     val orgStore = remember(context) { BookOrgStore.get(context) }
 
     val books by hub.books.collectAsStateWithLifecycle()
@@ -145,6 +148,7 @@ fun AnnualReportScreen(
     val libraryPrefs = remember(context) { LibraryPrefs(context) }
     val trashedKeys = remember(libraryPrefs, resumeTick) { libraryPrefs.trashed() }
     val goals = remember(statsPrefs, resumeTick) { statsPrefs.loadGoals() }
+    val minSec by statsViewPrefs.minSessionSeconds.collectAsStateWithLifecycle()
     var goalPeriods by remember { mutableStateOf(GoalHistoryStore.loadPeriods(context)) }
 
     val hiddenBookKeys = remember(books, trashedKeys) {
@@ -152,14 +156,16 @@ fun AnnualReportScreen(
     }
     val booksByKey = remember(books) { books.associateBy { it.key } }
 
-    val availableYears = remember(sessions, manualEntries, books, today.year) {
+    val availableYears = remember(sessions, manualEntries, books, today.year, hiddenBookKeys) {
         val set = HashSet<Int>()
         set.add(today.year)
-        sessions.forEach { set.add(it.day.year) }
-        manualEntries.forEach { e -> statsManualIsoDay(e)?.let { set.add(it.year) } }
+        sessions.forEach { if (it.bookKey !in hiddenBookKeys) set.add(it.day.year) }
+        manualEntries.forEach { e ->
+            if (e.bookKey == null || e.bookKey !in hiddenBookKeys) statsManualIsoDay(e)?.let { set.add(it.year) }
+        }
         books.forEach { b ->
             val ms = b.createdAt
-            if (ms != null && ms > 0L) {
+            if (b.key !in hiddenBookKeys && ms != null && ms > 0L) {
                 set.add(Calendar.getInstance().apply { timeInMillis = ms }.get(Calendar.YEAR))
             }
         }
@@ -171,9 +177,14 @@ fun AnnualReportScreen(
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(pageCount = { ANNUAL_TOTAL_PAGES })
 
-    LaunchedEffect(resumeTick, today, goals, sessions, manualEntries) {
-        val sessionMin = sessions.minOfOrNull { it.day.epochDay }
-        val manualMin = manualEntries.mapNotNull { statsManualEpochDay(it) }.minOrNull()
+    LaunchedEffect(resumeTick, today, goals, sessions, manualEntries, hiddenBookKeys, minSec) {
+        val visibleSessions = effectiveSessionsForStats(
+            sessions.filter { it.bookKey !in hiddenBookKeys },
+            minSec.toLong(),
+        )
+        val visibleManual = manualEntries.filter { it.bookKey == null || it.bookKey !in hiddenBookKeys }
+        val sessionMin = visibleSessions.minOfOrNull { it.day.epochDay }
+        val manualMin = visibleManual.mapNotNull { statsManualEpochDay(it) }.minOrNull()
         val earliestActivity = when {
             sessionMin == null -> manualMin
             manualMin == null -> sessionMin
@@ -190,7 +201,7 @@ fun AnnualReportScreen(
 
     val data = remember(
         selectedYear, today, books, sessions, manualEntries, annotations, words,
-        finishedAtMap, goalPeriods, goals, hiddenBookKeys, booksByKey, orgSnapshot,
+        finishedAtMap, goalPeriods, goals, hiddenBookKeys, booksByKey, orgSnapshot, minSec,
     ) {
         computeAnnualPosterData(
             year = selectedYear,
@@ -211,16 +222,21 @@ fun AnnualReportScreen(
             orgSnapshot = orgSnapshot,
             finishedAtByKey = finishedAtMap,
             goalPeriods = goalPeriods,
+            minSessionSeconds = minSec,
         )
     }
 
     val nickname = orgSnapshot.nickname.ifBlank { "Koodo Reader" }
-    val sinceYear = remember(books, sessions, hiddenBookKeys, today.year) {
+    val sinceYear = remember(books, sessions, hiddenBookKeys, today.year, minSec) {
         val createdYears = books.filter { it.key !in hiddenBookKeys && (it.createdAt ?: 0L) > 0L }
             .map { b -> Calendar.getInstance().apply { timeInMillis = b.createdAt ?: 0L }.get(Calendar.YEAR) }
-        (createdYears.minOrNull() ?: sessions.minOfOrNull { it.day.year } ?: today.year)
+        val countedSessions = effectiveSessionsForStats(
+            sessions.filter { it.bookKey !in hiddenBookKeys },
+            minSec.toLong(),
+        )
+        (createdYears.minOrNull() ?: countedSessions.minOfOrNull { it.day.year } ?: today.year)
     }
-    val readerYearCount = (today.year - sinceYear + 1).coerceAtLeast(1)
+    val readerYearCount = annualReaderYearCount(selectedYear = selectedYear, sinceYear = sinceYear)
     val asOfMonth = if (selectedYear == today.year) today.month else 12
     val asOfDay = if (selectedYear == today.year) today.day else 31
 
@@ -392,10 +408,14 @@ private fun computeAnnualPosterData(
     orgSnapshot: BookOrgSnapshot,
     finishedAtByKey: Map<String, Long>,
     goalPeriods: List<GoalPeriod>,
+    minSessionSeconds: Int = 0,
 ): AnnualPosterData {
     val yearStartEpoch = IsoDay(year, 1, 1).epochDay
     val yearEndEpoch = IsoDay(year, 12, 31).epochDay
-    val yearSessions = sessions.filter { it.day.epochDay in yearStartEpoch..yearEndEpoch && it.bookKey !in hiddenBookKeys }
+    val yearSessions = effectiveSessionsForStats(
+        sessions.filter { it.day.epochDay in yearStartEpoch..yearEndEpoch && it.bookKey !in hiddenBookKeys },
+        minSessionSeconds.toLong(),
+    )
     val yearManual = manualEntries.filter { e ->
         (e.bookKey == null || e.bookKey !in hiddenBookKeys) &&
             statsManualEpochDay(e)?.let { it in yearStartEpoch..yearEndEpoch } == true
@@ -403,7 +423,11 @@ private fun computeAnnualPosterData(
 
     val prevStart = IsoDay(year - 1, 1, 1).epochDay
     val prevEnd = StatsRangeLogic.previousYearComparisonEndEpoch(year, today)
-    var prevYearSeconds = sessions.filter { it.day.epochDay in prevStart..prevEnd && it.bookKey !in hiddenBookKeys }.sumOf { it.seconds }
+    val prevYearValidSessions = effectiveSessionsForStats(
+        sessions.filter { it.day.epochDay in prevStart..prevEnd && it.bookKey !in hiddenBookKeys },
+        minSessionSeconds.toLong(),
+    )
+    var prevYearSeconds = prevYearValidSessions.sumOf { it.seconds }
     prevYearSeconds += manualEntries.filter { e ->
         (e.bookKey == null || e.bookKey !in hiddenBookKeys) &&
             statsManualEpochDay(e)?.let { it in prevStart..prevEnd } == true
@@ -442,7 +466,7 @@ private fun computeAnnualPosterData(
 
     val yearSeconds = secondsByDay.values.sum()
     val yearWords = wordsByDay.values.sum()
-    val activeDays = secondsByDay.count { it.value > 0L }
+    val activeDays = statsActiveDayCount(secondsByDay, wordsByDay)
     val asOfEpoch = minOf(yearEndEpoch, today.epochDay)
     val streaks = if (asOfEpoch < yearStartEpoch) {
         Triple(0, 0, 0)
@@ -526,6 +550,8 @@ private fun computeAnnualPosterData(
         topTags = topTags,
         formatSeconds = formatList,
         quotes = quotes,
+        currentStreakDays = streaks.second,
+        longestStreakDays = streaks.third,
     )
 }
 
@@ -872,6 +898,45 @@ private fun AnnualHabitPoster(year: Int, data: AnnualPosterData) {
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(text = t("Most active hour"), fontSize = 13.sp, color = Color(0xFF5D5966))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFEAE3D6),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = data.currentStreakDays.toString(),
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Serif,
+                        color = PosterOrange,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(text = t("Current streak"), fontSize = 13.sp, color = Color(0xFF5D5966))
+                }
+            }
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFFEAE3D6),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = data.longestStreakDays.toString(),
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Serif,
+                        color = PosterPurpleOnLight,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(text = t("Longest streak"), fontSize = 13.sp, color = Color(0xFF5D5966))
                 }
             }
         }

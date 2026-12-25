@@ -113,19 +113,29 @@ class MineReviewFixesTest {
     }
 
     @Test
-    fun `cache cleanup list only contains pure caches and never user data dirs`() {
+    fun `cache cleanup list covers pure temp caches and never user data dirs`() {
         val dirs = safeCacheDirectoryNames()
-        assertTrue("tts" in dirs)
-        assertTrue("book-metadata" in dirs)
+        val expected = listOf(
+            "tts", "data-export", "backup", "import-backup", "import-data",
+            "dict-staging", "dict-import", "book-metadata", "intent-books", "open-decrypted",
+        )
+        expected.forEach { assertTrue(it in dirs, "expected cache dir $it in whitelist") }
         assertEquals(dirs.size, dirs.distinct().size)
 
-        assertFalse("backup" in dirs)
-        assertFalse("data-export" in dirs)
         assertFalse("pdf-shots" in dirs)
-        assertFalse("import-backup" in dirs)
-        assertFalse("import-data" in dirs)
-        assertFalse("intent-books" in dirs)
         assertFalse("wifi-uploads" in dirs)
-        assertTrue(dirs.none { it.startsWith("open-") })
+        assertFalse("chapter-editor" in dirs)
+        assertFalse("quote-card" in dirs)
+        assertFalse("fonts" in dirs)
+        assertFalse("books" in dirs)
+
+        // Top-level cacheDir open-* temp files/dirs (decrypted copies) are cleaned via prefix match.
+        assertTrue(isCleanableCacheEntryName("open-sample.epub"))
+        assertTrue(isCleanableCacheEntryName("open-decrypted"))
+        assertTrue(isCleanableCacheEntryName("data-export"))
+        assertFalse(isCleanableCacheEntryName("pdf-shots"))
+        assertFalse(isCleanableCacheEntryName("wifi-uploads"))
+        assertFalse(isCleanableCacheEntryName("other-open-book.epub"))
+        assertFalse(isCleanableCacheEntryName(""))
     }
 }

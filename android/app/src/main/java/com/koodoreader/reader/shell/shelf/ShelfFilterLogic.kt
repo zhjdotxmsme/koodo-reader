@@ -6,6 +6,7 @@ import com.koodoreader.reader.shell.org.BookOrgLogic
 import com.koodoreader.reader.shell.org.BookOrgSnapshot
 import com.koodoreader.reader.shell.org.ShelfBookStatus
 import com.koodoreader.reader.shell.org.ShelfSettings
+import kotlin.math.roundToInt
 
 data class ShelfCategoryGroup(
     val name: String,
@@ -112,6 +113,64 @@ object ShelfFilterLogic {
             out.add(ShelfCategoryGroup(ungroupedLabel, ungrouped, isSyntheticUncategorized = true))
         }
         return out
+    }
+
+    /**
+     * Collision-free Lazy item key for a [ShelfCategoryGroup].
+     * Real categories get `"c|<name>"`, the synthetic 未分组 card gets `"u|<label>"`:
+     * a real category named like the ungrouped label can never collide with the
+     * synthetic card because the discriminator prefix sits before the name.
+     */
+    fun categoryGroupLazyKey(group: ShelfCategoryGroup): String =
+        (if (group.isSyntheticUncategorized) "u|" else "c|") + group.name
+
+    /** Manual drag-reorder is allowed only on a flat, ungrouped grid sorted manually outside multi-select. */
+    fun isManualReorderAllowed(
+        groupMode: String,
+        flatList: Boolean,
+        manualSort: Boolean,
+        selectionMode: Boolean,
+    ): Boolean = groupMode == "none" && flatList && manualSort && !selectionMode
+
+    data class GridItemBounds(
+        val key: String,
+        val left: Float,
+        val top: Float,
+        val width: Float,
+        val height: Float,
+    ) {
+        fun contains(x: Float, y: Float): Boolean =
+            x >= left && x <= left + width && y >= top && y <= top + height
+    }
+
+    /** Key of the grid cell directly containing ([x], [y]), or null when in spacing/outside. */
+    fun gridKeyAt(items: List<GridItemBounds>, x: Float, y: Float): String? =
+        items.firstOrNull { it.contains(x, y) }?.key
+
+    /** Bitmap source crop rectangle (`left, top` inclusive, `right, bottom` exclusive). */
+    data class SpineCropRect(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    /**
+     * Safe left-strip crop bounds for a standing spine cover; null when the bitmap
+     * is too small (`< 2` px in either dimension) and callers must use cloth fallback.
+     * Never returns min > max for coerceIn and never exceeds bitmap bounds.
+     */
+    fun standingSpineCrop(width: Int, height: Int): SpineCropRect? {
+        if (width < 2 || height < 2) return null
+        val maxW = width.coerceAtLeast(1)
+        val srcW = (width * 0.14f).roundToInt().coerceIn(1, maxW)
+        return SpineCropRect(0, 0, srcW, height.coerceAtLeast(1))
+    }
+
+    /** Safe top-band crop bounds for a horizontal stack book cover; null when too small to crop. */
+    fun horizontalStackCrop(width: Int, height: Int): SpineCropRect? {
+        if (width < 2 || height < 2) return null
+        val maxW = width.coerceAtLeast(1)
+        val maxH = height.coerceAtLeast(1)
+        val srcH = (height * 0.13f).roundToInt().coerceIn(1, maxH)
+        val srcW = (width * 0.86f).roundToInt().coerceIn(1, maxW)
+        val srcY = (height * 0.04f).toInt().coerceIn(0, (height - srcH).coerceAtLeast(0))
+        return SpineCropRect(0, srcY, srcW, srcY + srcH)
     }
 
     fun groupNonCategory(

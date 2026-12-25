@@ -4,8 +4,10 @@ import com.koodoreader.core.data.entity.NoteEntity
 import com.koodoreader.engine.annotate.AnnotationKind
 import com.koodoreader.reader.shell.notes.BOOK_REVIEW_TAG
 import com.koodoreader.reader.shell.notes.buildBookReviewEntity
+import com.koodoreader.reader.shell.notes.isBookReviewListItem
 import com.koodoreader.reader.shell.notes.isBookReviewNote
 import com.koodoreader.reader.shell.notes.isStandaloneReviewEntity
+import com.koodoreader.reader.shell.notes.selectCanonicalReviewRow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -85,5 +87,80 @@ class BookReviewSemanticsTest {
             NoteKindSemantics.isStandaloneThought(noteRowsToItems(listOf(plainThought), emptyList()).single()),
             "pre-existing standalone thoughts keep showing in My Reviews",
         )
+    }
+
+    @Test
+    fun `highlight with excerpt or cfi tagged review is never treated as review note`() {
+        val taggedHighlight = NoteEntity(
+            key = "highlight-1",
+            bookKey = "book-1",
+            text = "这是一段划线原文，绝不能被清空",
+            notes = "读书时写的想法",
+            cfi = "epubcfi(/6/4!/2/1)",
+            range = "{\"start\":1}",
+            tag = NoteTags.serialize(listOf(BOOK_REVIEW_TAG)),
+        )
+        assertFalse(isBookReviewNote(taggedHighlight))
+        assertFalse(isStandaloneReviewEntity(taggedHighlight))
+
+        // Even if a caller passes a highlight entity as existing, buildBookReviewEntity must
+        // refuse to reuse its key or clear its excerpt.
+        val built = buildBookReviewEntity(
+            existing = taggedHighlight,
+            bookKey = "book-1",
+            reviewText = "新书评正文",
+            newKey = "fresh-review-key",
+            dateText = "2026-12-25 09:00:00",
+        )
+        assertEquals("fresh-review-key", built.key)
+        assertTrue(built.text.isNullOrBlank())
+        assertEquals(null, built.cfi)
+        assertEquals("新书评正文", built.notes)
+        // Original highlight entity is untouched.
+        assertEquals("这是一段划线原文，绝不能被清空", taggedHighlight.text)
+        assertEquals("epubcfi(/6/4!/2/1)", taggedHighlight.cfi)
+    }
+
+    @Test
+    fun `canonical review selection is shared stable and skips highlights and empty body`() {
+        val duplicateOld = buildBookReviewEntity(
+            existing = null,
+            bookKey = "b1",
+            reviewText = "旧书评正文",
+            newKey = "100",
+            dateText = "d",
+        )
+        val canonicalNew = buildBookReviewEntity(
+            existing = null,
+            bookKey = "b1",
+            reviewText = "新书评正文",
+            newKey = "200",
+            dateText = "d",
+        )
+        val clearedDuplicate = buildBookReviewEntity(
+            existing = null,
+            bookKey = "b1",
+            reviewText = "",
+            newKey = "50",
+            dateText = "d",
+        )
+        val taggedHighlight = NoteEntity(
+            key = "10",
+            bookKey = "b1",
+            text = "原文",
+            notes = "想法",
+            tag = NoteTags.serialize(listOf(BOOK_REVIEW_TAG)),
+        )
+        val rows = listOf(duplicateOld, taggedHighlight, canonicalNew, clearedDuplicate)
+        // 非空正文优先于已清空行，同条件下按数值 key 升序取最小；与列表传入顺序无关。
+        assertEquals("100", selectCanonicalReviewRow(rows)?.key)
+        assertEquals("100", selectCanonicalReviewRow(rows.reversed())?.key)
+        assertEquals("50", selectCanonicalReviewRow(listOf(clearedDuplicate))?.key)
+        assertTrue(isBookReviewNote(clearedDuplicate))
+
+        // Notes-center review exclusion helper only excludes excerpt-less tagged rows.
+        val items = noteRowsToItems(listOf(canonicalNew, taggedHighlight, duplicateOld), emptyList())
+        assertTrue(isBookReviewListItem(items.first { it.key == "200" }))
+        assertFalse(isBookReviewListItem(items.first { it.key == "10" }))
     }
 }

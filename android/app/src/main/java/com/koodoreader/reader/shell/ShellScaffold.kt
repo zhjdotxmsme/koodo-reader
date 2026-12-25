@@ -99,6 +99,9 @@ fun ShellScaffold(
                 Modifier
             },
         )
+        // Global progress-conflict chooser so D-SYN-04 dialogs also surface while reading,
+        // not only on the Backup page (dialog uses its own window so Scaffold slot is fine).
+        SyncConflictHost()
     }
 }
 

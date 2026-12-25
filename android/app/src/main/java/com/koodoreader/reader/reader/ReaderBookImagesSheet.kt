@@ -125,15 +125,32 @@ fun ReaderBookImagesSheet(
                     items(current, key = { it.id }) { entry ->
                         LaunchedEffect(entry.id) {
                             if (!bitmaps.containsKey(entry.id)) {
-                                val dataUrl = runCatching { withContext(Dispatchers.IO) { loadThumb(entry.id) } }.getOrDefault("")
-                                val comma = dataUrl.indexOf(',')
-                                val b64 = if (dataUrl.startsWith("data:") && comma > 0) dataUrl.substring(comma + 1) else dataUrl
-                                if (b64.isNotBlank()) {
-                                    val bmp = runCatching {
-                                        val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                    }.getOrNull()
-                                    if (bmp != null) bitmaps[entry.id] = bmp.asImageBitmap()
+                                val dataUrl = try {
+                                    withContext(Dispatchers.IO) { loadThumb(entry.id) }
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    ""
+                                }
+                                if (dataUrl.isNotBlank()) {
+                                    // Base64 + bitmap decode off the UI thread: scrolling the
+                                    // grid used to decode thumbnails on main and drop frames.
+                                    val bmp = withContext(Dispatchers.Default) {
+                                        runCatching {
+                                            val comma = dataUrl.indexOf(',')
+                                            val b64 = if (dataUrl.startsWith("data:") && comma > 0) {
+                                                dataUrl.substring(comma + 1)
+                                            } else {
+                                                dataUrl
+                                            }
+                                            if (b64.isBlank()) return@runCatching null
+                                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                        }.getOrNull()
+                                    }
+                                    if (bmp != null && !bitmaps.containsKey(entry.id)) {
+                                        bitmaps[entry.id] = bmp.asImageBitmap()
+                                    }
                                 }
                             }
                         }

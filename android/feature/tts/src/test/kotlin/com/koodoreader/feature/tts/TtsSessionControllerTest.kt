@@ -59,7 +59,7 @@ class TtsSessionControllerTest {
     }
 
     @Test
-    fun `play is refused while preparing and in error state`() {
+    fun `play is refused while preparing and retries from error state`() {
         val speaker = FakeTtsSpeaker()
         val session = controller(speaker)
         session.load("book-1", "Book", "Chapter 1", utterances("One."))
@@ -72,12 +72,82 @@ class TtsSessionControllerTest {
 
         session.onUtteranceError("boom")
         assertEquals(TtsPlaybackState.ERROR, session.state)
-        assertFalse(session.play())
         assertEquals("boom", session.lastError)
-        // A fresh queue clears the error, mirroring "restart listening".
+        // Explicit user PLAY retries the failed sentence and clears the error.
+        assertTrue(session.play())
+        assertEquals(TtsPlaybackState.PLAYING, session.state)
+        assertNull(session.lastError)
+        assertEquals("One.", speaker.lastText())
+        assertEquals(2, speaker.spoken.size)
+
+        session.onUtteranceError("boom again")
+        // A fresh queue also clears the error, mirroring "restart listening".
         session.load("book-1", "Book", "Chapter 1", utterances("One."))
         assertEquals(TtsPlaybackState.IDLE, session.state)
         assertNull(session.lastError)
+    }
+
+    @Test
+    fun `load stops previous audio before replacing the queue`() {
+        val speaker = FakeTtsSpeaker()
+        val session = controller(speaker)
+        session.load("book-1", "Book", "Chapter 1", utterances("One.", "Two."))
+        session.play()
+        assertTrue(speaker.isSpeaking())
+        val stopsBeforeLoad = speaker.stopCount
+
+        session.load("book-1", "Book", "Chapter 2", utterances("Next chapter."))
+        assertTrue(speaker.stopCount > stopsBeforeLoad)
+        assertFalse(speaker.isSpeaking())
+        assertEquals(TtsPlaybackState.IDLE, session.state)
+    }
+
+    @Test
+    fun `onUtteranceDone ignores stale callbacks by state and utterance id`() {
+        val session = controller()
+        session.load("book-1", "Book", "Chapter 1", utterances("One.", "Two."))
+
+        // Idle: late done from a previous session must not advance or start speaking.
+        assertFalse(session.onUtteranceDone())
+        assertFalse(session.onUtteranceDone("book-1:0"))
+        assertEquals(0, session.index)
+
+        session.play()
+        session.pause()
+        assertFalse(session.onUtteranceDone("book-1:0"))
+        assertEquals(TtsPlaybackState.PAUSED, session.state)
+        assertEquals(0, session.index)
+
+        session.play()
+        // A done for a different utterance id is stale.
+        assertFalse(session.onUtteranceDone("book-1:1"))
+        assertEquals(0, session.index)
+        assertTrue(session.onUtteranceDone("book-1:0"))
+        assertEquals(1, session.index)
+
+        // Natural chapter end from PLAYING still finishes the chapter.
+        assertFalse(session.onUtteranceDone("book-1:1"))
+        assertTrue(session.chapterFinished)
+        assertEquals(TtsPlaybackState.STOPPED, session.state)
+    }
+
+    @Test
+    fun `late utterance errors are ignored unless playing current id`() {
+        val session = controller()
+        session.load("book-1", "Book", "Chapter 1", utterances("One.", "Two."))
+        session.play()
+        session.pause()
+
+        assertFalse(session.onUtteranceError("late", "book-1:0"))
+        assertEquals(TtsPlaybackState.PAUSED, session.state)
+        assertNull(session.lastError)
+
+        session.play()
+        assertFalse(session.onUtteranceError("other sentence", "book-1:1"))
+        assertEquals(TtsPlaybackState.PLAYING, session.state)
+        assertTrue(session.onUtteranceError("real failure", "book-1:0"))
+        assertEquals(TtsPlaybackState.ERROR, session.state)
+        assertEquals("real failure", session.lastError)
     }
 
     @Test
@@ -88,9 +158,10 @@ class TtsSessionControllerTest {
         session.load("book-1", "Book", "Chapter 1", utterances("One.", "Two."))
         session.play()
 
+        val stopsBeforePause = speaker.stopCount
         assertTrue(session.pause())
         assertEquals(TtsPlaybackState.PAUSED, session.state)
-        assertEquals(1, speaker.stopCount)
+        assertEquals(stopsBeforePause + 1, speaker.stopCount)
         assertEquals(0, sink.lastIndex())
         assertEquals(42L, sink.points.last().updatedAt)
         // Pausing twice changes nothing.
@@ -228,6 +299,6 @@ class TtsSessionControllerTest {
 
         session.onEngineError("nope")
         assertTrue(session.canTransitionTo(TtsPlaybackState.IDLE))
-        assertFalse(session.canTransitionTo(TtsPlaybackState.PLAYING))
+        assertTrue(session.canTransitionTo(TtsPlaybackState.PLAYING))
     }
 }

@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.sp
 import com.koodoreader.core.common.NativeFontKeys
 import com.koodoreader.core.data.KoodoDatabase
 import com.koodoreader.reader.R
-import com.koodoreader.reader.shell.DictionaryImport
 import com.koodoreader.reader.shell.LibraryPrefs
 import com.koodoreader.reader.shell.t
 import com.koodoreader.reader.shell.ui.Reed
@@ -78,7 +77,8 @@ private fun computeStorageStats(context: android.content.Context): StorageStats 
         "fonts" to directorySize(File(context.filesDir, NativeFontKeys.FONT_DIR)),
         "dict" to directorySize(File(context.filesDir, "dict")),
         "database" to dbBytes,
-        "cache" to directorySize(context.cacheDir),
+        // Show the exact bytes clearTemporaryCaches() will free so UI numbers and cleanup agree.
+        "cache" to cleanableCacheSize(context.cacheDir),
     )
 
     val dataDir = File(context.applicationInfo.dataDir)
@@ -96,27 +96,51 @@ private fun computeStorageStats(context: android.content.Context): StorageStats 
     )
 }
 
-/** Pure cache-only directories: synthesis audio chunks, dictionary import staging, metadata search cache. */
-internal fun safeCacheDirectoryNames(): List<String> = listOf(
+/** Pure cache-only directory names under `cacheDir` (never user libraries, databases, or filesDir). */
+private val SAFE_CACHE_DIR_NAMES = listOf(
     "tts",
+    "data-export",
+    "backup",
+    "import-backup",
+    "import-data",
     "dict-staging",
-    DictionaryImport.STAGING_DIR,
+    "dict-import",
     "book-metadata",
-).distinct()
+    "intent-books",
+    "open-decrypted",
+)
+
+internal fun safeCacheDirectoryNames(): List<String> = SAFE_CACHE_DIR_NAMES.distinct()
+
+/** True for whitelisted cache directories or `cacheDir`-top-level `open-*` temporary decrypted entries. */
+internal fun isCleanableCacheEntryName(name: String): Boolean =
+    name.isNotEmpty() && (name in SAFE_CACHE_DIR_NAMES || name.startsWith("open-"))
+
+private fun cleanableCacheTargets(cacheDir: File): List<File> {
+    val named = safeCacheDirectoryNames().map { File(cacheDir, it) }
+    val openEntries = cacheDir.listFiles().orEmpty().filter { isCleanableCacheEntryName(it.name) }
+    return (named + openEntries).distinctBy { it.name }
+}
+
+private fun cleanableCacheSize(cacheDir: File): Long =
+    cleanableCacheTargets(cacheDir).sumOf { directorySize(it) }
 
 private fun clearTemporaryCaches(context: android.content.Context): Long {
     val cacheDir = context.cacheDir
-    val targets = safeCacheDirectoryNames().map { File(cacheDir, it) }
+    val targets = cleanableCacheTargets(cacheDir)
 
     val before = targets.sumOf { directorySize(it) }
     for (target in targets) {
         runCatching {
-            if (target.isDirectory) {
-                target.listFiles()?.forEach { child -> child.deleteRecursively() }
-            } else if (target.exists()) {
-                target.delete()
+            if (!target.exists()) return@runCatching
+            when {
+                // open-* temp files (decrypted copies) and open-* dirs are removed entirely.
+                target.name.startsWith("open-") -> target.deleteRecursively()
+                target.isDirectory -> target.listFiles()?.forEach { child ->
+                    runCatching { child.deleteRecursively() }
+                }
+                else -> target.delete()
             }
-            Unit
         }
     }
     val after = targets.sumOf { directorySize(it) }
@@ -288,7 +312,7 @@ fun StorageManageScreen(
                     Text(if (cleaning) t("Cleaning...") else t("Clear cache"), fontSize = 16.sp)
                 }
                 Text(
-                    text = t("Only temporary synthesis and metadata caches are removed. Books, backups, and exports are kept."),
+                    text = t("Only temporary cache files are removed. Books, notes, fonts, dictionaries, and settings are never deleted."),
                     fontSize = 12.sp,
                     color = Reed.secondaryText,
                     lineHeight = 18.sp,

@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.koodoreader.engine.feature.TextRule
+import com.koodoreader.engine.feature.TextRuleEngine
 import com.koodoreader.engine.feature.TextRuleJson
 import com.koodoreader.reader.shell.t
 
@@ -54,6 +55,7 @@ fun ReaderTextRulesSheet(
     rulesJson: String,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
+    bookKey: String? = null,
 ) {
     var rules by remember(rulesJson) {
         mutableStateOf(TextRuleJson.importRules(rulesJson).rules)
@@ -62,10 +64,16 @@ fun ReaderTextRulesSheet(
     var pattern by remember { mutableStateOf("") }
     var replacement by remember { mutableStateOf("") }
     var isRegex by remember { mutableStateOf(false) }
+    var perBookScope by remember(bookKey) { mutableStateOf(bookKey != null) }
     val palette = listOf("#ffe58f", "#b7f0b1", "#ffc7d9", "#bde0fe", "#e3d3ff")
     var colorHex by remember { mutableStateOf(palette[0]) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val ruleEngine = remember { TextRuleEngine() }
     val emptyPatternMsg = t("Pattern cannot be empty")
+    val invalidRegexMsg = t("Invalid regular expression")
+    val tooManyRulesMsg = t("Too many text rules (max 500)")
+    val patternTooLongMsg = t("Pattern is too long (max 2000 chars)")
+    val onlyThisBookLabel = t("Only this book")
 
     fun persist(next: List<TextRule>) {
         rules = next
@@ -155,29 +163,42 @@ fun ReaderTextRulesSheet(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Regex mode"), fontSize = 13.sp, modifier = Modifier.weight(1f))
-                Switch(checked = isRegex, onCheckedChange = { isRegex = it })
+                Switch(checked = isRegex, onCheckedChange = { isRegex = it; errorMsg = null })
+            }
+            if (bookKey != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(onlyThisBookLabel, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Switch(checked = perBookScope, onCheckedChange = { perBookScope = it })
+                }
             }
             if (errorMsg != null) {
                 Text(errorMsg!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
             }
             Button(
                 onClick = {
-                    if (pattern.trim().isEmpty()) {
-                        errorMsg = emptyPatternMsg
-                    } else {
-                        val rule = TextRule(
-                            id = java.util.UUID.randomUUID().toString(),
-                            pattern = pattern.trim(),
-                            replacement = replacement,
-                            enabled = true,
-                            isRegex = isRegex,
-                            type = ruleType,
-                            highlightColor = if (ruleType == TextRule.TYPE_HIGHLIGHT) colorHex else null,
-                        )
-                        persist(rules + rule)
-                        pattern = ""
-                        replacement = ""
-                        errorMsg = null
+                    when {
+                        pattern.isBlank() -> errorMsg = emptyPatternMsg
+                        rules.size >= MAX_UI_RULES -> errorMsg = tooManyRulesMsg
+                        pattern.length > MAX_UI_PATTERN_LENGTH -> errorMsg = patternTooLongMsg
+                        !ruleEngine.validate(pattern, isRegex) -> errorMsg = invalidRegexMsg
+                        else -> {
+                            val scopedToBook = perBookScope && bookKey != null
+                            val rule = TextRule(
+                                id = java.util.UUID.randomUUID().toString(),
+                                pattern = pattern,
+                                replacement = replacement,
+                                enabled = true,
+                                isRegex = isRegex,
+                                type = ruleType,
+                                scope = if (scopedToBook) TextRule.SCOPE_BOOK else TextRule.SCOPE_ALL,
+                                bookKey = if (scopedToBook) bookKey else null,
+                                highlightColor = if (ruleType == TextRule.TYPE_HIGHLIGHT) colorHex else null,
+                            )
+                            persist(rules + rule)
+                            pattern = ""
+                            replacement = ""
+                            errorMsg = null
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -203,11 +224,11 @@ fun ReaderTextRulesSheet(
                 // Simple column list (already inside verticalScroll parent)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     rules.forEach { r ->
-                        val typeLabel = when (r.type) {
+                        val typeLabel = (when (r.type) {
                             TextRule.TYPE_HIGHLIGHT -> t("Rule type highlight")
                             TextRule.TYPE_DELETE -> t("Rule type delete")
                             else -> t("Rule type replace")
-                        }
+                        }) + if (r.scope == TextRule.SCOPE_BOOK) " · $onlyThisBookLabel" else ""
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -245,3 +266,6 @@ fun ReaderTextRulesSheet(
         }
     }
 }
+
+private const val MAX_UI_RULES = 500
+private const val MAX_UI_PATTERN_LENGTH = 2000

@@ -50,26 +50,36 @@ class FontPrefs private constructor(context: Context) {
                 .put("id", item.id).put("label", item.label)
                 .put("value", item.value).put("type", item.type),
         )
+        ids
     }
 
     fun removeFont(key: String) = mutate { ids, map ->
-        removeString(ids, key)
         map.remove(key)
+        removeString(ids, key)
     }
 
-    private fun mutate(block: (JSONArray, org.json.JSONObject) -> Unit) {
+    /** Recorded file extension (`ttf` / `otf`) for [key] in `customFonts`, or null when unknown. */
+    fun extensionFor(key: String): String? = runCatching {
+        val mapRaw = sp.getString(NativeFontKeys.CUSTOM_FONTS_MAP, "{}") ?: "{}"
+        val o = org.json.JSONObject(mapRaw).optJSONObject(key) ?: return@runCatching null
+        o.optString("type").trim().lowercase().ifBlank { null }
+    }.getOrNull()
+
+    private fun mutate(block: (JSONArray, org.json.JSONObject) -> JSONArray) {
         val ids = JSONArray(sp.getString(NativeFontKeys.FONT_LIST_KEY, null) ?: "[]")
         val map = org.json.JSONObject(sp.getString(NativeFontKeys.CUSTOM_FONTS_MAP, "{}"))
-        block(ids, map)
+        val updatedIds = block(ids, map)
         sp.edit()
-            .putString(NativeFontKeys.FONT_LIST_KEY, ids.toString())
+            .putString(NativeFontKeys.FONT_LIST_KEY, updatedIds.toString())
             .putString(NativeFontKeys.CUSTOM_FONTS_MAP, map.toString())
             .apply()
     }
 
     private fun removeString(arr: JSONArray, value: String): JSONArray {
+        val existing = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) existing.add(arr.getString(i))
         val out = JSONArray()
-        for (i in 0 until arr.length()) if (arr.getString(i) != value) out.put(arr.getString(i))
+        removeFontIdFromList(existing, value).forEach { out.put(it) }
         return out
     }
 
@@ -82,3 +92,7 @@ class FontPrefs private constructor(context: Context) {
             }
     }
 }
+
+/** Pure list transform behind `fontList` id removal; JVM-testable without org.json / Android stubs. */
+internal fun removeFontIdFromList(ids: List<String>, key: String): List<String> =
+    ids.filterNot { it == key }

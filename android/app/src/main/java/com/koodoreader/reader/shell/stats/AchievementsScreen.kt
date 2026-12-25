@@ -54,6 +54,7 @@ fun AchievementsScreen(
     val app = context.applicationContext as Application
     val hub = remember(context) { ShellDataHub.get(app) }
     val statsPrefs = remember(context) { StatsPrefs(context) }
+    val statsViewPrefs = remember(context) { StatsViewPrefs.get(context) }
     val orgStore = remember(context) { BookOrgStore.get(context) }
 
     val books by hub.books.collectAsStateWithLifecycle()
@@ -70,6 +71,7 @@ fun AchievementsScreen(
     val libraryPrefs = remember(context) { LibraryPrefs(context) }
     val trashedKeys = remember(libraryPrefs, resumeTick) { libraryPrefs.trashed() }
     val goals = remember(statsPrefs, resumeTick) { statsPrefs.loadGoals() }
+    val minSec by statsViewPrefs.minSessionSeconds.collectAsStateWithLifecycle()
     val today = remember(resumeTick) { statsLocalTodayIso() }
 
     val hiddenBookKeys = remember(books, trashedKeys) {
@@ -78,7 +80,7 @@ fun AchievementsScreen(
 
     val badges = remember(
         books, hiddenBookKeys, sessions, manualEntries, annotations, words,
-        progressFractions, orgSnapshot, goals, today,
+        progressFractions, orgSnapshot, goals, today, minSec,
     ) {
         AchievementsLogic.compute(
             buildStatsBadgeInput(
@@ -87,11 +89,12 @@ fun AchievementsScreen(
                 sessions = sessions,
                 manualEntries = manualEntries,
                 annotations = annotations,
-                savedWordsCount = words.size,
+                savedWordsCount = countVisibleSavedWords(words, hiddenBookKeys),
                 progressFractions = progressFractions,
                 orgSnapshot = orgSnapshot,
                 goals = goals,
                 todayEpochDay = today.epochDay,
+                minSessionSeconds = minSec.toLong(),
             ),
         )
     }

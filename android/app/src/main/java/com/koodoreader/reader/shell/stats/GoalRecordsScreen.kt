@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.koodoreader.feature.stats.IsoDay
 import com.koodoreader.feature.stats.ReadingGoals
 import com.koodoreader.reader.R
+import com.koodoreader.reader.shell.LibraryPrefs
 import com.koodoreader.reader.shell.ShellDataHub
 import com.koodoreader.reader.shell.StatsPrefs
 import com.koodoreader.reader.shell.t
@@ -66,9 +67,13 @@ fun GoalRecordsScreen(
     val app = context.applicationContext as Application
     val hub = remember(context) { ShellDataHub.get(app) }
     val statsPrefs = remember(context) { StatsPrefs(context) }
+    val statsViewPrefs = remember(context) { StatsViewPrefs.get(context) }
+    val libraryPrefs = remember(context) { LibraryPrefs(context) }
 
+    val books by hub.books.collectAsStateWithLifecycle()
     val sessions by hub.sessions.collectAsStateWithLifecycle()
     val manualEntries by hub.manualEntries.collectAsStateWithLifecycle()
+    val minSec by statsViewPrefs.minSessionSeconds.collectAsStateWithLifecycle()
 
     val resumeTick = statsRememberResumeTick()
     LaunchedEffect(Unit) { hub.refresh() }
@@ -86,11 +91,39 @@ fun GoalRecordsScreen(
 
     var showInternalGoalSheet by remember { mutableStateOf(false) }
 
-    val secondsByDay = remember(sessions, manualEntries) { hub.secondsByDayEpoch() }
-    val wordsByDay = remember(sessions, manualEntries) { hub.wordsByDayEpoch() }
-    val earliestActivityEpochDay = remember(sessions, manualEntries) {
-        val sessionMin = sessions.minOfOrNull { it.day.epochDay }
-        val manualMin = manualEntries.mapNotNull { statsManualEpochDay(it) }.minOrNull()
+    val trashedKeys = remember(libraryPrefs, resumeTick) { libraryPrefs.trashed() }
+    // D-ST-02 + canonical session filter: goal records must match the main stats
+    // screen, never counting private or trashed books nor sub-threshold sessions.
+    val hiddenKeys = remember(books, trashedKeys) {
+        books.filter { it.isPrivate || it.key in trashedKeys }.map { it.key }.toSet() + trashedKeys
+    }
+    val filteredSessions = remember(sessions, hiddenKeys, minSec) {
+        effectiveSessionsForStats(sessions.filter { it.bookKey !in hiddenKeys }, minSec.toLong())
+    }
+    val filteredManual = remember(manualEntries, hiddenKeys) {
+        manualEntries.filter { it.bookKey == null || it.bookKey !in hiddenKeys }
+    }
+    val secondsByDay = remember(filteredSessions, filteredManual) {
+        val out = LinkedHashMap<Long, Long>()
+        for (s in filteredSessions) out[s.day.epochDay] = (out[s.day.epochDay] ?: 0L) + s.seconds
+        for (e in filteredManual) {
+            val ep = statsManualEpochDay(e) ?: continue
+            out[ep] = (out[ep] ?: 0L) + e.seconds
+        }
+        out
+    }
+    val wordsByDay = remember(filteredSessions, filteredManual) {
+        val out = LinkedHashMap<Long, Long>()
+        for (s in filteredSessions) out[s.day.epochDay] = (out[s.day.epochDay] ?: 0L) + s.words
+        for (e in filteredManual) {
+            val ep = statsManualEpochDay(e) ?: continue
+            out[ep] = (out[ep] ?: 0L) + e.words
+        }
+        out
+    }
+    val earliestActivityEpochDay = remember(filteredSessions, filteredManual) {
+        val sessionMin = filteredSessions.minOfOrNull { it.day.epochDay }
+        val manualMin = filteredManual.mapNotNull { statsManualEpochDay(it) }.minOrNull()
         when {
             sessionMin == null -> manualMin
             manualMin == null -> sessionMin

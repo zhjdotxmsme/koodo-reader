@@ -63,6 +63,10 @@ interface ReadingSessionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(rows: List<ReadingSessionEntity>)
 
+    /** Insert-only batch used by import: never overwrites existing rows. Returns rowIds (-1 on ignore). */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(rows: List<ReadingSessionEntity>): List<Long>
+
     @Query("SELECT * FROM reading_sessions ORDER BY startMillis ASC")
     suspend fun loadAll(): List<ReadingSessionEntity>
 
@@ -157,8 +161,8 @@ class InMemoryReadingSessionStore : ReadingSessionStore {
  *     a process kill therefore loses at most one flush interval.
  *  4. Row keys are `bookKey|day|sessionStart`, so re-flushing is idempotent
  *     (`OnConflictStrategy.REPLACE`).
- *  5. 防挂机封顶（[maxPageSeconds]，D-ST-01）：一次连续停留的累计秒数达到
- *     上限后，tick 继续保活但不再记时；换书或重新 [begin] 重置计数。
+ *  5. 防挂机封顶（[maxPageSeconds]，D-ST-01）：一次连续停留按毫秒累计，
+ *     达到上限后 tick 继续保活但不再记时；换书、翻页、idle 断开或重新 [begin] 重置额度。
  */
 class ReadingSessionRepository(
     private val store: ReadingSessionStore,
@@ -183,8 +187,8 @@ class ReadingSessionRepository(
     @Volatile
     var maxPageSeconds: Long = maxPageSeconds
 
-    /** 本次连续停留已累计的秒数（封顶计数器）。 */
-    private var pageAccumulatedSeconds: Long = 0L
+    /** 当前页连续停留已计入额度的毫秒数（精确毫秒累计，避免逐 tick 整秒截断超记）。 */
+    private var pageAccumulatedMillis: Long = 0L
 
     /**
      * Accumulated session rows of this process, keyed by `bookKey|day|sessionStart`.
@@ -202,6 +206,9 @@ class ReadingSessionRepository(
 
     val isActive: Boolean get() = bookKey != null
 
+    /** Currently open book key (read-only view of the active session). */
+    val activeBookKey: String? get() = bookKey
+
     /** Opens a session for [bookKey] (no-op when the same book is already open). */
     fun begin(bookKey: String, cfi: String? = null) {
         if (this.bookKey == bookKey) {
@@ -214,7 +221,8 @@ class ReadingSessionRepository(
         this.cfi = cfi
         sessionStartMillis = now
         lastTickMillis = now
-        pageAccumulatedSeconds = 0L
+        pageAccumulatedMillis = 0L
+        pendingMillis = 0L
     }
 
     /**
@@ -239,23 +247,65 @@ class ReadingSessionRepository(
             lastTickMillis = now
             // idle 断开结束上一段连续停留（见 KDoc），防挂机计数器随之清零，
             // 新停留段重新拥有完整的 maxPageSeconds 额度。
-            pageAccumulatedSeconds = 0L
+            pageAccumulatedMillis = 0L
             maybeFlush(force = true)
             return
         }
-        // Distribute the elapsed millis over the local days it spans, carrying
-        // the sub-second remainder forward into the newest part. The anti-idle
-        // cap (D-ST-01) truncates the credited gap so a reader parked on one
-        // page stops accumulating after maxPageSeconds.
-        val cappedGapMillis = if (maxPageSeconds > 0L) {
-            val room = (maxPageSeconds - pageAccumulatedSeconds).coerceAtLeast(0L) * 1000L
-            minOf(gap, room)
+        settleInterval(activeBook, now, wordsDelta)
+    }
+
+    /**
+     * 阅读器翻页 / 位置变更回调：先把距上次 tick/回调的真实墙钟区间按与 [tick]
+     * 相同的规则（跨天切分、sub-second 余数、当前页防挂机剩余额度）结算入账，
+     * 再推进 `lastTickMillis` 并重置当前页防挂机额度。后退翻页（`wordsDelta = 0`）
+     * 同样结算这段时间；本次新增字数 [wordsDelta] 只入账一次。
+     *
+     * 若距离上次 tick 已超过 [idleTimeoutMillis]（例如后台静置后第一次翻页），
+     * 先按 idle 规则断开上一段（后台停留时间不计时），再开启新段（新段字数仍记入）。
+     */
+    suspend fun onPositionChanged(wordsDelta: Long = 0L) {
+        val activeBook = bookKey ?: return
+        val now = nowMillis()
+        if (now - lastTickMillis > idleTimeoutMillis) {
+            closeActiveSession()
+            bookKey = activeBook
+            sessionStartMillis = now
+            lastTickMillis = now
+            pageAccumulatedMillis = 0L
+            if (wordsDelta != 0L) {
+                val day = IsoDay.ofMillis(now, zoneOffsetMinutes(now))
+                creditWords(activeBook, day, wordsDelta, at = now)
+            }
+            maybeFlush(force = true)
+        } else {
+            // 先用「旧页」剩余额度结算旧页停留区间，再为「新页」清零额度。
+            settleInterval(activeBook, now, wordsDelta)
+            pageAccumulatedMillis = 0L
+        }
+        if (unflushedWordsSinceFlush >= 500L) maybeFlush(force = true)
+    }
+
+    /**
+     * Shared non-idle interval settlement for [tick] and [onPositionChanged].
+     * [pageAccumulatedMillis] charges exact wall milliseconds against the page budget,
+     * so `pendingMillis` carry never inflates credited time past [maxPageSeconds].
+     */
+    private suspend fun settleInterval(activeBook: String, now: Long, wordsDelta: Long) {
+        val gap = now - lastTickMillis
+        if (gap < 0L) {
+            lastTickMillis = now
+            return
+        }
+        val creditedGapMillis = if (maxPageSeconds > 0L) {
+            val capMillis = maxPageSeconds.coerceAtMost(Long.MAX_VALUE / 1000L) * 1000L
+            val roomMillis = (capMillis - pageAccumulatedMillis).coerceAtLeast(0L)
+            minOf(gap, roomMillis)
         } else {
             gap
         }
-        pageAccumulatedSeconds += cappedGapMillis / 1000L
+        pageAccumulatedMillis += creditedGapMillis
         var remainder = pendingMillis
-        splitAcrossDays(lastTickMillis, lastTickMillis + cappedGapMillis, zoneOffsetMinutes)
+        splitAcrossDays(lastTickMillis, lastTickMillis + creditedGapMillis, zoneOffsetMinutes)
             .forEach { (day, millis) ->
                 val total = millis + remainder
                 val seconds = total / 1000L
@@ -269,33 +319,6 @@ class ReadingSessionRepository(
         // 封顶后仍推进 tick 锚点（保活语义），只是不再累加时间。
         lastTickMillis = now
         maybeFlush(force = false)
-    }
-
-    /**
-     * 阅读器翻页 / 位置变更回调：重置当前页防挂机累计秒数，并把本次前进阅读
-     * 估算出的新增阅读字数（`wordsDelta`）记入当天统计。
-     *
-     * 若距离上次 tick 已超过 [idleTimeoutMillis]（例如后台静置后第一次翻页），
-     * 先按 idle 规则断开上一段（后台停留时间不计时），再开启新段。
-     */
-    suspend fun onPositionChanged(wordsDelta: Long = 0L) {
-        val activeBook = bookKey ?: return
-        val now = nowMillis()
-        if (now - lastTickMillis > idleTimeoutMillis) {
-            lastTickMillis = now
-            closeActiveSession()
-            bookKey = activeBook
-            sessionStartMillis = now
-            maybeFlush(force = true)
-        }
-        lastTickMillis = now
-        pageAccumulatedSeconds = 0L
-        if (wordsDelta > 0L) {
-            val day = IsoDay.ofMillis(now, zoneOffsetMinutes(now))
-            creditWords(activeBook, day, wordsDelta, at = now)
-            unflushedWordsSinceFlush += wordsDelta
-            if (unflushedWordsSinceFlush >= 500L) maybeFlush(force = true)
-        }
     }
 
     /** Closes the open session and flushes everything buffered. */
@@ -344,9 +367,12 @@ class ReadingSessionRepository(
 
     private fun closeActiveSession() {
         // Nothing extra to persist: every credited second was already attributed
-        // to a (book, day) bucket by tick().
+        // to a (book, day) bucket by tick(). Sub-second carry and page budget belong
+        // to the closed segment and never leak into the next session/book.
         bookKey = null
         cfi = null
+        pendingMillis = 0L
+        pageAccumulatedMillis = 0L
     }
 
     private fun credit(bookKey: String, day: IsoDay, seconds: Long, wordsDelta: Long, at: Long) {
@@ -371,6 +397,7 @@ class ReadingSessionRepository(
         )
         dirtyKeys.add(key)
         if (seconds > 0L) unflushedSeconds += seconds
+        if (wordsDelta != 0L) unflushedWordsSinceFlush += wordsDelta
     }
 
     /** Words are attributed to the day of the current instant (`at`). */

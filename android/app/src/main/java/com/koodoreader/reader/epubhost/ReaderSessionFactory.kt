@@ -51,6 +51,7 @@ object ReaderSessionFactory {
         options: PaginatorOptions = PaginatorOptions(),
         /** EPUB only: paginate the first chapter first; call [EpubBookSession.expandRemaining] for the rest. */
         progressiveEpub: Boolean = false,
+        disableAuthorCss: Boolean = false,
     ): ReaderSession? = when (kindOf(format)) {
         // Let parse/paginate failures throw. NativeEpubScreen already wraps
         // this in runCatching and surfaces `openError` — swallowing here made
@@ -63,6 +64,7 @@ object ReaderSessionFactory {
             measurer,
             options,
             chapterLimit = if (progressiveEpub) 1 else null,
+            disableAuthorCss = disableAuthorCss,
         )
         Kind.TEXT -> TextBookSession.open(file, viewportWidthPx, viewportHeightPx, measurer, options)
         Kind.MOBI -> MobiBookSession.open(file, viewportWidthPx, viewportHeightPx, measurer, options)

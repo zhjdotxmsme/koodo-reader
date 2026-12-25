@@ -26,6 +26,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,12 +38,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.koodoreader.core.data.KoodoDatabaseProvider
+import com.koodoreader.core.data.entity.BookEntity
+import com.koodoreader.core.importer.EpubChapterLoader
 import com.koodoreader.core.importer.EpubWriter
+import com.koodoreader.engine.text.Chapter
 import com.koodoreader.engine.text.ChapterSplitter
-import com.koodoreader.reader.shell.t
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +58,36 @@ internal fun defaultEditedBookTitle(bookTitle: String): String =
 
 internal fun canSaveEditedBook(title: String, text: String, saving: Boolean): Boolean =
     !saving && title.trim().isNotEmpty() && text.isNotBlank()
+
+/** 会话草稿缓存键：绑定 holder 的 `putCounter` 与原始传入内容，换书/重新进入不会串稿。 */
+internal fun chapterEditorDraftSessionKey(
+    putCounter: Long,
+    bookTitle: String,
+    initialText: String,
+): String = "$putCounter|${initialText.hashCode()}|$bookTitle"
+
+/**
+ * O(N) 一次性从已拆好的章节列表提取正文（严禁在 map 内重复调用 `ChapterSplitter.split`）。
+ * 返回的 body 列表与 [chapters] 一一对应。
+ */
+internal fun extractChapterBodiesOnce(text: String, chapters: List<Chapter>): List<String> =
+    chapters.map { it.extract(text) }
+
+/** 用于把阅读器传入的章节纯文本与原书 EPUB 章节正文做空白不敏感匹配。 */
+internal fun normalizeChapterTextForMatch(raw: String): String =
+    raw.filterNot { it.isWhitespace() }
+
+private object DraftCache {
+    var text: String? = null
+    var title: String? = null
+    var key: String? = null
+
+    fun clear() {
+        text = null
+        title = null
+        key = null
+    }
+}
 
 /**
  * Runs a freshly generated EPUB through [LibraryViewModel.importFiles] so the
@@ -88,20 +124,14 @@ internal suspend fun importEditedEpubIntoLibrary(
             stagedFile,
         )
 
-        // Never attach to a different batch's state: wait until idle first.
         val idleBefore = withTimeoutOrNull(60_000L) {
             libraryViewModel.importState.first { it !is ImportState.Running }
         } ?: return "Timed out waiting for the previous import to finish"
 
-        // Launch on Main. viewModelScope uses Main.immediate, so importFiles sets
-        // state to a fresh Running instance before returning on Main.
         withContext(Dispatchers.Main.immediate) {
             libraryViewModel.importFiles(listOf(uri))
         }
 
-        // Match a state instance emitted strictly after our call (all Running /
-        // Finished emissions allocate fresh data instances), avoiding stale
-        // Finished values from an earlier import.
         val terminal = withTimeoutOrNull(300_000L) {
             libraryViewModel.importState.first { state ->
                 state !== idleBefore && (state is ImportState.Finished || state is ImportState.Idle)
@@ -128,13 +158,148 @@ internal suspend fun importEditedEpubIntoLibrary(
     }
 }
 
+private class LocatedRouteChapter(
+    val plainEpubFile: File,
+    val ownedTempCopy: File?,
+    val chapterId: String,
+    val originalHref: String,
+    val chapterTitle: String,
+)
+
+/**
+ * 在原书 EPUB 中定位待替换的章节（优先 `holder.bookKey` + `holder.chapterId`，
+ * 其次按书名 + `initialText` 匹配原书章节正文）。找不到返回 null（走纯手动新建 EPUB 回退）。
+ */
+private suspend fun locateOriginalChapterForRoute(
+    context: Context,
+    holderBookKey: String?,
+    holderChapterId: String?,
+    bookTitle: String,
+    initialText: String,
+): LocatedRouteChapter? = withContext(Dispatchers.IO) {
+    val db = KoodoDatabaseProvider.get(context.applicationContext)
+    val booksDir = File(context.filesDir, "books")
+
+    val candidateBooks: List<BookEntity> = runCatching {
+        val byKey = holderBookKey?.takeIf { it.isNotBlank() }?.let { db.bookDao().getByKey(it) }
+        if (byKey != null) {
+            listOf(byKey)
+        } else if (bookTitle.isNotBlank()) {
+            val all = db.bookDao().observeAll().first()
+                .filter { it.format.isNullOrBlank() || it.format.equals("epub", ignoreCase = true) ||
+                    it.path.orEmpty().contains(".epub", ignoreCase = true) }
+            all.sortedWith(
+                compareByDescending<BookEntity> { it.name == bookTitle }
+                    .thenBy { kotlin.math.abs((it.name.orEmpty().length - bookTitle.length)) },
+            ).take(5)
+        } else {
+            emptyList()
+        }
+    }.getOrDefault(emptyList())
+
+    for (book in candidateBooks) {
+        val resolved = runCatching {
+            ReaderFiles.resolveBookFile(
+                booksDir = booksDir,
+                bookKey = book.key,
+                format = book.format ?: "EPUB",
+                recordedPath = book.path,
+            ) ?: ReaderFiles.resolveBookFile(
+                booksDir = booksDir,
+                bookKey = book.key,
+                format = "epub",
+                recordedPath = book.path,
+            )
+        }.getOrNull() ?: continue
+
+        val plain = runCatching {
+            ReaderFiles.decryptForReading(booksDir, resolved, context.cacheDir)
+        }.getOrNull() ?: continue
+
+        // 私有副本隔离生命周期，避免清理时影响并发打开的同一本书。
+        val ownedCopy: File? = if (runCatching { plain.canonicalPath != resolved.canonicalPath }.getOrDefault(false)) {
+            runCatching {
+                val dir = File(context.cacheDir, "chapter-editor").apply { mkdirs() }
+                val copy = File(dir, "route-plain-${book.key}-${System.currentTimeMillis()}.epub")
+                plain.copyTo(copy, overwrite = true)
+                copy
+            }.getOrNull()
+        } else {
+            null
+        }
+        val sourceFile = ownedCopy ?: plain
+
+        val found = runCatching {
+            EpubChapterLoader.open(sourceFile).use { loader ->
+                val descriptors = loader.descriptors()
+                val spineChapters = loader.epubSpine.chapters
+                var targetIndex = -1
+
+                if (!holderChapterId.isNullOrBlank()) {
+                    val byId = descriptors.indexOfFirst { it.id == holderChapterId }
+                    if (byId >= 0) {
+                        targetIndex = byId
+                    } else if (holderChapterId.startsWith("spine:")) {
+                        val ord = holderChapterId.removePrefix("spine:").toIntOrNull()
+                        if (ord != null && ord in descriptors.indices) targetIndex = ord
+                    }
+                }
+
+                if (targetIndex < 0 && initialText.isNotBlank()) {
+                    val targetNorm = normalizeChapterTextForMatch(initialText)
+                    var fallbackIndex = -1
+                    for (i in descriptors.indices) {
+                        val rawText = runCatching {
+                            loader.load(descriptors[i].id).blocks.joinToString("\n") { b -> b.text }
+                        }.getOrNull() ?: continue
+                        if (fallbackIndex < 0 && kotlin.math.abs(rawText.length - initialText.length) <= 64) {
+                            val loadedNorm = normalizeChapterTextForMatch(rawText)
+                            if (loadedNorm == targetNorm) {
+                                targetIndex = i
+                                break
+                            }
+                            val prefix = targetNorm.take(120)
+                            if (fallbackIndex < 0 && prefix.length >= 20 && loadedNorm.contains(prefix)) {
+                                fallbackIndex = i
+                            }
+                        }
+                    }
+                    if (targetIndex < 0) targetIndex = fallbackIndex
+                }
+
+                if (targetIndex in descriptors.indices) {
+                    val zipHref = spineChapters.getOrNull(targetIndex)?.href
+                    if (zipHref != null) {
+                        LocatedRouteChapter(
+                            plainEpubFile = sourceFile,
+                            ownedTempCopy = ownedCopy,
+                            chapterId = descriptors[targetIndex].id,
+                            originalHref = zipHref,
+                            chapterTitle = descriptors[targetIndex].title.orEmpty(),
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+
+        if (found != null) return@withContext found
+        // 本候选书未定位到目标章节：清理私有临时副本再试下一本。
+        ownedCopy?.let { f -> runCatching { f.delete() } }
+    }
+    null
+}
+
 /**
  * Chapter editor route (ShellNav.CHAPTER_EDITOR):
- * - when opened from a chapter with [initialText] present, edits that text and
- *   saves it as a NEW EPUB imported into Room (original file never modified);
- * - when opened from Settings with an empty holder, shows a friendly hint and
- *   lets the user type a new book title + text manually, then saves it as a new
- *   EPUB into the library.
+ * - edits [initialText] (with rotation-safe draft cache and debounced split preview);
+ * - when opened from an EPUB chapter, replaces (or splits in place) that chapter on the
+ *   original EPUB zip base via [EpubZipEditor] (all other chapters/images/CSS kept byte-for-byte)
+ *   and imports the result as a NEW book into the library;
+ * - when opened manually (Settings, empty holder), builds a fresh EPUB via [EpubWriter].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -146,48 +311,138 @@ fun ChapterEditorRoute(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val defaultTitle = remember(bookTitle) { defaultEditedBookTitle(bookTitle) }
-    var bookNameInput by remember { mutableStateOf(defaultTitle) }
-    var text by remember { mutableStateOf(initialText) }
+    val sessionKey = remember(bookTitle, initialText) {
+        chapterEditorDraftSessionKey(ReaderChapterEditorHolder.putCounter, bookTitle, initialText)
+    }
+    val defaultTitle = defaultEditedBookTitle(bookTitle)
+
+    var bookNameInput by remember(sessionKey) {
+        mutableStateOf(
+            if (DraftCache.key == sessionKey && DraftCache.title != null) DraftCache.title.orEmpty() else defaultTitle,
+        )
+    }
+    var text by remember(sessionKey) {
+        mutableStateOf(
+            if (DraftCache.key == sessionKey && DraftCache.text != null) DraftCache.text.orEmpty() else initialText,
+        )
+    }
     var saving by remember { mutableStateOf(false) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
     var saveFailed by remember { mutableStateOf(false) }
+    var routeTempCopy by remember { mutableStateOf<File?>(null) }
+
+    DisposableEffect(sessionKey) {
+        onDispose {
+            // 若用户中途离开且临时副本已生成，清理私有临时明文。
+            routeTempCopy?.let { f -> runCatching { if (f.exists()) f.delete() } }
+        }
+    }
 
     val savedOkLabel = t("Saved as a new book on your bookshelf (original book unchanged)")
     val saveFailedLabel = t("Save failed")
     val untitledLabel = t("Untitled")
     val holderEmpty = initialText.isBlank()
 
-    // 拆分预览：与保存时的切分完全一致（同一 ChapterSplitter + 用户正则）。
-    val parserRegex = TxtChapterRules(context).parserRegex
-    val splitRawTitles = remember(text, parserRegex) {
-        ChapterSplitter.split(
-            text,
-            ChapterSplitter.Options(parserRegex = parserRegex),
-        ).map { it.title }
+    val parserRegex = remember(context) { TxtChapterRules(context).parserRegex }
+
+    // 防抖拆分预览：300ms 在 Default 线程只算一次 ChapterSplitter.split。
+    var splitChapters by remember(sessionKey) { mutableStateOf<List<Chapter>>(emptyList()) }
+    var splitSourceText by remember(sessionKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(text, parserRegex, sessionKey) {
+        val targetText = text
+        delay(300L)
+        val computed = withContext(Dispatchers.Default) {
+            runCatching {
+                ChapterSplitter.split(
+                    targetText,
+                    ChapterSplitter.Options(parserRegex = parserRegex),
+                )
+            }.getOrDefault(emptyList())
+        }
+        splitChapters = computed
+        splitSourceText = targetText
     }
-    val splitTitles = splitRawTitles.map { it.ifEmpty { untitledLabel } }
+
+    val previewLimit = 100
 
     fun save() {
         if (!canSaveEditedBook(bookNameInput, text, saving)) return
+        val currentText = text
+        val currentParserRegex = parserRegex
+        val cleanTitle = bookNameInput.trim()
         saving = true
+        saveFailed = false
         scope.launch {
             var errorDetail: String? = null
             var outFile: File? = null
+            var ownedCopy: File? = null
             try {
-                val cleanTitle = bookNameInput.trim()
                 val out = withContext(Dispatchers.IO) {
+                    // 拆分只做一次（预览结果已匹配当前文本时直接复用），随后一次性提取正文。
+                    val chapters = if (splitSourceText == currentText && splitChapters.isNotEmpty()) {
+                        splitChapters
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            ChapterSplitter.split(
+                                currentText,
+                                ChapterSplitter.Options(parserRegex = currentParserRegex),
+                            )
+                        }
+                    }
+                    val bodies = extractChapterBodiesOnce(currentText, chapters)
+                    val parts = chapters.zip(bodies).filter { (_, body) -> body.isNotBlank() }
+                    require(parts.isNotEmpty()) { "Edited text produced no non-empty chapter content" }
+
                     val stagingDir = File(context.cacheDir, "chapter-editor").apply { mkdirs() }
-                    File(stagingDir, "manual-edited-${System.currentTimeMillis()}.epub").also { target ->
+                    val target = File(stagingDir, "edited-${System.currentTimeMillis()}.epub")
+
+                    // 优先在原书 EPUB zip 基底上原位替换/拆章（其它章节原字节保留）。
+                    val located = locateOriginalChapterForRoute(
+                        context = context,
+                        holderBookKey = ReaderChapterEditorHolder.bookKey,
+                        holderChapterId = ReaderChapterEditorHolder.chapterId,
+                        bookTitle = bookTitle,
+                        initialText = initialText,
+                    )
+                    if (located != null) {
+                        ownedCopy = located.ownedTempCopy
+                        routeTempCopy = located.ownedTempCopy
+                        try {
+                            val newChapters = parts.map { (chapter, body) ->
+                                EpubZipEditor.NewChapter(
+                                    title = chapter.title.ifBlank { cleanTitle },
+                                    bodyText = body,
+                                    sourceChapterId = located.chapterId,
+                                )
+                            }
+                            EpubZipEditor.repack(
+                                sourceEpub = located.plainEpubFile,
+                                outFile = target,
+                                edits = listOf(
+                                    EpubZipEditor.ChapterEdit(
+                                        chapterId = located.chapterId,
+                                        originalHref = located.originalHref,
+                                        newChapters = newChapters,
+                                    ),
+                                ),
+                                newBookTitle = cleanTitle.ifBlank { null },
+                            )
+                        } finally {
+                            located.ownedTempCopy?.let { f -> runCatching { f.delete() } }
+                            routeTempCopy = null
+                        }
+                    } else {
+                        // 纯手动文本入口（或定位不到原书原章）回退新建独立 EPUB。
                         EpubWriter.write(
                             target,
                             title = cleanTitle,
                             author = null,
-                            chapters = splitTitles.mapIndexed { i, title ->
-                                EpubWriter.Chapter(title, bodyFor(text, parserRegex, i))
+                            chapters = parts.map { (chapter, body) ->
+                                EpubWriter.Chapter(title = chapter.title.ifBlank { cleanTitle }, body = body)
                             },
                         )
                     }
+                    target
                 }
                 outFile = out
                 errorDetail = importEditedEpubIntoLibrary(context, libraryViewModel, out)
@@ -197,10 +452,14 @@ fun ChapterEditorRoute(
                 errorDetail = e.message ?: e.javaClass.simpleName
             } finally {
                 outFile?.delete()
+                ownedCopy?.let { runCatching { it.delete() } }
+                routeTempCopy = null
                 saving = false
             }
             saveFailed = errorDetail != null
             savedMessage = if (errorDetail == null) {
+                DraftCache.clear()
+                ReaderChapterEditorHolder.clear()
                 savedOkLabel
             } else {
                 "$saveFailedLabel: $errorDetail"
@@ -253,6 +512,9 @@ fun ChapterEditorRoute(
                 value = bookNameInput,
                 onValueChange = {
                     bookNameInput = it
+                    DraftCache.title = it
+                    DraftCache.text = text
+                    DraftCache.key = sessionKey
                     savedMessage = null
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -264,6 +526,9 @@ fun ChapterEditorRoute(
                 value = text,
                 onValueChange = {
                     text = it
+                    DraftCache.text = it
+                    DraftCache.title = bookNameInput
+                    DraftCache.key = sessionKey
                     savedMessage = null
                 },
                 modifier = Modifier
@@ -273,15 +538,25 @@ fun ChapterEditorRoute(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = t("Split preview") + " · " + splitTitles.size + " " + t("Chapters"),
+                text = t("Split preview") + " · " + splitChapters.size + " " + t("Chapters"),
                 style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.height(4.dp))
-            splitTitles.forEach { title ->
+            // 最多渲染前 100 个标题，避免无懒加载 Column 中渲染数万标题导致 OOM。
+            splitChapters.take(previewLimit).forEach { chapter ->
                 Text(
-                    title,
+                    chapter.title.ifEmpty { untitledLabel },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (splitChapters.size > previewLimit) {
+                Text(
+                    text = t("Showing {shown} of {total}")
+                        .replace("{shown}", previewLimit.toString())
+                        .replace("{total}", splitChapters.size.toString()),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -303,6 +578,7 @@ fun ChapterEditorRoute(
                     onClick = {
                         text = initialText
                         bookNameInput = defaultTitle
+                        DraftCache.clear()
                         savedMessage = null
                     },
                     enabled = !saving,
@@ -329,28 +605,43 @@ fun ChapterEditorRoute(
     }
 }
 
-/** The body of the i-th split chapter (offsets from the same splitter). */
-private fun bodyFor(text: String, parserRegex: String, index: Int): String {
-    val chapters = ChapterSplitter.split(
-        text,
-        ChapterSplitter.Options(parserRegex = parserRegex),
-    )
-    val chapter = chapters.getOrNull(index) ?: return ""
-    return chapter.extract(text)
-}
-
 /**
  * Passes the chapter being edited from the reader into the editor route:
  * a full chapter is far too large for navigation arguments, so it travels
- * through this process-wide slot (put on entry click, take on route entry).
+ * through this process-wide slot.
+ *
+ * [take] is non-destructive so Activity recreation (rotation / dark-mode change)
+ * in `ShellNavHost`'s `remember { ReaderChapterEditorHolder.take() }` still
+ * receives `(bookTitle, chapterText)`. [put] clears any previous draft cache so
+ * opening a new chapter never resurrects the previous chapter's edits.
  */
 object ReaderChapterEditorHolder {
     var pending: Pair<String, String>? = null
 
-    fun put(bookTitle: String, text: String) {
+    var bookKey: String? = null
+        private set
+
+    var chapterId: String? = null
+        private set
+
+    var putCounter: Long = 0L
+        private set
+
+    fun put(bookTitle: String, text: String, bookKey: String? = null, chapterId: String? = null) {
         pending = bookTitle to text
+        this.bookKey = bookKey
+        this.chapterId = chapterId
+        putCounter++
+        DraftCache.clear()
     }
 
-    fun take(): Pair<String, String> =
-        pending.also { pending = null } ?: ("" to "")
+    fun take(): Pair<String, String> = pending ?: ("" to "")
+
+    fun clear() {
+        pending = null
+        bookKey = null
+        chapterId = null
+        putCounter++
+        DraftCache.clear()
+    }
 }

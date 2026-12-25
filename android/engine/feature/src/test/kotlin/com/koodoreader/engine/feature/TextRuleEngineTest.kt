@@ -177,5 +177,93 @@ class TextRuleEngineTest {
         )
         val result = engine.apply("his name is", rules)
         assertEquals("his \${+5} is", result.text)
+        assertTrue(result.hasWarnings)
+    }
+
+    @Test
+    fun `arithmetic expands alongside dollar group references and literal backslashes`() {
+        val result = engine.apply(
+            "3 alpha",
+            listOf(
+                rule(
+                    pattern = "(\\d+)\\s+(\\w+)",
+                    replacement = "\${+1}-$2-\${2}",
+                    isRegex = true,
+                ),
+            ),
+        )
+        assertEquals("4-alpha-alpha", result.text)
+        assertFalse(result.hasWarnings, "unexpected warnings: ${result.warnings}")
+    }
+
+    @Test
+    fun `arithmetic plus dollar2 and backslash on matching chapter line`() {
+        val result = engine.apply(
+            "第3章 正文",
+            listOf(
+                rule(
+                    pattern = "第(\\d+)章\\s+(\\S+)",
+                    replacement = "第\${+1}章 \$2 \\目录 \${2}",
+                    isRegex = true,
+                ),
+            ),
+        )
+        assertEquals("第4章 正文 \\目录 正文", result.text)
+        assertFalse(result.hasWarnings, "unexpected warnings: ${result.warnings}")
+    }
+
+    @Test
+    fun `multiply divide and decimal arithmetic work without long overflow`() {
+        val mul = engine.apply("5", listOf(rule(pattern = "(\\d+)", replacement = "\${*3}", isRegex = true)))
+        assertEquals("15", mul.text)
+
+        val div = engine.apply("5", listOf(rule(pattern = "(\\d+)", replacement = "\${/2}", isRegex = true)))
+        assertEquals("2.5", div.text)
+
+        val divExact = engine.apply("10", listOf(rule(pattern = "(\\d+)", replacement = "\${/2}", isRegex = true)))
+        assertEquals("5", divExact.text)
+
+        val divRecurring = engine.apply("1", listOf(rule(pattern = "(\\d+)", replacement = "\${/3}", isRegex = true)))
+        assertEquals("0.3333333333", divRecurring.text)
+
+        val dec = engine.apply("0.5", listOf(rule(pattern = "([0-9.]+)", replacement = "\${+1}", isRegex = true)))
+        assertEquals("1.5", dec.text)
+
+        val minus = engine.apply("1", listOf(rule(pattern = "(-?\\d+)", replacement = "\${-2}", isRegex = true)))
+        assertEquals("-1", minus.text)
+
+        val big = engine.apply(
+            "9000000000000000000000000000",
+            listOf(rule(pattern = "(\\d+)", replacement = "\${+1}", isRegex = true)),
+        )
+        assertEquals("9000000000000000000000000001", big.text)
+    }
+
+    @Test
+    fun `division by zero and non numeric group keep original token with warning`() {
+        val divZero = engine.apply("10", listOf(rule(pattern = "(\\d+)", replacement = "\${/0}", isRegex = true)))
+        assertEquals("\${/0}", divZero.text)
+        assertTrue(divZero.hasWarnings)
+
+        val nonNum = engine.apply("abc", listOf(rule(pattern = "(\\w+)", replacement = "x\${*2}y", isRegex = true)))
+        assertEquals("x\${*2}y", nonNum.text)
+        assertTrue(nonNum.hasWarnings)
+    }
+
+    @Test
+    fun `explicit braced group references and out of range groups never leak raw dollar syntax`() {
+        val ok = engine.apply(
+            "ab",
+            listOf(rule(pattern = "(a)(b)", replacement = "\${2}\${1}", isRegex = true)),
+        )
+        assertEquals("ba", ok.text)
+        assertFalse(ok.hasWarnings)
+
+        val outOfRange = engine.apply(
+            "3b",
+            listOf(rule(pattern = "(\\d+)(b)", replacement = "\${99}|\$99|\${+1}", isRegex = true)),
+        )
+        assertEquals("\${99}|\$99|4", outOfRange.text)
+        assertTrue(outOfRange.hasWarnings)
     }
 }

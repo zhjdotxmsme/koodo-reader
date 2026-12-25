@@ -29,10 +29,15 @@ class Localization(
         this.language = normalize(language)
     }
 
-    /** Translate [key]; falls back to English, then to the key itself. */
+    /** Translate [key]; falls back to base language (e.g. `fr-FR` → `fr`), then English, then the key itself. */
     fun t(key: String): String {
         val direct = catalogs[language]?.get(key)
         if (direct != null) return direct
+        val baseLanguage = language.substringBefore('-')
+        if (baseLanguage != language) {
+            val baseHit = catalogs[baseLanguage]?.get(key)
+            if (baseHit != null) return baseHit
+        }
         if (language != FALLBACK_LANGUAGE) {
             val en = catalogs[FALLBACK_LANGUAGE]?.get(key)
             if (en != null) return en
@@ -46,14 +51,20 @@ class Localization(
     companion object {
         const val FALLBACK_LANGUAGE = "en"
 
-        /** "zh-cn" / "ZH_CN" → "zh-CN" style normalization; unknown → "en". */
+        /**
+         * BCP-47 style normalization: `"zh-cn"` / `"ZH_hant_tw"` → `"zh-CN"` / `"zh-Hant-TW"`;
+         * primary subtag lowercase, 4-letter script title-cased (`Hant`/`Hans`),
+         * 2-letter alpha region uppercase (`CN`/`TW`), remaining subtags lowercase.
+         */
         fun normalize(raw: String): String {
             if (raw.isBlank()) return FALLBACK_LANGUAGE
-            val parts = raw.trim().replace('_', '-').split('-')
-            return when (parts.size) {
-                1 -> parts[0].lowercase()
-                else -> parts[0].lowercase() + "-" + parts.drop(1).joinToString("-") { p ->
-                    if (p.length == 4) p.uppercase() else p.uppercase()
+            val parts = raw.trim().replace('_', '-').split('-').filter { it.isNotBlank() }
+            if (parts.isEmpty()) return FALLBACK_LANGUAGE
+            return parts[0].lowercase() + parts.drop(1).joinToString("") { p ->
+                "-" + when {
+                    p.length == 4 -> p.lowercase().replaceFirstChar { it.uppercaseChar() }
+                    p.length == 2 -> p.uppercase()
+                    else -> p.lowercase()
                 }
             }
         }

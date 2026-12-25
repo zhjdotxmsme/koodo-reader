@@ -72,6 +72,7 @@ import com.koodoreader.reader.shell.LibraryPrefs
 import com.koodoreader.reader.shell.LocalI18n
 import com.koodoreader.reader.shell.NoteKindSemantics
 import com.koodoreader.reader.shell.NoteListItem
+import com.koodoreader.reader.shell.PrivateBooksGate
 import com.koodoreader.reader.shell.ShellDataHub
 import com.koodoreader.reader.shell.StatsPrefs
 import com.koodoreader.reader.shell.org.BookOrgStore
@@ -147,17 +148,19 @@ fun ReedenStatsScreen(
     LaunchedEffect(Unit) { hub.refresh() }
 
     val libraryPrefs = remember(context) { LibraryPrefs(context) }
+    val gateUnlocked by PrivateBooksGate.shared(libraryPrefs).unlockedFlow.collectAsStateWithLifecycle()
     val trashedKeys = remember(libraryPrefs, resumeTick) { libraryPrefs.trashed() }
     val shelvesMap = remember(libraryPrefs, resumeTick) { libraryPrefs.shelves() }
-    val showPrivate = remember(libraryPrefs, resumeTick) { libraryPrefs.showPrivate }
     var maxPageSec by remember(statsPrefs, resumeTick) { mutableStateOf(statsPrefs.loadMaxPageSeconds()) }
     val goals = remember(statsPrefs, resumeTick) { statsPrefs.loadGoals() }
 
     val hiddenSessionBookKeys = remember(books, trashedKeys) {
         books.filter { it.key in trashedKeys || it.isPrivate }.map { it.key }.toSet() + trashedKeys
     }
-    val activeBooks = remember(books, trashedKeys, showPrivate) {
-        books.filter { it.key !in trashedKeys && (!it.isPrivate || showPrivate) }
+    // D-ST-02: stats covers, book counts and durations never include private or
+    // trashed books, regardless of the shelf's showPrivate switch or unlock state.
+    val activeBooks = remember(books, trashedKeys) {
+        books.filter { it.key !in trashedKeys && !it.isPrivate }
     }
     val activeBooksByKey = remember(activeBooks) { activeBooks.associateBy { it.key } }
 
@@ -219,7 +222,7 @@ fun ReedenStatsScreen(
 
     val badges = remember(
         books, hiddenSessionBookKeys, sessions, manualEntries, annotations, words,
-        progressFractions, orgSnapshot, goals, today,
+        progressFractions, orgSnapshot, goals, today, minSec,
     ) {
         AchievementsLogic.compute(
             buildStatsBadgeInput(
@@ -228,12 +231,46 @@ fun ReedenStatsScreen(
                 sessions = sessions,
                 manualEntries = manualEntries,
                 annotations = annotations,
-                savedWordsCount = words.size,
+                savedWordsCount = countVisibleSavedWords(words, hiddenSessionBookKeys),
                 progressFractions = progressFractions,
                 orgSnapshot = orgSnapshot,
                 goals = goals,
                 todayEpochDay = today.epochDay,
+                minSessionSeconds = minSec.toLong(),
             ),
+        )
+    }
+
+    val overviewActiveBookKeys = remember(activeBooks) { activeBooks.map { it.key } }
+    val overviewThoughtEpochDays = remember(annotations, hiddenSessionBookKeys) {
+        annotations.mapNotNull { item ->
+            if (!NoteKindSemantics.isThought(item) || item.bookKey in hiddenSessionBookKeys) {
+                null
+            } else {
+                statsNoteEpochDay(item)
+            }
+        }
+    }
+    val isAllTimePeriod = slice.period == StatsPeriod.ALL
+    // Single source of truth for summary cards and the share summary.
+    val curTotals = remember(
+        slice.startEpoch, slice.endEpoch, isAllTimePeriod, today, sessions, manualEntries,
+        hiddenSessionBookKeys, minSec, averageByReadingDays, finishedAtMap,
+        overviewActiveBookKeys, overviewThoughtEpochDays,
+    ) {
+        computeOverviewPeriodTotals(
+            startEpoch = slice.startEpoch,
+            endEpoch = slice.endEpoch,
+            isAllTime = isAllTimePeriod,
+            todayEpochDay = today.epochDay,
+            sessions = sessions,
+            manualEntries = manualEntries,
+            hiddenBookKeys = hiddenSessionBookKeys,
+            minSessionSeconds = minSec,
+            averageByReadingDays = averageByReadingDays,
+            finishedAtByKey = finishedAtMap,
+            activeBookKeys = overviewActiveBookKeys,
+            noteEpochDays = overviewThoughtEpochDays,
         )
     }
 
@@ -270,10 +307,10 @@ fun ReedenStatsScreen(
     val lblBooksTouched = t("Books read")
     val lblBooksFinished = t("Books finished")
     val shareTitleBase = t("Reading Stats")
-    val shareDurationStr = statsFormatDuration(slice.totalSeconds)
-    val shareWordsStr = formatCompactCount(slice.totalWords)
-    val shareReadingDaysStr = t("{n} days").replace("{n}", slice.activeDays.toString())
-    val shareBooksTouchedStr = t("{n} books").replace("{n}", slice.booksTouched.toString())
+    val shareDurationStr = statsFormatDuration(curTotals.totalSeconds)
+    val shareWordsStr = formatCompactCount(curTotals.totalWords)
+    val shareReadingDaysStr = t("{n} days").replace("{n}", curTotals.activeDays.toString())
+    val shareBooksTouchedStr = t("{n} books").replace("{n}", curTotals.booksTouched.toString())
     val shareBooksFinishedCount = StatsRangeLogic.countFinishedInEpochDays(
         finishedAtByKey = finishedAtMap,
         bookKeys = activeBooks.map { it.key },
@@ -406,6 +443,7 @@ fun ReedenStatsScreen(
                     StatsModuleId.SUMMARY_CARDS -> SummaryCardsModule(
                         enabledMetrics = enabledMetrics,
                         slice = slice,
+                        curTotals = curTotals,
                         periodOffset = periodOffset,
                         today = today,
                         earliest = earliest,
@@ -636,6 +674,7 @@ private fun numericDeltaPair(current: Long, previous: Long?, flatLabel: String):
 private fun SummaryCardsModule(
     enabledMetrics: List<String>,
     slice: StatsPeriodSlice,
+    curTotals: OverviewPeriodTotals,
     periodOffset: Int,
     today: IsoDay,
     earliest: IsoDay,
@@ -673,27 +712,6 @@ private fun SummaryCardsModule(
     }
 
     val isAllTime = slice.period == StatsPeriod.ALL
-    val curTotals = remember(
-        slice.startEpoch, slice.endEpoch, isAllTime, today, sessions, manualEntries,
-        hiddenBookKeys, minSessionSeconds, averageByReadingDays, finishedAtByKey,
-        activeBookKeys, thoughtEpochDays,
-    ) {
-        computeOverviewPeriodTotals(
-            startEpoch = slice.startEpoch,
-            endEpoch = slice.endEpoch,
-            isAllTime = isAllTime,
-            todayEpochDay = today.epochDay,
-            sessions = sessions,
-            manualEntries = manualEntries,
-            hiddenBookKeys = hiddenBookKeys,
-            minSessionSeconds = minSessionSeconds,
-            averageByReadingDays = averageByReadingDays,
-            finishedAtByKey = finishedAtByKey,
-            activeBookKeys = activeBookKeys,
-            noteEpochDays = thoughtEpochDays,
-        )
-    }
-
     val prevRange = remember(slice.period, today, periodOffset, earliest) {
         previousAdjacentRange(slice.period, today, periodOffset, earliest)
     }
@@ -847,10 +865,15 @@ private fun SummaryCardsModule(
                 )
             }
             StatMetricId.AVG_SPEED -> {
-                val d = numericDeltaPair(curTotals.wordsPerMinute, prevTotals?.wordsPerMinute, flatLabel)
+                val hasSpeedData = curTotals.totalWords > 0L && curTotals.wordsPerMinute > 0L
+                val d = if (hasSpeedData) {
+                    numericDeltaPair(curTotals.wordsPerMinute, prevTotals?.wordsPerMinute, flatLabel)
+                } else {
+                    null
+                }
                 OverviewCellModel(
                     label = t("Reading speed"),
-                    valueText = "${curTotals.wordsPerMinute} $speedUnit",
+                    valueText = if (hasSpeedData) "${curTotals.wordsPerMinute} $speedUnit" else "—",
                     iconRes = R.drawable.ic_r_trend,
                     deltaText = d?.first,
                     deltaAccent = d?.second == true,

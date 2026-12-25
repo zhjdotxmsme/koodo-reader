@@ -117,13 +117,15 @@ fun ReedenNotesScreen(
         selectedKeys = hashSetOf()
     }
 
-    val allTags = remember(state.items) { state.items.flatMap { it.tags }.distinct().sorted() }
+    // 普通笔记中心排除独立书评行（书评统一在「我的书评」管理与统计，避免双重计数/重复导出）。
+    val noteItems = remember(state.items) { state.items.filterNot { isBookReviewListItem(it) } }
+    val allTags = remember(noteItems) { noteItems.flatMap { it.tags }.distinct().sorted() }
     val booksByKey = remember(books) { books.associateBy { it.key } }
     val bookAuthors = remember(books) { books.associate { it.key to it.author } }
 
     // 当前类型筛选后、未搜索/标签过滤前的集合（用于类型总数、搜索占位与组内计数口径）。
-    val kindScopedItems = remember(state.items, kindFilter) {
-        state.items.filter { kindFilter.matches(it) }
+    val kindScopedItems = remember(noteItems, kindFilter) {
+        noteItems.filter { kindFilter.matches(it) }
     }
 
     val filteredItems = remember(kindScopedItems, state.titles, query, tagFilter, order) {
@@ -150,8 +152,8 @@ fun ReedenNotesScreen(
     val filtersLocked = selectionMode || selectedKeys.isNotEmpty()
 
     // 从未过滤全集取回选中项，保证「已选 N 项」与删除/导出/复制集合严格一致。
-    val selectedItems = remember(state.items, selectedKeys) {
-        NotesCenterLogic.selectedFromAll(state.items, selectedKeys)
+    val selectedItems = remember(noteItems, selectedKeys) {
+        NotesCenterLogic.selectedFromAll(noteItems, selectedKeys)
     }
     val allVisibleSelected = filteredItems.isNotEmpty() && filteredItems.all { it.uiKey in selectedKeys }
 
@@ -161,6 +163,7 @@ fun ReedenNotesScreen(
     val exportSuccessMsg = t("Export succeeded")
     val exportEmptyMsg = t("No items to export")
     val exportFailedMsg = t("Export failed")
+    val bookmarkLabel = t("Bookmark")
     val groupUnitLabel = noteKindUnitLabel(kindFilter)
     val searchPlaceholder = noteKindSearchPlaceholder(kindFilter, kindScopedItems.size)
 
@@ -179,6 +182,7 @@ fun ReedenNotesScreen(
                     successMessage = exportSuccessMsg,
                     emptyMessage = exportEmptyMsg,
                     failureMessage = exportFailedMsg,
+                    bookmarkLabel = bookmarkLabel,
                 )
             }
         }
@@ -499,6 +503,7 @@ fun ReedenNotesScreen(
                                             successMessage = exportSuccessMsg,
                                             emptyMessage = exportEmptyMsg,
                                             failureMessage = exportFailedMsg,
+                                            bookmarkLabel = bookmarkLabel,
                                         )
                                     }
                                 }
@@ -517,8 +522,8 @@ fun ReedenNotesScreen(
         }
 
         if (roamOpen) {
-            val roamPool = remember(state.items, kindFilter, tagFilter, query, state.titles) {
-                val byKind = state.items.filter { kindFilter.matches(it) && it.kind != AnnotationKind.BOOKMARK }
+            val roamPool = remember(noteItems, kindFilter, tagFilter, query, state.titles) {
+                val byKind = noteItems.filter { kindFilter.matches(it) && it.kind != AnnotationKind.BOOKMARK }
                 val byTag = if (tagFilter == null) byKind else byKind.filter { tagFilter in it.tags }
                 NotesCenterLogic.search(byTag, query, state.titles)
                     .filter { it.selectedText.isNotBlank() || it.noteText.isNotBlank() }
@@ -590,7 +595,7 @@ fun ReedenNotesScreen(
                         )
                         allTags.forEach { tag ->
                             ReedChip(
-                                label = tag,
+                                label = noteTagDisplayLabel(tag),
                                 selected = tagFilter == tag,
                                 onClick = { if (!filtersLocked) tagFilter = if (tagFilter == tag) null else tag },
                                 capsuleBorder = true,
@@ -643,7 +648,7 @@ fun ReedenNotesScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmBatchDelete = false
-                    selectedItems.forEach { viewModel.delete(it) }
+                    viewModel.deleteAll(selectedItems)
                     selectedKeys = hashSetOf()
                     selectionMode = false
                 }) { Text(t("Delete"), color = Reed.danger) }
@@ -667,7 +672,10 @@ fun ReedenNotesScreen(
     tagEditingItem?.let { item ->
         if (item.kind != AnnotationKind.BOOKMARK) {
             val bookTags = remember(state.items, item.bookKey) {
-                state.items.filter { it.bookKey == item.bookKey }.flatMap { it.tags }.distinct()
+                state.items.filter { it.bookKey == item.bookKey }
+                    .flatMap { it.tags }
+                    .filter { it != BOOK_REVIEW_TAG }
+                    .distinct()
             }
             NoteTagEditSheet(
                 item = item,

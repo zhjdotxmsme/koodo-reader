@@ -51,11 +51,25 @@ class I18nState private constructor(
 
         fun systemLanguage(context: Context): String {
             val locale = context.resources.configuration.locales[0]
-            return if (locale.country.isNullOrBlank()) {
-                locale.language
-            } else {
-                "${locale.language}-${locale.country}"
+            return systemLanguageCode(locale.language, locale.country, locale.script)
+        }
+
+        /**
+         * Maps a platform locale to the bundled [CHOICES] catalog codes so SYSTEM
+         * mode never lands on a non-existent `"fr-FR"` / `"pt-PT"` pack and silently
+         * renders English. Chinese maps by script/region to `zh-CN` / `zh-TW`;
+         * other languages map to their primary language subtag (`fr`, `ja`, …).
+         */
+        fun systemLanguageCode(language: String?, country: String?, script: String? = ""): String {
+            val lang = language.orEmpty().lowercase(java.util.Locale.ROOT)
+            if (lang == "zh") {
+                val scriptNorm = script.orEmpty().lowercase(java.util.Locale.ROOT)
+                val region = country.orEmpty().uppercase(java.util.Locale.ROOT)
+                val traditional = scriptNorm == "hant" ||
+                    (region in setOf("TW", "HK", "MO") && scriptNorm != "hans")
+                return if (traditional) "zh-TW" else "zh-CN"
             }
+            return lang.ifBlank { "en" }
         }
     }
 }

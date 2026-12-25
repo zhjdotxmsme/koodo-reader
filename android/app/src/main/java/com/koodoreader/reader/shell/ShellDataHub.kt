@@ -79,7 +79,11 @@ class ShellDataHub private constructor(private val app: Application) {
         val overrides = orgStore.snapshot.value.statusOverrides
         for ((k, statusKey) in overrides) {
             if (statusKey == com.koodoreader.reader.shell.org.ShelfBookStatus.FINISHED.key && !out.containsKey(k)) {
-                out[k] = progressPrefs.updatedAtOf(k) ?: System.currentTimeMillis()
+                // 持久化一次 fallback 时间，避免后续 snapshot/refresh 每次漂移到最新 now；
+                // updatedAtOf 有值时沿用 updatedAtOf(k)。markFinishedNow 仅在缺失时写入。
+                val ts = progressPrefs.updatedAtOf(k) ?: System.currentTimeMillis()
+                progressPrefs.markFinishedNow(k, ts)
+                out[k] = progressPrefs.allFinishedAt()[k] ?: ts
             }
         }
         return out

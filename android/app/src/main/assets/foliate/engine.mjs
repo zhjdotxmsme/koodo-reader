@@ -18,7 +18,10 @@
 //   reAnchorHighlights(items) -> { anchored, reanchored: [{old,cfi}], failed }
 //   close()               -> void
 
-import { parseRules, applyRulesToHtml, findHighlightSpansInText, highlightRules, highlightRuleColor } from './text-rules.mjs';
+import {
+    parseRules, applyRulesToHtml, applyRulesToText, applyRulesToDomTextNodes, isRuleSkippedElement,
+    findHighlightSpansInText, highlightRules, highlightRuleColor, escapeReplacement, expandJsReplacement, compilePattern,
+} from './text-rules.mjs';
 import { takeSafe, wordRangeOffsetsAt } from './text-boundaries.mjs';
 import { decodeTextBuffer } from './text-decode.mjs';
 
@@ -317,10 +320,13 @@ export function createSelectionGestureTracker(deps) {
     function touchCancel() {
         clearTimer();
         gestureId++;
-        if (selecting && lastValid) emit('end', toPoint(sx, sy), 'cancel');
+        moved = true;
         selecting = false;
         lastValid = false;
         lastTapTime = 0;
+        // Contract: phase === 'cancel' (never 'end'), so hosts never open a
+        // selection menu on gesture cancellation.
+        emit('cancel', toPoint(sx, sy), 'cancel');
     }
 
     return {
@@ -330,6 +336,91 @@ export function createSelectionGestureTracker(deps) {
         touchCancel,
         isSelecting: () => selecting,
     };
+}
+
+/**
+ * Multi-touch aware DOM touch handler driving a selection gesture tracker.
+ * Pure JS (touch-event objects are plain shapes), so two-finger sequences are
+ * unit-testable in Node without a browser.
+ *
+ * Rules:
+ *  - Once a gesture becomes multi-touch, the whole sequence until the last
+ *    finger lifts is ignored by the single-finger tracker (no tap / doubleTap /
+ *    long-press end on partial finger lift).
+ *  - `activeTouchId` pins move/end to the finger that started the gesture.
+ *  - `touchcancel` cancels immediately and ignores remaining touches until all up.
+ */
+export function createSelectionTouchController(tracker) {
+    let activeTouchId = null;
+    let multiTouchGesture = false;
+
+    const findTouch = (list, id) => {
+        if (!list) return null;
+        for (let i = 0; i < list.length; i++) {
+            const t = list[i];
+            if (id == null || t.identifier === id || t.identifier == null) return t;
+        }
+        return null;
+    };
+
+    function touchstart(e) {
+        const touches = (e && e.touches) || [];
+        if (touches.length > 1) {
+            if (!multiTouchGesture) {
+                multiTouchGesture = true;
+                activeTouchId = null;
+                tracker.touchCancel();
+            }
+            return;
+        }
+        // A finger is still down from an interrupted multi-touch gesture, or
+        // this is a stray single-touch event of that sequence: ignore until up.
+        if (multiTouchGesture) return;
+        const t = e && e.changedTouches && e.changedTouches[0];
+        if (!t) return;
+        activeTouchId = t.identifier != null ? t.identifier : null;
+        tracker.touchStart(t.clientX, t.clientY);
+    }
+
+    function touchmove(e) {
+        if (multiTouchGesture) return;
+        const t = findTouch(e && e.changedTouches, activeTouchId);
+        if (!t) return;
+        if (tracker.touchMove(t.clientX, t.clientY) && e && typeof e.preventDefault === 'function') {
+            e.preventDefault();
+        }
+    }
+
+    function touchend(e) {
+        const touches = (e && e.touches) || [];
+        if (multiTouchGesture) {
+            if (touches.length === 0) {
+                multiTouchGesture = false;
+                activeTouchId = null;
+            }
+            return;
+        }
+        if (touches.length > 0) {
+            // Another finger is still on screen: abandon rather than end/tap.
+            multiTouchGesture = true;
+            activeTouchId = null;
+            tracker.touchCancel();
+            return;
+        }
+        const t = findTouch(e && e.changedTouches, activeTouchId);
+        activeTouchId = null;
+        return tracker.touchEnd(t ? t.clientX : undefined, t ? t.clientY : undefined);
+    }
+
+    function touchcancel(e) {
+        tracker.touchCancel();
+        activeTouchId = null;
+        // If the platform already delivered the final remaining touches in
+        // `e.touches`, the sequence is over immediately; otherwise hold until up.
+        multiTouchGesture = ((e && e.touches && e.touches.length) || 0) > 0;
+    }
+
+    return { touchstart, touchmove, touchend, touchcancel };
 }
 
 /** Merge client rects that belong to the same visual line into one rect. */
@@ -440,39 +531,20 @@ function attachSelectionReporter(view, host, getSelectionTint) {
             emit: (phase, point, reason) => {
                 const sel = currentSel();
                 const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
-                if (!selectionRangeIsUsable(range)) return;
+                if (phase !== 'cancel' && !selectionRangeIsUsable(range)) return;
                 emitSelection(
                     host,
-                    selectionPayload(sel, cfiForRange(view, index, range), point, { phase, reason }),
+                    selectionPayload(range ? sel : null, cfiForRange(view, index, range), point, { phase, reason }),
                 );
             },
         });
 
-        doc.addEventListener('touchstart', (e) => {
-            if (e.touches && e.touches.length > 1) {
-                tracker.touchCancel();
-                return;
-            }
-            const t = e.changedTouches && e.changedTouches[0];
-            if (t) tracker.touchStart(t.clientX, t.clientY);
-        }, { passive: true });
+        const touchController = createSelectionTouchController(tracker);
 
-        doc.addEventListener('touchmove', (e) => {
-            const t = e.changedTouches && e.changedTouches[0];
-            if (!t) return;
-            if (tracker.touchMove(t.clientX, t.clientY)) {
-                // Non-passive: block native pan and the native text drag that OEM
-                // 中转站 hooks into while extending our selection.
-                try { e.preventDefault(); } catch (err) { /* ignore */ }
-            }
-        }, { passive: false });
-
-        doc.addEventListener('touchend', (e) => {
-            const t = e.changedTouches && e.changedTouches[0];
-            tracker.touchEnd(t ? t.clientX : undefined, t ? t.clientY : undefined);
-        }, { passive: true });
-
-        doc.addEventListener('touchcancel', () => tracker.touchCancel(), { passive: true });
+        doc.addEventListener('touchstart', (e) => touchController.touchstart(e), { passive: true });
+        doc.addEventListener('touchmove', (e) => touchController.touchmove(e), { passive: false });
+        doc.addEventListener('touchend', (e) => touchController.touchend(e), { passive: true });
+        doc.addEventListener('touchcancel', (e) => touchController.touchcancel(e), { passive: true });
 
         doc.addEventListener('contextmenu', (e) => {
             try { e.preventDefault(); e.stopPropagation(); } catch (err) { /* ignore */ }
@@ -627,13 +699,38 @@ export function flattenToc(items, depth) {
 
 const HEADING = /(?:^|\n)([ \t]*(?:第[0-9零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟]+[章节回卷部篇]|Chapter\s+\d+)[^\n]*)/gi;
 
-export function splitTxtChapters(text) {
+export function splitTxtChapters(text, parserRegex = '') {
     const src = String(text || '').replace(/\r\n/g, '\n');
     const matches = [];
-    HEADING.lastIndex = 0;
-    let m;
-    while ((m = HEADING.exec(src))) {
-        matches.push({ index: m.index + (m[0].startsWith('\n') ? 1 : 0), title: m[1].trim() });
+    // D-EDIT-01: custom regex mirrors Kotlin TitleMatcher.detectTitle custom semantics —
+    // partial per-line match (containsMatchIn) on non-blank lines, title = trimmed line.
+    let custom = null;
+    if (typeof parserRegex === 'string' && parserRegex.trim()) {
+        let pat = parserRegex;
+        let flags = '';
+        const mFlags = /^\(\?([ims]+)\)/.exec(pat);
+        if (mFlags) { flags = mFlags[1]; pat = pat.slice(mFlags[0].length); }
+        try { custom = new RegExp(pat, flags); } catch (e) { custom = null; }
+    }
+    if (custom) {
+        const lines = src.split('\n');
+        let offset = 0;
+        const MAX_MATCHES = 10000;
+        for (const line of lines) {
+            if (matches.length >= MAX_MATCHES) break;
+            const lineStart = offset;
+            offset += line.length + 1;
+            const title = line.trim();
+            if (!title) continue;
+            custom.lastIndex = 0;
+            if (custom.test(line)) matches.push({ index: lineStart, title });
+        }
+    } else {
+        HEADING.lastIndex = 0;
+        let m;
+        while ((m = HEADING.exec(src))) {
+            matches.push({ index: m.index + (m[0].startsWith('\n') ? 1 : 0), title: m[1].trim() });
+        }
     }
     if (matches.length === 0) {
         const trimmed = src.trim();
@@ -736,6 +833,12 @@ function createSyntheticHtmlSection(id, baseInnerHtml) {
             currentInner = applyRulesToHtml(baseInner, rules);
             revokeUrl();
         },
+        // Engine-managed rules run on the live iframe DOM before first layout so
+        // every format shares one path and text is never replaced twice.
+        _resetRulesForDom: () => {
+            currentInner = baseInner;
+            revokeUrl();
+        },
     };
     if (typeof DOMParser !== 'undefined') {
         section.createDocument = async () =>
@@ -786,8 +889,8 @@ function makeHtmlBook(html, title) {
     return makeSyntheticBook([section], [{ label, href: '0' }], title, label);
 }
 
-function txtToHtmlBook(text, title) {
-    const chapters = splitTxtChapters(text);
+function txtToHtmlBook(text, title, parserRegex = '') {
+    const chapters = splitTxtChapters(text, parserRegex);
     if (!chapters.length) {
         return makeHtmlBook('<pre>' + escapeHtml(text) + '</pre>', title);
     }
@@ -800,39 +903,26 @@ function txtToHtmlBook(text, title) {
     return makeSyntheticBook(sections, toc, title || chapters[0].title, title);
 }
 
-function wireSectionRules(section, rules) {
+function wireSectionRules(section) {
     if (!section) return;
-    if (section._isSyntheticHtmlSection && typeof section._applyRules === 'function') {
-        // Always recompute from immutable baseInner so toggling rules never
-        // compounds regex replacements. Updates loadContent + createDocument
-        // (and invalidates the cached blob URL) in lockstep.
-        section._applyRules(rules);
+    if (section._isSyntheticHtmlSection && typeof section._resetRulesForDom === 'function') {
+        // Keep section source immutable; DOM text-node rules run once on load.
+        section._resetRulesForDom();
         return;
     }
-    // Real EPUB/MOBI sections: `load()` returns a resource URL and paginator
-    // renders `loadContent()` via srcdoc; highlight rules are applied on the
-    // iframe `load` event (`applyRuleHighlights`). Never run HTML regex rules on
-    // a `blob:` URL string (could rewrite hex segments of the URL itself).
-    if (typeof section.load !== 'function' || section.loadContent) return;
-    if (!section._originalLoad) {
-        section._originalLoad = section.load.bind(section);
+    // Never wrap `section.load()` (or rewrite its return value): on MOBI/FB2 it is
+    // a `blob:` resource URL, and replacing regex matches inside that string
+    // corrupts the URL itself. Rules run on `detail.doc` in the `load` event,
+    // which fires before paginator's `beforeRender`/`render` first pagination.
+    if (section._originalLoad) {
+        section.load = section._originalLoad;
+        try { delete section._originalLoad; } catch (e) { section._originalLoad = undefined; }
     }
-    const orig = section._originalLoad;
-    section.load = async () => {
-        const raw = await orig();
-        if (typeof raw === 'string' && rules && rules.length) {
-            return applyRulesToHtml(raw, rules);
-        }
-        return raw;
-    };
 }
 
-function applyRulesToBook(book, rulesJson) {
+function applyRulesToBook(book) {
     if (!book || !book.sections) return;
-    const rules = parseRules(rulesJson);
-    for (const section of book.sections) {
-        wireSectionRules(section, rules);
-    }
+    for (const section of book.sections) wireSectionRules(section);
 }
 
 function attachCreateDocument(book) {
@@ -925,7 +1015,7 @@ export function stripAuthorStyles(doc) {
  * Wraps NO DOM text nodes — epubcfi text-node indices and offsets stay intact.
  * Returns number of ranges registered (0 when unsupported or no rules).
  */
-export function applyRuleHighlights(doc, rulesJson) {
+export function applyRuleHighlights(doc, rulesJson, bookKey) {
     if (!doc || !doc.body || !doc.defaultView) return 0;
     const win = doc.defaultView;
     const cssObj = win.CSS;
@@ -940,7 +1030,7 @@ export function applyRuleHighlights(doc, rulesJson) {
         }
     } catch (e) { /* ignore */ }
 
-    const rules = highlightRules(rulesJson);
+    const rules = highlightRules(rulesJson, bookKey);
     if (!rules.length) return 0;
 
     let totalRanges = 0;
@@ -954,9 +1044,10 @@ export function applyRuleHighlights(doc, rulesJson) {
             const walker = doc.createTreeWalker(doc.body, 4);
             let node;
             while ((node = walker.nextNode()) !== null) {
-                const parentTag = node.parentElement ? String(node.parentElement.tagName || '').toUpperCase() : '';
-                if (parentTag === 'SCRIPT' || parentTag === 'STYLE' || parentTag === 'NOSCRIPT') continue;
-                const text = node.nodeValue || '';
+                const parent = node.parentElement
+                    || (node.parentNode && node.parentNode.nodeType === 1 ? node.parentNode : null);
+                if (isRuleSkippedElement(parent)) continue;
+                const text = node.nodeValue || node.textContent || '';
                 const spans = findHighlightSpansInText(text, pattern, isRegex);
                 for (const [start, end] of spans) {
                     try {
@@ -988,22 +1079,35 @@ export function applyRuleHighlights(doc, rulesJson) {
     return totalRanges;
 }
 
-export function normalizeInlineGlyphImages(doc) {
+/**
+ * Pin tiny unit-less inline glyph bitmaps (width & height <= 32) to their HTML
+ * pixel box (or 1em when clearly an inline character glyph). Conservative by
+ * design: never runs on fixed-layout pages, never touches `<a>` images, images
+ * with inline width/height styles, unit values (`%`, `em`, `px`), or ordinary
+ * illustrations/logos larger than 32px.
+ */
+export function normalizeInlineGlyphImages(doc, isFixedLayout = false) {
+    if (isFixedLayout === true) return 0;
     if (!doc || typeof doc.querySelectorAll !== 'function') return 0;
     const images = doc.querySelectorAll('img[width][height]') || [];
     let pinned = 0;
     for (const img of Array.from(images)) {
         if (!img || typeof img.getAttribute !== 'function' || !img.style || typeof img.style.setProperty !== 'function') continue;
-        const w = Number.parseFloat(img.getAttribute('width'));
-        const h = Number.parseFloat(img.getAttribute('height'));
-        // Pin small HTML-height images (inline glyphs, small logos, inline formulas):
-        // large figures (height > 64px) keep responsive max-width/max-height fitting.
-        if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || h > 64 || w > 640) continue;
+        if (img.style.width || img.style.height) continue;
+        const styleAttr = img.getAttribute('style');
+        if (styleAttr && /(?:^|;)\s*(?:width|height)\s*:/i.test(String(styleAttr))) continue;
+        if (typeof img.closest === 'function' && img.closest('a')) continue;
+        const wStr = String(img.getAttribute('width') == null ? '' : img.getAttribute('width')).trim();
+        const hStr = String(img.getAttribute('height') == null ? '' : img.getAttribute('height')).trim();
+        if (!/^\d+(?:\.\d+)?$/.test(wStr) || !/^\d+(?:\.\d+)?$/.test(hStr)) continue;
+        const w = Number(wStr);
+        const h = Number(hStr);
+        if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || w > 32 || h > 32) continue;
         const inSup = typeof img.closest === 'function' && !!img.closest('sup');
         const parentText = img.parentElement && typeof img.parentElement.textContent === 'string'
             ? img.parentElement.textContent.trim() : '';
         const roughlySquare = Math.abs(w / h - 1) < 0.45;
-        if (!inSup && roughlySquare && w <= 32 && h <= 32 && parentText.length > 0) {
+        if (inSup || (roughlySquare && parentText.length > 0)) {
             // Inline CJK character-substitution bitmap: match surrounding text em-size
             // and sit on the baseline like a real ideograph instead of a tiny dropped stamp.
             img.style.setProperty('width', 'auto', 'important');
@@ -1017,6 +1121,20 @@ export function normalizeInlineGlyphImages(doc) {
         pinned++;
     }
     return pinned;
+}
+
+function transformRulesSignature(rulesJson, bookKey) {
+    const list = parseRules(rulesJson)
+        .filter((r) => r && r.enabled !== false && r.type !== 'highlight')
+        .filter((r) => r.scope !== 'book' || (bookKey != null && r.bookKey != null && String(r.bookKey) === String(bookKey)))
+        .slice(0, 500)
+        .map((r) => [
+            String(r.pattern == null ? '' : r.pattern),
+            String(r.replacement == null ? '' : r.replacement),
+            String(r.type || 'replace'),
+            r.matchType === 'regex' || (r.matchType !== 'plain' && !!r.isRegex),
+        ]);
+    return JSON.stringify(list);
 }
 
 export function createFoliateEngine(options) {
@@ -1048,6 +1166,15 @@ export function createFoliateEngine(options) {
     let maxColumnCount = 1;
     let textRulesJson = '';
     let lastAppliedTextRulesJson;
+    let currentBookKey = options && options.bookKey != null ? String(options.bookKey) : null;
+    let lastRulesBookKey = currentBookKey;
+    let textDomRulesVersion = transformRulesSignature(textRulesJson, currentBookKey);
+    let lastRelocateCfi = '';
+    let viewHooksBound = false;
+    let pullScrollContainer = null;
+    let lastPullAtTop = null;
+    let lastPullEmitTime = 0;
+    let pullScrollThrottleTimer = null;
     let lastRendererCss = '';
     let selectionTint = 'rgba(62, 124, 89, 0.28)';
     let rareFontCss = '';
@@ -1085,32 +1212,94 @@ export function createFoliateEngine(options) {
         }, 350);
     }
 
-    async function open(url, format) {
+    function getPaginatorContainer() {
+        const r = view && view.renderer;
+        const root = r && r.shadowRoot;
+        if (!root || typeof root.getElementById !== 'function') return null;
+        return root.getElementById('container');
+    }
+
+    function emitPullScrollState(force) {
+        if (!host || typeof host.onEvent !== 'function') return;
+        const container = getPaginatorContainer();
+        if (container && container !== pullScrollContainer
+            && typeof container.addEventListener === 'function') {
+            pullScrollContainer = container;
+            container.addEventListener('scroll', () => emitPullScrollState(false), { passive: true });
+        }
+        const r = view && view.renderer;
+        const scrollTop = container && typeof container.scrollTop === 'number' ? container.scrollTop : 0;
+        const atTop = container
+            ? scrollTop <= 2
+            : (r && typeof r.atStart === 'boolean' ? r.atStart : true);
+        const nowMs = Date.now();
+        if (!force && atTop === lastPullAtTop && nowMs - lastPullEmitTime < 100) {
+            if (!pullScrollThrottleTimer) {
+                pullScrollThrottleTimer = setTimeout(() => {
+                    pullScrollThrottleTimer = null;
+                    emitPullScrollState(true);
+                }, 100);
+            }
+            return;
+        }
+        lastPullAtTop = atTop;
+        lastPullEmitTime = nowMs;
+        try { host.onEvent('pullScrollState', JSON.stringify({ atTop, scrollTop })); } catch (e) {}
+    }
+
+    function bindViewHooks() {
+        if (viewHooksBound || !view || typeof view.addEventListener !== 'function') return;
+        viewHooksBound = true;
+        // Runs inside paginator `afterLoad` before `beforeRender`/`render`, so
+        // DOM text rules are applied before the very first pagination measure.
+        view.addEventListener('load', (ev) => {
+            const detail = (ev && ev.detail) || {};
+            if (!detail.doc) return;
+            if (disableAuthorCss) stripAuthorStyles(detail.doc);
+            normalizeInlineGlyphImages(detail.doc, view.isFixedLayout === true);
+            applyRulesToDomTextNodes(detail.doc, textRulesJson, currentBookKey, textDomRulesVersion);
+            applyRuleHighlights(detail.doc, textRulesJson, currentBookKey);
+            reportRareGlyphsInDoc(detail.doc);
+            if (lastFtApplication && Number(detail.index) === Number(lastFtApplication.spineIndex)) {
+                applyFtToDoc(detail.doc, lastFtApplication.pairs, lastFtApplication.mode);
+                setTimeout(() => { requestRendererReflow(); }, 60);
+            }
+            emitPullScrollState(true);
+        });
+        view.addEventListener('relocate', (ev) => {
+            const detail = (ev && ev.detail) || {};
+            if (detail.cfi) lastRelocateCfi = String(detail.cfi);
+            const payload = {
+                cfi: detail.cfi || '',
+                fraction: typeof detail.fraction === 'number' ? detail.fraction : 0,
+                label: (detail.tocItem && detail.tocItem.label) || '',
+                pageLabel: (detail.pageItem && detail.pageItem.label) || '',
+                locCurrent: detail.location && typeof detail.location.current === 'number' ? detail.location.current : -1,
+                locTotal: detail.location && typeof detail.location.total === 'number' ? detail.location.total : 0,
+                secPage: (flow === 'paginated' && view.renderer && typeof view.renderer.page === 'number')
+                    ? view.renderer.page + 1 : 0,
+                secPages: (flow === 'paginated' && view.renderer && typeof view.renderer.pages === 'number')
+                    ? view.renderer.pages : 0,
+            };
+            try { host && host.onEvent('relocate', JSON.stringify(payload)); } catch (e) {}
+            emitPullScrollState(false);
+        });
+    }
+
+    async function open(url, format, txtChapterRegex) {
         if (!url) throw new Error('open() requires the book URL');
         const fmt = String(format || '').toLowerCase();
         if (book) close();
-        // Register BEFORE view.open/init: section 0 fires 'load' during view.init
-        // and subsequent navigation reuses its cached views. Running before
-        // layout guarantees inline glyph pinning & CSS stripping apply first.
-        if (view && typeof view.addEventListener === 'function') {
-            view.addEventListener('load', (ev) => {
-                const detail = (ev && ev.detail) || {};
-                if (!detail.doc) return;
-                if (disableAuthorCss) stripAuthorStyles(detail.doc);
-                normalizeInlineGlyphImages(detail.doc);
-                applyRuleHighlights(detail.doc, textRulesJson);
-                reportRareGlyphsInDoc(detail.doc);
-                if (lastFtApplication && Number(detail.index) === Number(lastFtApplication.spineIndex)) {
-                    applyFtToDoc(detail.doc, lastFtApplication.pairs, lastFtApplication.mode);
-                    setTimeout(() => { requestRendererReflow(); }, 60);
-                }
-            });
-        }
+        lastRelocateCfi = '';
+        lastRareReportSignature = '';
+        lastPullAtTop = null;
+        pullScrollContainer = null;
+        bindViewHooks();
         const file = await fetchFile(url, fmt);
         if (fmt === 'txt') {
             const text = await readTextFile(file);
             try {
-                book = txtToHtmlBook(text, file.name || 'Text');
+                book = txtToHtmlBook(text, file.name || 'Text', typeof txtChapterRegex === 'string' ? txtChapterRegex : '');
             } catch (e) {
                 log('warn', 'txt convert failed, wrapping as pre: ' + e);
                 book = makeHtmlBook('<pre>' + escapeHtml(text) + '</pre>', file.name || 'Text');
@@ -1135,8 +1324,10 @@ export function createFoliateEngine(options) {
             throw new Error('no opener for format ' + fmt);
         }
         if (!book) throw new Error('open() produced no book');
-        applyRulesToBook(book, textRulesJson);
+        applyRulesToBook(book);
         lastAppliedTextRulesJson = textRulesJson;
+        lastRulesBookKey = currentBookKey;
+        textDomRulesVersion = transformRulesSignature(textRulesJson, currentBookKey);
         if (view && view.renderer && typeof view.renderer.setStyles === 'function') {
             // `view.isFixedLayout` is known by now: `view.open(book)` ran above.
             // The full stylesheet is rebuilt (not just the appearance CSS) so a
@@ -1217,24 +1408,7 @@ export function createFoliateEngine(options) {
                 log('warn', 'initial navigation failed: ' + e)
             }
         }
-        if (view && typeof view.addEventListener === 'function') {
-            view.addEventListener('relocate', (ev) => {
-                const detail = (ev && ev.detail) || {};
-                const payload = {
-                    cfi: detail.cfi || '',
-                    fraction: typeof detail.fraction === 'number' ? detail.fraction : 0,
-                    label: (detail.tocItem && detail.tocItem.label) || '',
-                    pageLabel: (detail.pageItem && detail.pageItem.label) || '',
-                    locCurrent: detail.location && typeof detail.location.current === 'number' ? detail.location.current : -1,
-                    locTotal: detail.location && typeof detail.location.total === 'number' ? detail.location.total : 0,
-                    secPage: (flow === 'paginated' && view.renderer && typeof view.renderer.page === 'number')
-                        ? view.renderer.page + 1 : 0,
-                    secPages: (flow === 'paginated' && view.renderer && typeof view.renderer.pages === 'number')
-                        ? view.renderer.pages : 0,
-                };
-                try { host && host.onEvent('relocate', JSON.stringify(payload)); } catch (e) {}
-            });
-        }
+        emitPullScrollState(true);
         return {
             title: (book.metadata && book.metadata.title) || '',
             sectionCount: (book.sections && book.sections.length) || 0,
@@ -1272,17 +1446,27 @@ export function createFoliateEngine(options) {
         return { ok: true };
     }
 
-    // Navigate by spine index. `goTo` resolves a string as a CFI or an href,
-    // so a numeric index needs its own entry point.
+    // Navigate by spine index. `view.resolveNavigation` handles a NUMBER via
+    // `{ index: target }`; passing an object `{ index: i }` falls through to
+    // CFI/href resolution and resolves to nothing.
     async function goToIndex(index) {
         requireBook();
         const i = Number(index);
         if (!Number.isInteger(i) || i < 0) return { ok: false };
-        lastTarget = { index: i };
-        if (view && typeof view.goTo === 'function') {
-            await view.goTo({ index: i });
+        const sections = (book && book.sections) || [];
+        if (sections.length > 0 && i >= sections.length) return { ok: false };
+        if (!view || typeof view.goTo !== 'function') return { ok: false };
+        try {
+            // View.goTo returns the resolved `{ index, ... }` object on success,
+            // and `undefined` when resolution/navigation failed.
+            const resolved = await view.goTo(i);
+            if (!resolved) return { ok: false };
+            lastTarget = i;
+            return { ok: true };
+        } catch (e) {
+            log('warn', 'goToIndex failed: ' + e);
+            return { ok: false };
         }
-        return { ok: true };
     }
 
     // Whether the reader shows content. A navigation that resolved to an
@@ -1307,35 +1491,95 @@ export function createFoliateEngine(options) {
         return { ok: true };
     }
 
+    function formatSearchExcerpt(excerpt, fallback) {
+        let text = '';
+        if (typeof excerpt === 'string') {
+            text = excerpt;
+        } else if (excerpt && typeof excerpt === 'object') {
+            if ('pre' in excerpt || 'match' in excerpt || 'post' in excerpt) {
+                text = `${excerpt.pre || ''}${excerpt.match || ''}${excerpt.post || ''}`;
+            } else if (typeof excerpt.text === 'string') {
+                text = excerpt.text;
+            } else if (typeof excerpt.excerpt === 'string') {
+                text = excerpt.excerpt;
+            }
+        }
+        const clean = String(text || '').replace(/\s+/g, ' ').trim();
+        return clean || String(fallback || '');
+    }
+
+    function sectionHrefForIndex(b, index) {
+        const sections = (b && b.sections) || [];
+        const idx = Number(index);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= sections.length) return '';
+        const s = sections[idx] || {};
+        return String(s.href || s.id || '');
+    }
+
     async function search(query) {
         const b = requireBook();
-        const needle = String(query == null ? '' : query).trim().toLowerCase();
+        const needle = String(query == null ? '' : query).trim();
         if (!needle) return '[]';
         if (view && typeof view.search === 'function') {
             const hits = [];
+            // Cap drawn outlines inside view.search as well as returned hits:
+            // searching a common character like "的" must never paint thousands.
+            const iterable = view.search({ query: needle, highlightLimit: 300 });
+            const iterator = iterable[Symbol.asyncIterator]();
+            const pushHit = (raw, fallbackHref) => {
+                if (hits.length >= 100 || !raw || typeof raw !== 'object') return false;
+                const cfi = String(raw.cfi || (Array.isArray(raw.cfis) && raw.cfis.length ? raw.cfis[0] : '') || '');
+                const href = String(raw.href || fallbackHref || '');
+                if (!cfi && !href) return false; // never emit an un-jumpable hit
+                hits.push({
+                    excerpt: formatSearchExcerpt(raw.excerpt != null ? raw.excerpt : raw.text, href || cfi),
+                    href,
+                    cfi,
+                });
+                return hits.length >= 100;
+            };
             try {
-                for await (const item of view.search({ query: needle })) {
-                    if (!item || item.progress) continue;
-                    hits.push({
-                        excerpt: String(item.excerpt || item.text || ''),
-                        href: String(item.href || ''),
-                        cfi: String(item.cfi || ''),
-                    });
-                    if (hits.length >= 40) break;
+                while (hits.length < 100) {
+                    const step = await iterator.next();
+                    if (step.done || step.value === 'done') break;
+                    const item = step.value;
+                    if (!item || typeof item !== 'object' || item.progress != null) continue;
+                    const fallbackHref = item.href || sectionHrefForIndex(b, item.index);
+                    if (Array.isArray(item.subitems)) {
+                        for (const sub of item.subitems) {
+                            if (pushHit(sub, fallbackHref)) break;
+                        }
+                    } else {
+                        pushHit(item, fallbackHref);
+                    }
                 }
             } catch (e) {
                 log('warn', 'view.search failed: ' + e);
+            } finally {
+                // Explicitly close the async generator so `for await` cleanup in
+                // view.search runs and no further highlights are drawn.
+                if (typeof iterator.return === 'function') {
+                    try { await iterator.return(); } catch (e) { /* ignore */ }
+                }
             }
             if (hits.length) return JSON.stringify(hits);
         }
         const hits = [];
         const items = flattenToc(b.toc || []);
         for (const item of items) {
-            if (item.label.toLowerCase().indexOf(needle) >= 0) {
+            if (hits.length >= 100) break;
+            if (item.label.toLowerCase().indexOf(needle.toLowerCase()) >= 0) {
                 hits.push({ excerpt: item.label, href: item.href, cfi: item.cfi });
             }
         }
         return JSON.stringify(hits);
+    }
+
+    async function clearSearch() {
+        try {
+            if (view && typeof view.clearSearch === 'function') await view.clearSearch();
+        } catch (e) { /* best-effort */ }
+        return { ok: true };
     }
 
     /**
@@ -1383,9 +1627,13 @@ export function createFoliateEngine(options) {
     }
 
     async function setViewSettings(opts) {
-        appearance = Object.assign({}, appearance, opts || {});
-        if (!opts || opts.__koodoRareFontRefresh !== true) lastViewSettingsInput = Object.assign({}, opts || {});
-        if (opts && typeof opts.selectionColor === 'string' && opts.selectionColor) {
+        opts = opts || {};
+        appearance = Object.assign({}, appearance, opts);
+        if (opts.bookKey !== undefined) {
+            currentBookKey = opts.bookKey == null ? null : String(opts.bookKey);
+        }
+        if (opts.__koodoRareFontRefresh !== true) lastViewSettingsInput = Object.assign({}, opts);
+        if (typeof opts.selectionColor === 'string' && opts.selectionColor) {
             selectionTint = opts.selectionColor;
             const loaded = view && view.renderer && typeof view.renderer.getContents === 'function'
                 ? view.renderer.getContents() : [];
@@ -1393,27 +1641,38 @@ export function createFoliateEngine(options) {
                 if (item && item.doc) applySelectionTint(item.doc, selectionTint);
             }
         }
-        flow = opts && opts.scrolled === false ? 'paginated' : 'scrolled';
-        maxColumnCount = Math.max(1, Number((opts && opts.maxColumnCount) || 1));
-        if (opts && typeof opts.textRulesJson === 'string') {
-            textRulesJson = opts.textRulesJson;
-            if (book && textRulesJson !== lastAppliedTextRulesJson) {
-                applyRulesToBook(book, textRulesJson);
+        flow = opts.scrolled === false ? 'paginated' : 'scrolled';
+        maxColumnCount = Math.max(1, Number(opts.maxColumnCount || 1));
+        if (typeof opts.textRulesJson === 'string' || opts.bookKey !== undefined) {
+            const nextJson = typeof opts.textRulesJson === 'string' ? opts.textRulesJson : textRulesJson;
+            const nextDomVersion = transformRulesSignature(nextJson, currentBookKey);
+            const rulesChanged = nextJson !== lastAppliedTextRulesJson || currentBookKey !== lastRulesBookKey;
+            if (rulesChanged) {
+                textRulesJson = nextJson;
+                textDomRulesVersion = nextDomVersion;
+                if (book) applyRulesToBook(book);
                 lastAppliedTextRulesJson = textRulesJson;
+                lastRulesBookKey = currentBookKey;
                 try {
                     const loadedDocs = view && view.renderer && typeof view.renderer.getContents === 'function'
                         ? view.renderer.getContents() : [];
+                    const domRulesChanged = loadedDocs.some((item) =>
+                        item && item.doc && item.doc.__koodoTextRulesVersion !== textDomRulesVersion);
                     for (const item of loadedDocs) {
-                        if (item && item.doc) applyRuleHighlights(item.doc, textRulesJson);
+                        if (!item || !item.doc) continue;
+                        // Recompute from each text node's recorded original text
+                        // on the live DOM — never navigate back to a stale target.
+                        applyRulesToDomTextNodes(item.doc, textRulesJson, currentBookKey, textDomRulesVersion);
+                        applyRuleHighlights(item.doc, textRulesJson, currentBookKey);
+                        if (lastFtApplication && Number(item.index) === Number(lastFtApplication.spineIndex)) {
+                            applyFtToDoc(item.doc, lastFtApplication.pairs, lastFtApplication.mode);
+                        }
+                    }
+                    if (domRulesChanged) {
+                        requestRendererReflow();
+                        setTimeout(() => { requestRendererReflow(); }, 60);
                     }
                 } catch (e) { /* best-effort */ }
-                if (lastTarget && view && typeof view.goTo === 'function') {
-                    try {
-                        await view.goTo(lastTarget);
-                    } catch (e) {
-                        log('warn', 'reload after rules: ' + e);
-                    }
-                }
             }
         }
         const userSheet = String((opts && opts.userStylesheet) || '');
@@ -1811,6 +2070,12 @@ export function createFoliateEngine(options) {
         if (typeof section.load === 'function') {
             const raw = await section.load();
             if (typeof raw === 'string') {
+                if (typeof DOMParser === 'undefined') return null;
+                if (/^(?:blob:|https?:|file:)/i.test(raw)) {
+                    const res = await fetch(raw);
+                    const markup = await res.text();
+                    return new DOMParser().parseFromString(markup, 'text/html');
+                }
                 return new DOMParser().parseFromString(raw, 'text/html');
             }
             if (raw && raw.nodeType === 9) return raw;
@@ -1838,6 +2103,10 @@ export function createFoliateEngine(options) {
         if (!section) return '';
         try {
             const doc = await loadSectionDocInternal(section);
+            // Run the exact same DOM text-node rules pipeline as the live iframe
+            // so TTS and full-text translation source text match what is on screen
+            // (callers must NOT purify this text a second time).
+            applyRulesToDomTextNodes(doc, textRulesJson, currentBookKey, textDomRulesVersion);
             return extractReadableTextFromNode(doc);
         } catch (e) {
             return '';
@@ -1879,9 +2148,8 @@ export function createFoliateEngine(options) {
             const s = sections[i];
             if (!s || s.linear === 'no') continue;
             try {
-                const doc = await s.createDocument();
-                const txt = doc ? extractReadableTextFromNode(doc.body || doc.documentElement || doc) : '';
-                sum += txt.replace(/\s+/g, '').length;
+                const txt = await textForSectionIndex(i);
+                sum += String(txt || '').replace(/\s+/g, '').length;
             } catch (e) {
                 // Skip unreadable section; keep counting the rest.
             }
@@ -2091,6 +2359,17 @@ export function createFoliateEngine(options) {
     }
 
     function close() {
+        if (view && typeof view.clearSearch === 'function') {
+            try { view.clearSearch(); } catch (e) { /* ignore */ }
+        }
+        if (pullScrollThrottleTimer) {
+            clearTimeout(pullScrollThrottleTimer);
+            pullScrollThrottleTimer = null;
+        }
+        if (rareReportTimer) {
+            clearTimeout(rareReportTimer);
+            rareReportTimer = null;
+        }
         if (view && typeof view.close === 'function') {
             try { view.close(); } catch (e) { log('warn', 'view.close: ' + e); }
         }
@@ -2099,6 +2378,9 @@ export function createFoliateEngine(options) {
         }
         book = null;
         lastTarget = null;
+        lastRelocateCfi = '';
+        cachedTotalChars = 0;
+        lastFtApplication = null;
     }
 
     return {
@@ -2110,6 +2392,7 @@ export function createFoliateEngine(options) {
         next,
         prev,
         search,
+        clearSearch,
         setAppearance,
         setViewSettings,
         setDisableAuthorCss,
@@ -2138,10 +2421,14 @@ export function createFoliateEngine(options) {
         get maxColumnCount() { return maxColumnCount; },
         get lastRendererCss() { return lastRendererCss; },
         get textRulesJson() { return textRulesJson; },
+        get lastRelocateCfi() { return lastRelocateCfi; },
     };
 }
 
-export { parseRules, applyRulesToHtml, findHighlightSpansInText, highlightRules, highlightRuleColor } from './text-rules.mjs';
+export {
+    parseRules, applyRulesToHtml, applyRulesToText, applyRulesToDomTextNodes, findHighlightSpansInText,
+    highlightRules, highlightRuleColor, escapeReplacement, expandJsReplacement, compilePattern,
+} from './text-rules.mjs';
 export { makeHtmlBook, txtToHtmlBook, readTextFile };
 export { decodeTextBuffer, detectTextCharset } from './text-decode.mjs';
 
@@ -2154,6 +2441,7 @@ export const METHODS = [
     'next',
     'prev',
     'search',
+    'clearSearch',
     'setAppearance',
     'setViewSettings',
     'setDisableAuthorCss',

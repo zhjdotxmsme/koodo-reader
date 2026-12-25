@@ -20,6 +20,7 @@ import com.koodoreader.reader.shell.ReaderFeatureState
 import com.koodoreader.reader.shell.ReAnchorReport
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -38,12 +39,11 @@ class FoliateHostBridge(
 ) {
 
     private class FoliateWebView(context: Context) : WebView(context) {
-        // startSlop must be smaller than foliate's JS selection touch slop
-        // (14 CSS px = 14dp) and claim well before its 420ms long-press timer,
-        // otherwise a slow downward pull starts text selection first and the
-        // selection overlay steals the gesture mid-pull.
+        // Pull-to-bookmark only claims a clearly intentional vertical pull from
+        // the top of the paginator. 22dp is safely above text-selection slop
+        // (14 CSS px) and Android touch slop so selection drags never trigger it.
         private val pullGate = com.koodoreader.reader.shell.PullBookmarkGate(
-            startSlopDp = 10f,
+            startSlopDp = 22f,
             triggerRawDp = 68f,
             directionRatio = 1.5f,
         )
@@ -52,6 +52,12 @@ class FoliateHostBridge(
         private var pullDownX = 0f
         private var pullDownY = 0f
         private var disallowRequested = false
+        /** True while the current touch sequence's DOWN is still live inside WebView. */
+        private var webViewStreamActive = false
+
+        /** Real paginator `#container` scroll state, reported from engine.mjs. */
+        @Volatile
+        var paginatorAtScrollTop: Boolean = true
 
         var pullEnabled: (() -> Boolean)? = null
         var pullMove: ((dampedDp: Float, progress: Float, armed: Boolean) -> Unit)? = null
@@ -73,11 +79,23 @@ class FoliateHostBridge(
             // Multi-finger cancellation blocks the rest of this touch sequence
             // so lifting one finger never triggers a tap / page turn on WebView.
             if (pullSequenceBlocked) {
-                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                    pullSequenceBlocked = false
-                    pullGate.onCancel()
-                    requestDisallowTouchIntercept(false)
-                    return true
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        pullSequenceBlocked = false
+                        pullIntercepting = false
+                        webViewStreamActive = false
+                        pullGate.onCancel()
+                        requestDisallowTouchIntercept(false)
+                    }
+                    MotionEvent.ACTION_POINTER_UP -> {
+                        if (ev.pointerCount - 1 <= 0) {
+                            pullSequenceBlocked = false
+                            pullIntercepting = false
+                            webViewStreamActive = false
+                            pullGate.onCancel()
+                            requestDisallowTouchIntercept(false)
+                        }
+                    }
                 }
                 return true
             }
@@ -88,32 +106,34 @@ class FoliateHostBridge(
                     pullDownX = ev.x
                     pullDownY = ev.y
                     pullGate.onDown(canPull = pullEnabled?.invoke() == true)
+                    webViewStreamActive = true
                     // Keep the stream on this view until pull intent is decided,
                     // so ancestor Compose gesture detectors cannot steal it.
                     if (pullGateActiveTracking()) requestDisallowTouchIntercept(true)
                     return false
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.x - pullDownX
-                    val dy = ev.y - pullDownY
-                    if (ev.pointerCount > 1) {
-                        val wasPulling = pullIntercepting
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_POINTER_DOWN -> {
+                    val multi = ev.pointerCount > 1 || ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN
+                    if (multi) {
                         if (pullIntercepting) {
                             finishPullIntercept()
                             pullEnd?.invoke(false)
                         }
+                        // Any events already passed to WebView for this gesture
+                        // MUST be closed with ACTION_CANCEL before we swallow
+                        // the rest, otherwise WebView keeps a stuck finger down.
+                        if (webViewStreamActive) cancelWebViewTouch(ev)
+                        webViewStreamActive = false
                         pullIntercepting = false
                         pullSequenceBlocked = true
                         pullGate.onCancel()
                         requestDisallowTouchIntercept(true)
-                        if (wasPulling) cancelWebViewTouch(ev)
-                        onPullClaimed?.invoke()
+                        // Do NOT call onPullClaimed here: multi-touch blocking
+                        // must not cancel the user's pending single tap.
                         return true
                     }
                     if (pullIntercepting) {
-                        // Keep feeding positions every move after claiming; without this the
-                        // gate's rawDy/armed froze at the claim frame and release never committed.
-                        pullGate.onMove(dx, dy, dens, atScrollTop = true)
+                        pullGate.onMove(ev.x - pullDownX, ev.y - pullDownY, dens, true)
                         requestDisallowTouchIntercept(true)
                     } else {
                         if (pullEnabled?.invoke() != true) {
@@ -121,8 +141,8 @@ class FoliateHostBridge(
                             requestDisallowTouchIntercept(false)
                             return false
                         }
-                        val atScrollTop = !canScrollVertically(-1)
-                        val owned = pullGate.onMove(dx, dy, dens, atScrollTop)
+                        val atScrollTop = paginatorAtScrollTop
+                        val owned = pullGate.onMove(ev.x - pullDownX, ev.y - pullDownY, dens, atScrollTop)
                         if (!owned) {
                             if (!pullGateActiveTracking()) requestDisallowTouchIntercept(false)
                             return false
@@ -137,6 +157,7 @@ class FoliateHostBridge(
                 }
                 MotionEvent.ACTION_UP -> {
                     requestDisallowTouchIntercept(false)
+                    webViewStreamActive = false
                     if (pullIntercepting) {
                         pullIntercepting = false
                         val commit = pullGate.onUp()
@@ -148,6 +169,7 @@ class FoliateHostBridge(
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     requestDisallowTouchIntercept(false)
+                    webViewStreamActive = false
                     if (pullIntercepting) {
                         pullIntercepting = false
                         pullGate.onCancel()
@@ -177,11 +199,20 @@ class FoliateHostBridge(
         private fun cancelWebViewTouch(ref: MotionEvent) {
             val cancel = MotionEvent.obtain(ref)
             cancel.action = MotionEvent.ACTION_CANCEL
+            webViewStreamActive = false
             try {
                 super.dispatchTouchEvent(cancel)
             } finally {
                 cancel.recycle()
             }
+        }
+
+        fun resetPullGestureState() {
+            pullIntercepting = false
+            pullSequenceBlocked = false
+            webViewStreamActive = false
+            pullGate.onCancel()
+            requestDisallowTouchIntercept(false)
         }
     }
 
@@ -190,7 +221,7 @@ class FoliateHostBridge(
     /** The engine WebView — attach it to fill the reader pane. */
     val view: android.view.View get() = webView
 
-    private val pending: MutableMap<String, PendingCall> = HashMap()
+    private val pending = ConcurrentHashMap<String, PendingCall>()
     private val readyLatch = PdfEngineReadyLatch()
 
     init {
@@ -225,7 +256,11 @@ class FoliateHostBridge(
         webView.pullEnd = null
         webView.onPullClaimed = null
         webView.translationY = 0f
+        webView.resetPullGestureState()
     }
+
+    /** Real paginator `#container` scrollTop <= 2, not WebView.canScrollVertically. */
+    fun isAtScrollTop(): Boolean = webView.paginatorAtScrollTop
 
     /**
      * Translate the native WebView directly during pull-to-bookmark. A Compose
@@ -298,10 +333,14 @@ class FoliateHostBridge(
         }
     }
 
-    fun open(bookUrl: String, format: String): OpenResult {
+    fun open(bookUrl: String, format: String, txtChapterRegex: String? = null): OpenResult {
         val raw = runJs(
             method = "open",
-            args = listOf(JSONObject.quote(bookUrl), JSONObject.quote(format)),
+            args = listOf(
+                JSONObject.quote(bookUrl),
+                JSONObject.quote(format),
+                JSONObject.quote(txtChapterRegex.orEmpty()),
+            ),
             timeoutMs = OPEN_TIMEOUT_MS,
         )
         val o = JSONObject(raw)
@@ -487,7 +526,7 @@ class FoliateHostBridge(
         )
     }
 
-    fun setViewSettings(snapshot: ReadestViewSettings.Snapshot, bgArgb: Int? = null, selectionColor: String? = null) {
+    fun setViewSettings(snapshot: ReadestViewSettings.Snapshot, bgArgb: Int? = null, selectionColor: String? = null, bookKey: String? = null) {
         if (bgArgb != null) {
             webView.post { webView.setBackgroundColor(bgArgb) }
         }
@@ -521,6 +560,7 @@ class FoliateHostBridge(
             // native track; engine.mjs maps this to foliate's `turn-style`.
             .put("pageTransition", snapshot.pageTransition)
         if (!selectionColor.isNullOrBlank()) payload.put("selectionColor", selectionColor)
+        if (!bookKey.isNullOrBlank()) payload.put("bookKey", bookKey)
         // The page-turn mode and the scroll/paged flow are the two settings
         // that silently do nothing when they fail to reach the engine, so they
         // are recorded: the reader's own log dump then shows what the engine
@@ -568,7 +608,51 @@ class FoliateHostBridge(
         }
     }
 
-    /** Selection start/end in WebView CSS px, or null when nothing is selected. */
+    /** Rich geometry from `selectionGeometry()` in WebView CSS px. */
+    data class SelectionGeometryRootDetails(
+        val root: FoliateSelectionMenu.RootSelectionGeometry,
+        val startLineTop: Float,
+        val startLineBottom: Float,
+        val endLineTop: Float,
+        val endLineBottom: Float,
+    )
+
+    /** One JS round-trip returning root-space selection bounds and true first/last line bounds. */
+    fun selectionGeometryRoot(boundsLeft: Float, boundsTop: Float, density: Float): SelectionGeometryRootDetails? {
+        val raw = runCatching {
+            runJs(method = "selectionGeometry", args = emptyList(), timeoutMs = EDGES_TIMEOUT_MS)
+        }.getOrNull() ?: return null
+        val g = FoliateSelectionMenu.parseSelectionGeometry(raw) ?: return null
+        val root = FoliateSelectionMenu.toRootGeometry(g, boundsLeft, boundsTop, density)
+        val d = if (density > 0f) density else 1f
+        return runCatching {
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("rects")
+            val first = arr?.optJSONObject(0)
+            val last = if (arr != null && arr.length() > 0) arr.optJSONObject(arr.length() - 1) else null
+            val sTop = first?.optDouble("top", g.startTop.toDouble()) ?: g.startTop.toDouble()
+            val sBottom = first?.optDouble("bottom", (g.startTop + 24f).toDouble()) ?: (g.startTop + 24f).toDouble()
+            val eTop = last?.optDouble("top", (g.endBottom - 24f).toDouble()) ?: (g.endBottom - 24f).toDouble()
+            val eBottom = last?.optDouble("bottom", g.endBottom.toDouble()) ?: g.endBottom.toDouble()
+            SelectionGeometryRootDetails(
+                root = root,
+                startLineTop = (boundsTop + sTop.toFloat() * d),
+                startLineBottom = (boundsTop + sBottom.toFloat() * d),
+                endLineTop = (boundsTop + eTop.toFloat() * d),
+                endLineBottom = (boundsTop + eBottom.toFloat() * d),
+            )
+        }.getOrNull() ?: SelectionGeometryRootDetails(
+            root = root,
+            startLineTop = root.startLineTop,
+            startLineBottom = root.startLineTop + 24f * d,
+            endLineTop = root.endLineBottom - 24f * d,
+            endLineBottom = root.endLineBottom,
+        )
+    }
+
+    fun clearSearch() {
+        runJsFireAndForget(method = "clearSearch", args = emptyList())
+    }
     fun selectionEdges(): FoliateSelectionMenu.SelectionEdges? {
         val raw = runCatching {
             runJs(method = "selectionEdges", args = emptyList(), timeoutMs = EDGES_TIMEOUT_MS)
@@ -697,20 +781,45 @@ class FoliateHostBridge(
     private fun runJs(method: String, args: List<String>, timeoutMs: Long = JS_CALL_TIMEOUT_MS): String {
         val callId = java.util.UUID.randomUUID().toString()
         val argList = args.joinToString(",")
-        val pending = PendingCall().also { pending[callId] = it }
-        webView.post {
-            webView.evaluateJavascript(
-                "window.__koodoFoliate.call('$callId', '$method', [$argList])",
-                null,
-            )
+        val slot = PendingCall().also { pending[callId] = it }
+        val quotedId = JSONObject.quote(callId)
+        val script = "(function(){try{" +
+            "var b=window.__koodoFoliate;" +
+            "if(b&&typeof b.call==='function'){b.call($quotedId,${JSONObject.quote(method)},[$argList]);}" +
+            "else if(window.__koodoFoliateHost&&window.__koodoFoliateHost.onResult){" +
+            "window.__koodoFoliateHost.onResult($quotedId,'','engine bridge not ready');}}" +
+            "catch(e){try{window.__koodoFoliateHost.onResult($quotedId,'',String(e&&e.message||e));}catch(_){}}})()"
+        val posted = try {
+            webView.post {
+                try {
+                    webView.evaluateJavascript(script, null)
+                } catch (t: Throwable) {
+                    completeError(callId, t.message ?: "evaluateJavascript failed")
+                }
+            }
+        } catch (t: Throwable) {
+            pending.remove(callId, slot)
+            throw RuntimeException("Foliate WebView post failed", t)
         }
-        if (!pending.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-            this.pending.remove(callId)
-            throw RuntimeException("Foliate engine JS call '$method' timed out")
+        if (!posted) {
+            pending.remove(callId, slot)
+            throw RuntimeException("Foliate WebView unavailable (already destroyed)")
         }
-        this.pending.remove(callId)
-        pending.error?.let { throw RuntimeException("Foliate engine: $it") }
-        return pending.payload
+        if (!slot.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            pending.remove(callId, slot)
+            if (slot.latch.count > 0L) {
+                throw RuntimeException("Foliate engine JS call '$method' timed out")
+            }
+        }
+        pending.remove(callId, slot)
+        slot.error?.let { throw RuntimeException("Foliate engine: $it") }
+        return slot.payload
+    }
+
+    private fun completeError(callId: String, message: String) {
+        val slot = pending[callId] ?: return
+        slot.error = message
+        slot.latch.countDown()
     }
 
     /** Push rare-character slice @font-face CSS and family list into Foliate's renderer style pipeline. */
@@ -721,11 +830,10 @@ class FoliateHostBridge(
     private fun runJsFireAndForget(method: String, args: List<String>) {
         val callId = java.util.UUID.randomUUID().toString()
         val argList = args.joinToString(",")
+        val script = "(function(){try{var b=window.__koodoFoliate;" +
+            "if(b&&typeof b.call==='function'){b.call(${JSONObject.quote(callId)},${JSONObject.quote(method)},[$argList]);}}}catch(e){}})()"
         webView.post {
-            webView.evaluateJavascript(
-                "window.__koodoFoliate && window.__koodoFoliate.call('$callId', '$method', [$argList])",
-                null,
-            )
+            runCatching { webView.evaluateJavascript(script, null) }
         }
     }
 
@@ -741,6 +849,11 @@ class FoliateHostBridge(
         @JavascriptInterface
         fun onEvent(name: String, payload: String) {
             readyLatch.onHostEvent(name)
+            if (name == "pullScrollState") {
+                webView.paginatorAtScrollTop = runCatching {
+                    JSONObject(if (payload.isBlank()) "{}" else payload).optBoolean("atTop", true)
+                }.getOrDefault(true)
+            }
             try {
                 eventSink.onEvent(name, JSONObject(if (payload.isBlank()) "{}" else payload))
             } catch (e: Exception) {

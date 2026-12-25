@@ -1,6 +1,7 @@
 package com.koodoreader.reader.shell.mine
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.koodoreader.core.data.KoodoDatabaseProvider
@@ -58,6 +60,7 @@ import com.koodoreader.core.data.entity.BookEntity
 import com.koodoreader.reader.R
 import com.koodoreader.reader.shell.LibraryPrefs
 import com.koodoreader.reader.shell.LibraryViewModel
+import com.koodoreader.reader.shell.PrivateBooksGate
 import com.koodoreader.reader.shell.org.BookOrgLogic
 import com.koodoreader.reader.shell.org.BookOrgStore
 import com.koodoreader.reader.shell.org.ShelfBookStatus
@@ -158,6 +161,11 @@ fun ReedenBookDetailScreen(
     }
 
     val book = books.firstOrNull { it.key == bookKey } ?: localBook
+    val privateGate = remember(context) {
+        PrivateBooksGate.shared(LibraryPrefs(context.applicationContext))
+    }
+    val gateUnlocked by privateGate.unlockedFlow.collectAsStateWithLifecycle()
+    val bookLocked = book?.isPrivate == true && !gateUnlocked
 
     var moreOpen by remember { mutableStateOf(false) }
     var statusDialogOpen by remember { mutableStateOf(false) }
@@ -199,20 +207,6 @@ fun ReedenBookDetailScreen(
     val moveToTrashMessage = t("Move this book to the Trash? You can restore it from Trash later.")
     val trashConfirmLabel = t("Move to Trash")
 
-    LaunchedEffect(book?.isPrivate, pendingPrivateTarget) {
-        val target = pendingPrivateTarget ?: return@LaunchedEffect
-        if (book?.isPrivate == target) {
-            showMineToast(context, if (target) privateMarkedMsg else privateUnmarkedMsg)
-            pendingPrivateTarget = null
-        } else {
-            kotlinx.coroutines.delay(12_000)
-            if (pendingPrivateTarget == target) {
-                pendingPrivateTarget = null
-                showMineToast(context, privateChangeFailedMsg)
-            }
-        }
-    }
-
     val detailScope = rememberCoroutineScope()
     val rereadStore = remember(context) { com.koodoreader.reader.shell.org.BookRereadStore(context) }
     var rereadTick by remember { mutableStateOf(0) }
@@ -226,7 +220,11 @@ fun ReedenBookDetailScreen(
     var manualStatsOpen by remember { mutableStateOf(false) }
     var resetDataConfirmOpen by remember { mutableStateOf(false) }
     var localProgressOverride by remember(book?.key) { mutableStateOf<Double?>(null) }
-    LaunchedEffect(book?.key, reviewRefreshTick) {
+    LaunchedEffect(book?.key, reviewRefreshTick, bookLocked) {
+        if (bookLocked) {
+            reviewTextLoaded = ""
+            return@LaunchedEffect
+        }
         val k = book?.key ?: return@LaunchedEffect
         reviewTextLoaded = com.koodoreader.reader.shell.notes.loadBookReview(context, k).second
     }
@@ -237,6 +235,7 @@ fun ReedenBookDetailScreen(
             .background(Reed.pageBg),
     ) {
         ReedBackBar(title = t("Book Details"), onBack = onBack) {
+            if (!bookLocked) {
             Box {
                 ReedMoreButton(circle = true, onClick = { moreOpen = true })
                 ReedPopupMenu(
@@ -274,10 +273,19 @@ fun ReedenBookDetailScreen(
                             label = if (book?.isPrivate == true) t("Unmark as private") else t("Mark as private"),
                             onClick = {
                                 val target = book
-                                if (target != null && pendingPrivateTarget == null) {
+                                if (target != null && pendingPrivateTarget == null && !bookLocked) {
                                     val nextPrivate = !target.isPrivate
                                     pendingPrivateTarget = nextPrivate
-                                    libraryViewModel.setPrivate(target.key, nextPrivate)
+                                    detailScope.launch {
+                                        val ok = libraryViewModel.setPrivateNow(target.key, nextPrivate)
+                                        pendingPrivateTarget = null
+                                        val msg = if (ok) {
+                                            if (nextPrivate) privateMarkedMsg else privateUnmarkedMsg
+                                        } else {
+                                            privateChangeFailedMsg
+                                        }
+                                        showMineToast(context, msg)
+                                    }
                                 }
                             },
                             icon = R.drawable.ic_r_lock,
@@ -334,6 +342,7 @@ fun ReedenBookDetailScreen(
                     ),
                 )
             }
+            }
         }
 
         if (book == null) {
@@ -343,6 +352,50 @@ fun ReedenBookDetailScreen(
                     fontSize = 15.sp,
                     color = Reed.secondaryText,
                 )
+            }
+            return@Column
+        }
+
+        if (bookLocked) {
+            // Generic lock card only: never render cover, title, author, description,
+            // review, character list or notes of a locked private book.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ReedIcon(
+                        R.drawable.ic_r_lock,
+                        Modifier.size(40.dp),
+                        Reed.secondaryText,
+                    )
+                    Text(
+                        text = PrivateBooksGate.UNLOCK_TITLE,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Reed.primaryText,
+                    )
+                    Text(
+                        text = "Unlock to view this private book's details.",
+                        fontSize = 14.sp,
+                        color = Reed.secondaryText,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = { requestDetailPrivateUnlock(context, privateGate) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(PrivateBooksGate.UNLOCK_TITLE) }
+                    OutlinedButton(
+                        onClick = onBack,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(t("Back")) }
+                }
             }
             return@Column
         }
@@ -801,7 +854,7 @@ fun ReedenBookDetailScreen(
                             charList = charStore.list(book.key)
                         },
                         onFindInBook = { name ->
-                            com.koodoreader.reader.shell.PendingReaderSearch.pendingQuery = name
+                            com.koodoreader.reader.shell.PendingReaderSearch.offer(name, book.key)
                             onOpenBook(book.key)
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -814,14 +867,14 @@ fun ReedenBookDetailScreen(
     val msgSaveFailed = t("Save failed")
     val msgRereadStarted = t("Reread started toast")
     val msgResetDone = t("Reading data reset toast")
-    if (manualStatsOpen && book != null) {
+    if (manualStatsOpen && book != null && !bookLocked) {
         com.koodoreader.reader.shell.stats.ManualStatsSheet(
             initialBookKey = book.key,
             onDismiss = { manualStatsOpen = false },
         )
     }
 
-    if (reviewDialogOpen && book != null) {
+    if (reviewDialogOpen && book != null && !bookLocked) {
         com.koodoreader.reader.shell.mine.BookReviewEditorDialog(
             bookKey = book.key,
             bookName = com.koodoreader.reader.shell.BookTitleCleaner.shortTitle(book.name).ifBlank { book.name.orEmpty() },
@@ -842,7 +895,7 @@ fun ReedenBookDetailScreen(
         )
     }
 
-    if (rereadConfirmOpen && book != null) {
+    if (rereadConfirmOpen && book != null && !bookLocked) {
         val b = book!!
         AlertDialog(
             onDismissRequest = { rereadConfirmOpen = false },
@@ -868,7 +921,7 @@ fun ReedenBookDetailScreen(
         )
     }
 
-    if (resetDataConfirmOpen && book != null) {
+    if (resetDataConfirmOpen && book != null && !bookLocked) {
         val b = book!!
         AlertDialog(
             onDismissRequest = { resetDataConfirmOpen = false },
@@ -897,7 +950,7 @@ fun ReedenBookDetailScreen(
         )
     }
 
-    if (statusDialogOpen && book != null) {
+    if (statusDialogOpen && book != null && !bookLocked) {
         val overrideStatus = ShelfBookStatus.fromKey(s.statusOverrides[book.key])
         MineStatusDialog(
             current = overrideStatus,
@@ -907,7 +960,7 @@ fun ReedenBookDetailScreen(
         )
     }
 
-    if (ratingDialogOpen && book != null) {
+    if (ratingDialogOpen && book != null && !bookLocked) {
         val currentStars = s.bookRatings[book.key] ?: 0
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { ratingDialogOpen = false },
@@ -946,23 +999,23 @@ fun ReedenBookDetailScreen(
         )
     }
 
-    if (tagDialogOpen && book != null) {
+    if (tagDialogOpen && book != null && !bookLocked) {
         BookDetailTagsDialog(bookKey = book.key, onDismiss = { tagDialogOpen = false })
     }
 
-    if (categoryDialogOpen && book != null) {
+    if (categoryDialogOpen && book != null && !bookLocked) {
         MineBookCategoriesDialog(book = book, onDismiss = { categoryDialogOpen = false })
     }
 
-    if (booklistDialogOpen && book != null) {
+    if (booklistDialogOpen && book != null && !bookLocked) {
         MineBookBooklistsDialog(book = book, onDismiss = { booklistDialogOpen = false })
     }
 
-    if (editOpen && book != null) {
+    if (editOpen && book != null && !bookLocked) {
         BookEditInfoSheet(book = book, onDismiss = { editOpen = false })
     }
 
-    if (trashConfirmOpen && book != null) {
+    if (trashConfirmOpen && book != null && !bookLocked) {
         MineConfirmDialog(
             title = moveToTrashTitle,
             message = moveToTrashMessage,
@@ -979,6 +1032,25 @@ fun ReedenBookDetailScreen(
             },
         )
     }
+}
+
+private fun requestDetailPrivateUnlock(context: Context, gate: PrivateBooksGate) {
+    val activity = context.findDetailFragmentActivity()
+    when {
+        gate.mayShowPrivate() -> Unit
+        activity == null -> showMineToast(context, "Unlock is unavailable on this screen")
+        gate.canAuthenticate(activity) -> gate.showUnlockPrompt(activity) { }
+        else -> gate.grantSessionUnlock()
+    }
+}
+
+private tailrec fun Context.findDetailFragmentActivity(): FragmentActivity? = when (this) {
+    is FragmentActivity -> this
+    is ContextWrapper -> {
+        val base = baseContext
+        if (base === this) null else base.findDetailFragmentActivity()
+    }
+    else -> null
 }
 
 @OptIn(ExperimentalLayoutApi::class)

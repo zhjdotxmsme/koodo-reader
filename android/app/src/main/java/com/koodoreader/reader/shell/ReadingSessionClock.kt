@@ -11,6 +11,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.koodoreader.feature.stats.ReadingSessionRepository
 import com.koodoreader.feature.stats.platform.ReadingSessionWiring
 import kotlinx.coroutines.CoroutineScope
@@ -62,25 +65,21 @@ fun RememberReadingSession(bookKey: String) {
         ReadingSessionRuntime.submit(appContext) { repo -> repo.maxPageSeconds = maxPageSec }
     }
 
-    DisposableEffect(bookKey, appContext) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(bookKey, appContext, lifecycleOwner) {
         if (bookKey.isBlank()) {
             return@DisposableEffect onDispose { }
         }
         val prefsLocal = StatsPrefs(appContext)
-        ReadingSessionRuntime.submit(appContext) { repo ->
-            if (ReadingSessionRuntime.activeBookKey != bookKey && repo.isActive) {
-                repo.end()
-            }
-            ReadingSessionRuntime.activeBookKey = bookKey
-            RecentBooks(SharedRecentPrefs(appContext)).markOpened(bookKey, System.currentTimeMillis())
-            repo.maxPageSeconds = prefsLocal.loadMaxPageSeconds()
-            repo.begin(bookKey)
-        }
-
         val progressSp = appContext.getSharedPreferences("reader_progress", Context.MODE_PRIVATE)
         val progressPrefs = ReaderProgressPrefs(appContext)
         var lastCfi = progressPrefs.cfiOf(bookKey)
         var lastFrac = progressPrefs.fractionOf(bookKey)
+        var sessionRunning = false
+        var progressRegistered = false
+        var tickScope: CoroutineScope? = null
+
         val progressListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == "cfi:$bookKey" || key == "frac:$bookKey") {
                 val c = progressPrefs.cfiOf(bookKey)
@@ -90,29 +89,83 @@ fun RememberReadingSession(bookKey: String) {
                     lastCfi = c
                     lastFrac = f
                     val words = estimateWordsDelta(appContext, bookKey, deltaFrac)
-                    ReadingSessionRuntime.submit(appContext) { repo -> repo.onPositionChanged(words) }
+                    ReadingSessionRuntime.submit(appContext) { repo ->
+                        if (repo.activeBookKey == bookKey) repo.onPositionChanged(words)
+                    }
                 }
             }
         }
-        progressSp.registerOnSharedPreferenceChangeListener(progressListener)
 
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        scope.launch {
-            while (isActive) {
-                delay(TICK_MILLIS)
-                ReadingSessionRuntime.submit(appContext) { repo -> repo.tick() }
+        fun startSession() {
+            if (sessionRunning) return
+            sessionRunning = true
+            // Re-baseline progress so pages changed while backgrounded are not credited as a jump.
+            lastCfi = progressPrefs.cfiOf(bookKey)
+            lastFrac = progressPrefs.fractionOf(bookKey)
+            progressSp.registerOnSharedPreferenceChangeListener(progressListener)
+            progressRegistered = true
+
+            // FIFO command channel: `begin` is enqueued before any tick from the new loop,
+            // and runs AFTER any earlier `end`, so its `nowMillis()` anchor is resume time —
+            // background time is never credited into the new session.
+            ReadingSessionRuntime.submit(appContext) { repo ->
+                if (repo.activeBookKey != bookKey && repo.isActive) {
+                    repo.end()
+                }
+                ReadingSessionRuntime.activeBookKey = bookKey
+                RecentBooks(SharedRecentPrefs(appContext)).markOpened(bookKey, System.currentTimeMillis())
+                repo.maxPageSeconds = prefsLocal.loadMaxPageSeconds()
+                repo.begin(bookKey)
             }
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            tickScope = scope
+            scope.launch {
+                while (isActive) {
+                    delay(TICK_MILLIS)
+                    ReadingSessionRuntime.submit(appContext) { repo ->
+                        if (repo.activeBookKey == bookKey) repo.tick()
+                    }
+                }
+            }
+        }
+
+        fun stopSession() {
+            if (!sessionRunning) return
+            sessionRunning = false
+            tickScope?.cancel()
+            tickScope = null
+            if (progressRegistered) {
+                progressSp.unregisterOnSharedPreferenceChangeListener(progressListener)
+                progressRegistered = false
+            }
+            ReadingSessionRuntime.submit(appContext) { repo ->
+                // Only end this book's session: never close a newer session already opened by another screen.
+                if (repo.activeBookKey == bookKey) {
+                    repo.end()
+                }
+                if (ReadingSessionRuntime.activeBookKey == bookKey) {
+                    ReadingSessionRuntime.activeBookKey = null
+                }
+            }
+        }
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> startSession()
+                Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> stopSession()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        // Observer only sees future events; start immediately if host is already STARTED.
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            startSession()
         }
 
         onDispose {
-            progressSp.unregisterOnSharedPreferenceChangeListener(progressListener)
-            scope.cancel()
-            ReadingSessionRuntime.submit(appContext) { repo ->
-                if (ReadingSessionRuntime.activeBookKey == bookKey) {
-                    ReadingSessionRuntime.activeBookKey = null
-                    repo.end()
-                }
-            }
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stopSession()
         }
     }
 }
@@ -142,10 +195,11 @@ private fun estimateWordsDelta(appContext: Context, bookKey: String, deltaFrac: 
 }
 
 /** Serializes every call onto one process-wide repository via a FIFO actor channel. */
-private object ReadingSessionRuntime {
+internal object ReadingSessionRuntime {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val commands = Channel<suspend (ReadingSessionRepository) -> Unit>(Channel.UNLIMITED)
 
+    /** Book key of the active foreground reader session (null when paused/stopped/none). */
     @Volatile
     var activeBookKey: String? = null
 

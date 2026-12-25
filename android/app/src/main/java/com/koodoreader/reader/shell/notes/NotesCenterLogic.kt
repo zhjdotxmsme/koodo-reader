@@ -5,6 +5,16 @@ import com.koodoreader.engine.annotate.AnnotationKind
 import com.koodoreader.reader.shell.NoteKindSemantics
 import com.koodoreader.reader.shell.NoteListItem
 
+/**
+ * 带「书评」系统标签的无原文笔记行（独立书评，或正文已清空的书评行）。
+ * 笔记中心普通列表与导出用它把书评排除，避免书评同时计入笔记和「我的书评」；
+ * `BookReviewsScreen` 不调用此过滤，书评仍完整出现在「我的书评」。
+ */
+internal fun isBookReviewListItem(item: NoteListItem): Boolean =
+    item.kind != AnnotationKind.BOOKMARK &&
+        item.selectedText.isBlank() &&
+        BOOK_REVIEW_TAG in item.tags
+
 /** Pure filtering/grouping/sorting rules for the Reeden-style Notes screens. */
 enum class NoteKindFilter(val labelKey: String) {
     ALL("All"),
@@ -14,9 +24,9 @@ enum class NoteKindFilter(val labelKey: String) {
     ;
 
     /**
-     * 「划线」= `notes` 表全部行（含带想法的划线），「笔记/想法」= 有想法正文的行，
-     * 「书签」= bookmarks 表。口径统一委托给 [NoteKindSemantics]，避免用户给划线
-     * 写了想法后它就从「划线」里消失。
+     * 「划线」= 纯划线及带原文的批注（排除无原文纯想法/书评），
+     * 「笔记/想法」= 有想法正文的行，「书签」= bookmarks 表。
+     * 口径统一委托给 [NoteKindSemantics]，避免给划线写了想法后它就从「划线」里消失。
      */
     fun matches(item: NoteListItem): Boolean = when (this) {
         ALL -> true

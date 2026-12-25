@@ -268,6 +268,41 @@ class NotesExportTest {
     }
 
     @Test
+    fun `CSV formula injection cells are neutralized with leading apostrophe`() {
+        assertEquals("'=cmd", NotesExport.csvCell("=cmd"))
+        assertEquals("'+cmd", NotesExport.csvCell("+cmd"))
+        assertEquals("'-2+3", NotesExport.csvCell("-2+3"))
+        assertEquals("'@x", NotesExport.csvCell("@x"))
+        assertEquals("' =SUM(1)", NotesExport.csvCell(" =SUM(1)"))
+        assertEquals("'\t=", NotesExport.csvCell("\t="))
+        assertEquals("\"'\r=cmd\"", NotesExport.csvCell("\r=cmd"))
+        assertEquals("\"'=HYPERLINK(\"\"http://evil\"\")\"", NotesExport.csvCell("=HYPERLINK(\"http://evil\")"))
+        // Pure numbers (negative / decimal) must stay untouched.
+        assertEquals("-5", NotesExport.csvCell("-5"))
+        assertEquals("3.14", NotesExport.csvCell("3.14"))
+        assertEquals("+5", NotesExport.csvCell("+5"))
+        assertEquals("-3.14", NotesExport.csvCell("-3.14"))
+    }
+
+    @Test
+    fun `CSV export neutralizes formula in selectedText note and book title`() {
+        val hostile = sampleItems()[0].copy(selectedText = "=1+1", noteText = "@SUM(A1)")
+        val csv = NotesExport.toCsv(listOf(hostile), mapOf("b1" to "=cmd"), authors)
+        val rows = parseCsv(csv)
+        assertEquals("'=cmd", rows[1][1])
+        assertEquals("'=1+1", rows[1][7])
+        assertEquals("'@SUM(A1)", rows[1][8])
+    }
+
+    @Test
+    fun `Markdown bookmark label defaults to Chinese and supports custom localized label`() {
+        val mdCustom = NotesExport.toMarkdown(sampleItems(), titles, bookmarkLabel = "Bookmark")
+        assertTrue(mdCustom.contains("> [Bookmark] 重要章节,别错过"))
+        assertFalse(mdCustom.contains("[书签]"))
+        assertEquals(NotesExport.toMarkdown(sampleItems(), titles), NotesExport.toMarkdown(sampleItems(), titles, bookmarkLabel = "书签"))
+    }
+
+    @Test
     fun `NotesExportFormat has exactly three distinct formats with expected MIME types`() {
         assertEquals(
             listOf("csv", "json", "md"),

@@ -202,6 +202,11 @@ internal fun statsBadgeIconRes(iconName: String): Int = when (iconName) {
 
 // ── Period aggregation ──────────────────────────────────────────────────────
 
+/**
+ * [effectiveSessionsForStats] and [statsActiveDayCount] live in
+ * `StatsOverviewLogic.kt` (pure JVM, shared by both period aggregation entry points).
+ */
+
 internal class StatsPeriodSlice(
     val period: StatsPeriod,
     val range: PeriodRange,
@@ -232,8 +237,8 @@ internal fun computeStatsPeriodSlice(
     sessions: List<ReadingSession>,
     manualEntries: List<ManualStatEntry>,
     hiddenBookKeys: Set<String>,
-    minSessionSeconds: Int,
-    averageByReadingDays: Boolean,
+    minSessionSeconds: Int = 0,
+    averageByReadingDays: Boolean = false,
 ): StatsPeriodSlice {
     val range = StatsPeriods.range(period, today, offset, earliest)
     val startEpoch = range.start.epochDay
@@ -242,9 +247,10 @@ internal fun computeStatsPeriodSlice(
     fun inPeriod(epochDay: Long): Boolean =
         period == StatsPeriod.ALL || epochDay in startEpoch..endEpoch
 
-    val validSessionsAll = sessions.filter {
-        it.bookKey !in hiddenBookKeys && (minSessionSeconds <= 0 || it.seconds >= minSessionSeconds)
-    }
+    val validSessionsAll = effectiveSessionsForStats(
+        sessions.filter { it.bookKey !in hiddenBookKeys },
+        minSessionSeconds.toLong(),
+    )
     val periodSessions = validSessionsAll.filter { inPeriod(it.day.epochDay) }
     val periodManual = manualEntries.filter { e ->
         (e.bookKey == null || e.bookKey !in hiddenBookKeys) &&
@@ -281,7 +287,7 @@ internal fun computeStatsPeriodSlice(
 
     val totalSeconds = periodSessions.sumOf { it.seconds } + periodManual.sumOf { it.seconds }
     val totalWords = periodSessions.sumOf { it.words } + periodManual.sumOf { it.words }
-    val activeDays = secondsByDay.count { it.value > 0L }
+    val activeDays = statsActiveDayCount(secondsByDay, wordsByDay)
 
     val effectiveEnd = minOf(endEpoch, today.epochDay)
     val calendarDays = (effectiveEnd - startEpoch + 1L).coerceAtLeast(1L)
@@ -356,8 +362,12 @@ internal fun buildStatsBadgeInput(
     goals: ReadingGoals,
     todayEpochDay: Long,
     goalPeriods: List<GoalPeriod> = emptyList(),
+    minSessionSeconds: Long = 0L,
 ): BadgeInput {
-    val validSessions = sessions.filter { it.bookKey !in hiddenBookKeys }
+    val validSessions = effectiveSessionsForStats(
+        sessions.filter { it.bookKey !in hiddenBookKeys },
+        minSessionSeconds,
+    )
     val validManual = manualEntries.filter { it.bookKey == null || it.bookKey !in hiddenBookKeys }
 
     val secondsByDay = HashMap<Long, Long>()

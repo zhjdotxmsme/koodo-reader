@@ -101,7 +101,7 @@ fun BookAnnotationsScreen(
                 contentPadding = PaddingValues(bottom = SpaceTokens.md.dp),
                 verticalArrangement = Arrangement.spacedBy(SpaceTokens.GROUP_GAP.dp),
             ) {
-                items(notes, key = { it.key }) { note ->
+                items(notes, key = { "note:" + it.key }) { note ->
                     Surface(
                         shape = KoodoCardShape,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -173,7 +173,7 @@ fun BookAnnotationsScreen(
                         }
                     }
                 }
-                items(bookmarks, key = { it.key }) { bookmark ->
+                items(bookmarks, key = { "bookmark:" + it.key }) { bookmark ->
                     Row(
                         modifier = Modifier.padding(
                             horizontal = SpaceTokens.LIST_ITEM_HORIZONTAL.dp,
@@ -264,7 +264,8 @@ fun BookAnnotationsScreen(
                         onEditNote(note, draft)
                         editing = null
                     },
-                    enabled = draft.isNotBlank(),
+                    // 编辑已有批注的想法正文时允许清空保存（新建想法弹窗仍要求非空）。
+                    enabled = !note.text.isNullOrBlank() || !note.notes.isNullOrBlank(),
                     modifier = Modifier.koodoPressScale(),
                 ) { Text(t("Confirm")) }
             },

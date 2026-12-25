@@ -175,7 +175,9 @@ fun TextScrollView(
         val l = ordered.lastOrNull { sel.globalStartOf(it) <= globalOffset } ?: ordered.firstOrNull() ?: return globalOffset
         val local = (globalOffset - sel.globalStartOf(l)).coerceIn(0, l.text.length)
         val b = view.layout.blocks.getOrNull(l.blockIndex) ?: return globalOffset
-        return b.globalStart + l.blockIndex + local
+        // Include l.start (offset of the line inside its block) so non-first lines
+        // map to their true char offset in ChapterLoaderProgress.cfiForOffset space.
+        return b.globalStart + l.blockIndex + l.start + local
     }
 
     fun publishScrollSelection(menuOpen: Boolean) {
@@ -212,6 +214,7 @@ fun TextScrollView(
 
     fun clearSelectionLocal(notify: Boolean) {
         sel.clear()
+        handleDragging = false
         selRev++
         control.selectionText = ""
         control.selectionLocation = null
@@ -252,9 +255,9 @@ fun TextScrollView(
                                 hadOverlayOnDown = { control.overlaysOpenProvider?.invoke() == true },
                                 onDismissOverlays = { control.onDismissOverlaysRequest?.invoke() },
                                 onLongPressStart = { local ->
-                                    val approxY = line.y + local.y.coerceIn(0f, line.height)
-                                    val xInLine = (local.x).coerceIn(0f, line.width)
-                                    val ok = sel.startLongPressAt(lines, line.x + xInLine, approxY, measure)
+                                    // `local` is item-Canvas local (same space as line.x); select on THIS line
+                                    // directly instead of matching page-relative line.y across all pages.
+                                    val ok = sel.startWordSelectionInLine(line, local.x, measure)
                                     if (ok) {
                                         haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                         publishScrollSelection(menuOpen = false)
@@ -276,8 +279,7 @@ fun TextScrollView(
                                     if (sel.hasSelection) publishScrollSelection(menuOpen = true)
                                 },
                                 onDoubleTap = { local ->
-                                    val approxY = line.y + local.y.coerceIn(0f, line.height)
-                                    if (sel.startLongPressAt(lines, line.x + local.x, approxY, measure)) {
+                                    if (sel.startWordSelectionInLine(line, local.x, measure)) {
                                         val excerpt = sel.excerpt(lines).trim()
                                         publishScrollSelection(menuOpen = false)
                                         if (currentDoubleTapEnabled() && SelectionLookupPolicy.isLookupTerm(excerpt)) {
@@ -360,7 +362,7 @@ fun TextScrollView(
         val handles = if (selRev >= 0) {
             scrollHandleAnchors(lines, sel, lazyBoxBounds, itemBounds, measure)
         } else null
-        if (handles != null && !handleDragging) {
+        if (handles != null) {
             val handleColor = Color(0xFF3E8E5A)
             ReedenSelectionHandle(
                 anchorX = handles.startX,

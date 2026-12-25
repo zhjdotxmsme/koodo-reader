@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -72,9 +73,14 @@ fun KoodoTheme(
                     // ColorDrawable.setColor only invalidates (draws), never requestLayout.
                     windowBgDrawable.color = bgArgb
                 }
+                val lightBackground = scheme.background.luminance() > 0.5f
                 WindowCompat.getInsetsController(w, view).apply {
-                    if (isAppearanceLightStatusBars == darkTheme) isAppearanceLightStatusBars = !darkTheme
-                    if (isAppearanceLightNavigationBars == darkTheme) isAppearanceLightNavigationBars = !darkTheme
+                    if (isAppearanceLightStatusBars != lightBackground) {
+                        isAppearanceLightStatusBars = lightBackground
+                    }
+                    if (isAppearanceLightNavigationBars != lightBackground) {
+                        isAppearanceLightNavigationBars = lightBackground
+                    }
                 }
             }
         }

@@ -73,6 +73,10 @@ object DataExport {
         val tag: List<String>,
         val date: Date,
         val exportType: ExportType,
+        /** Location CFI: a recordLocation JSON string or a bare `epubcfi(...)`; exported as `cfi`. */
+        val cfi: String? = null,
+        /** DOM range payload (desktop `range` column); exported as `range`. */
+        val range: String? = null,
     )
 
     /** One row of the desktop `words` (dictionary history) table. */
@@ -179,7 +183,7 @@ object DataExport {
             "bookName" to (n.bookName ?: "Unknown book"),
             "bookAuthor" to (n.bookAuthor ?: "Unknown author"),
             "bookMd5" to (n.bookMd5 ?: ""),
-            "date" to formatDate(n.date),
+            "date" to formatLocalDate(n.date),
             "chapter" to (n.chapter ?: ""),
             "chapterIndex" to (n.chapterIndex ?: 0L),
             "text" to (n.text ?: ""),
@@ -187,8 +191,30 @@ object DataExport {
             "percentage" to (n.percentage ?: "0"),
             "color" to color,
             "styleType" to styleType,
+            "cfi" to desktopCfiForExport(n),
+            "range" to (n.range ?: ""),
             "tag" to n.tag.joinToString(","),
             "exportType" to n.exportType.wire,
+        )
+    }
+
+    /**
+     * Desktop `notes.cfi` is normally `JSON.stringify(recordLocation)` and
+     * `importData.ts` copies `record.cfi` straight into that column. Pass an
+     * existing JSON object through verbatim; wrap a bare `epubcfi(...)` into a
+     * minimal recordLocation JSON so desktop `JSON.parse(note.cfi)` readers work.
+     */
+    private fun desktopCfiForExport(n: NoteRow): String {
+        val raw = n.cfi?.trim().orEmpty()
+        if (raw.isEmpty()) return ""
+        if (raw.startsWith("{")) return raw
+        return jsonEncode(
+            linkedMapOf(
+                "cfi" to raw,
+                "percentage" to (n.percentage ?: "0"),
+                "chapterTitle" to (n.chapter ?: ""),
+                "chapterDocIndex" to (n.chapterIndex ?: 0L),
+            ),
         )
     }
 
@@ -198,7 +224,7 @@ object DataExport {
         "bookName" to (w.bookName ?: "Unknown book"),
         "bookAuthor" to (w.bookAuthor ?: "Unknown author"),
         "bookMd5" to (w.bookMd5 ?: ""),
-        "date" to formatDate(w.date),
+        "date" to formatLocalDate(w.date),
         "chapter" to (w.chapter ?: ""),
         "word" to (w.word ?: ""),
         "sentence" to (w.sentence ?: ""),
@@ -218,8 +244,8 @@ object DataExport {
         sb.append(header.joinToString(",")).append('\n')
         rows.forEach { row ->
             sb.append(header.joinToString(",") { col ->
-                val v = row[col]?.toString() ?: ""
-                if (v.any { it == ',' || it == '"' || it == '\n' }) {
+                val v = neutralizeCsvFormula(row[col]?.toString() ?: "")
+                if (v.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
                     "\"" + v.replace("\"", "\"\"") + "\""
                 } else v
             }).append('\n')
@@ -228,9 +254,29 @@ object DataExport {
     }
 
     /**
+     * Neutralise spreadsheet formula injection in CSV cells: strings starting
+     * (after leading spaces/tabs) with `=` or `@`, or with `+`/`-` that are not a
+     * plain number (so `-5` stays `-5` while `-2+3` is neutralised), plus cells
+     * starting with Tab or CR. A leading apostrophe escapes the formula in Excel.
+     */
+    internal fun neutralizeCsvFormula(v: String): String {
+        if (v.isEmpty()) return v
+        val first = v[0]
+        if (first == '\t' || first == '\r') return "'$v"
+        val stripped = v.trimStart(' ', '\t')
+        if (stripped.isEmpty()) return v
+        return when (stripped[0]) {
+            '=', '@' -> "'$v"
+            '+', '-' -> if (stripped.toDoubleOrNull() == null) "'$v" else v
+            else -> v
+        }
+    }
+
+    /**
      * JSON encode a single row without reflection. Strings escape
-     * backslash/quote/control; numerics emit raw digits; null maps to the
-     * literal `null` token. Numbers never appear quoted.
+     * backslash/quote/control (`\b`, `\f`, `\n`, `\r`, `\t`, and `\u00XX` for
+     * every other code point below 0x20); keys use the same escaper.
+     * Numbers emit raw digits; null maps to the literal `null` token.
      *
      * Output is COMPACT single-line JSON (`{"k":v,...}`): whitespace is not part of
      * the desktop contract — `JSON.parse` / the native [DataImport] parser accept both
@@ -241,21 +287,37 @@ object DataExport {
             null -> "null"
             is Boolean -> v.toString()
             is Long, is Int, is Double, is Float -> v.toString()
-            else -> "\"" + v.toString()
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t") + "\""
+            else -> "\"" + escapeJson(v.toString()) + "\""
         }
         return row.entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
-            "\"${k.replace("\"", "\\\"")}\":${enc(v)}"
+            "\"${escapeJson(k)}\":${enc(v)}"
         }
     }
 
-    /** Desktop `Date` formatter: `YYYY-MM-DD` (the desktop emits this). */
-    private fun formatDate(date: Date): String {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"), Locale.US)
+    private fun escapeJson(value: String): String {
+        val sb = StringBuilder(value.length + 16)
+        for (c in value) {
+            when (c) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c.code < 0x20) {
+                    sb.append(String.format(Locale.ROOT, "\\u%04x", c.code))
+                } else {
+                    sb.append(c)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Desktop `Date` formatter: `YYYY-MM-DD` in the device's local calendar day. */
+    fun formatLocalDate(date: Date): String {
+        val cal = Calendar.getInstance(TimeZone.getDefault(), Locale.US)
         cal.time = date
         return String.format(
             Locale.US, "%04d-%02d-%02d",
@@ -265,15 +327,19 @@ object DataExport {
 
     /**
      * Parse the date forms found in Room `notes.date` / `words.date` and desktop
-     * backups into a [Date] anchored at UTC midnight (so [formatDate] round-trips
-     * the calendar day unchanged regardless of the device time zone):
+     * backups into a [Date]:
      *  - `yyyy-MM-dd` (also `yyyy/M/d`, `yyyy/MM/dd`)
      *  - `yyyy-MM-dd HH:mm:ss`, `yyyy-MM-ddTHH:mm:ss`, `yyyy-MM-dd HH:mm`
-     *    (optional fractional seconds / zone suffix; the calendar date part is
-     *    used because export columns only carry `yyyy-MM-dd`)
+     *    (optional fractional seconds / zone suffix such as `Z` or `+08:00` with
+     *    or without seconds; the calendar date part is used because export
+     *    columns only carry `yyyy-MM-dd`)
      *  - epoch milliseconds strings (`> 10_000_000_000L` returns `Date(ms)`)
      *  - desktop `date` JSON `{"year":2026,"month":12,"day":22,...}` — desktop
      *    stores `month` **1-based** (`new Date().getMonth() + 1` in `Note.ts`)
+     *
+     * Calendar-date forms anchor at **UTC midnight** (existing contract used by
+     * `RoomAnnotationStatsStore` offset math); epoch forms return exact instants.
+     * Format instants with [formatLocalDate] to get the device's local calendar day.
      *
      * Strict (non-lenient) calendar validation: `2026-02-30` or month 13 return
      * null rather than rolling over into another month. Returns null only when
@@ -469,33 +535,87 @@ hr{border:none;border-top:1px solid #ddd;margin:16px 0}</style></head>
         outDir.mkdirs()
         val text = encode(records, format)
         val groups = groupByBook(records) { it.bookName }
-        return if (groups.size > 1) {
+        if (groups.size > 1) {
             val zipName = zipFileName(type, format, now)
             val zipFile = File(outDir, zipName)
-            java.util.zip.ZipOutputStream(zipFile.outputStream()).use { zos ->
-                if (format != Format.HTML) {
-                    zos.putNextEntry(java.util.zip.ZipEntry("all.${format.extension}"))
-                    zos.write(text.toByteArray())
+            val tmpZip = File(outDir, ".${zipName}.${System.nanoTime()}.tmp")
+            val usedNames = HashSet<String>()
+            val allEntry = "all.${format.extension}"
+            usedNames.add(allEntry.lowercase(Locale.ROOT))
+            try {
+                java.util.zip.ZipOutputStream(tmpZip.outputStream()).use { zos ->
+                    zos.putNextEntry(java.util.zip.ZipEntry(allEntry))
+                    zos.write(text.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
-                } else {
-                    zos.putNextEntry(java.util.zip.ZipEntry("all.html"))
-                    zos.write(text.toByteArray())
-                    zos.closeEntry()
+                    groups.forEach { (bookName, bookRows) ->
+                        val base = sanitiseFileName(bookName)
+                        var entryName = "$base.${format.extension}"
+                        var counter = 2
+                        while (!usedNames.add(entryName.lowercase(Locale.ROOT))) {
+                            entryName = "$base-$counter.${format.extension}"
+                            counter++
+                        }
+                        zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                        zos.write(encode(bookRows, format).toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
                 }
-                groups.forEach { (bookName, bookRows) ->
-                    val safeName = sanitiseFileName(bookName) + "." + format.extension
-                    val body = encode(bookRows, format)
-                    zos.putNextEntry(java.util.zip.ZipEntry(safeName))
-                    zos.write(body.toByteArray())
-                    zos.closeEntry()
+                if (!atomicMoveReplacing(tmpZip, zipFile)) {
+                    throw java.io.IOException("Could not finalize export zip ${zipFile.name}")
                 }
+                return zipFile
+            } catch (t: Throwable) {
+                runCatching { tmpZip.delete() }
+                throw t
             }
-            zipFile
         } else {
             val bare = "KoodoReader-$type-${fileTimestamp(now)}.${format.extension}"
             val out = File(outDir, bare)
-            out.writeText(text, Charsets.UTF_8)
-            out
+            val tmpBare = File(outDir, ".$bare.${System.nanoTime()}.tmp")
+            try {
+                tmpBare.writeText(text, Charsets.UTF_8)
+                if (!atomicMoveReplacing(tmpBare, out)) {
+                    throw java.io.IOException("Could not finalize export file ${out.name}")
+                }
+                return out
+            } catch (t: Throwable) {
+                runCatching { tmpBare.delete() }
+                throw t
+            }
+        }
+    }
+
+    private fun atomicMoveReplacing(source: File, target: File): Boolean {
+        try {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+            return target.isFile
+        } catch (_: Exception) {
+            // Fall through.
+        }
+        try {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+            return target.isFile
+        } catch (_: Exception) {
+            // Fall through.
+        }
+        if (source.renameTo(target)) return target.isFile
+        return try {
+            val expected = source.length()
+            source.copyTo(target, overwrite = true)
+            val ok = target.isFile && target.length() == expected
+            if (ok) source.delete()
+            ok
+        } catch (_: Exception) {
+            false
         }
     }
 }

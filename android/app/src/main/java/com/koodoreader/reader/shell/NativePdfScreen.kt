@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,6 +58,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,6 +94,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -175,7 +178,8 @@ fun NativePdfScreen(
     val headerConfig by headerViewModel.config.collectAsStateWithLifecycle()
     val contentInsets = rememberReaderContentInsets()
     val density = LocalDensity.current
-    val book by viewModel.book(bookKey).collectAsState(initial = null)
+    val book by remember(viewModel, bookKey) { viewModel.book(bookKey) }
+        .collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val progressPrefs = remember(context) { ReaderProgressPrefs(context) }
     val featurePrefs = remember(context) { ReaderFeaturePrefs(context) }
@@ -209,18 +213,54 @@ fun NativePdfScreen(
     }
 
     // Books live in filesDir/books/<key>.<ext> (ReaderFiles.resolveBookFile);
-    // Room's recorded path is authoritative when present.
-    val pdfFile = remember(book?.key, book?.path) {
-        val b = book ?: return@remember null
-        ReaderFiles.resolveBookFile(
-            booksDir = File(context.filesDir, "books"),
-            bookKey = b.key,
-            format = b.format,
-            recordedPath = b.path,
-        )
+    // Room's recorded path is authoritative when present. Private books are
+    // gated BEFORE decrypting, publishing to loopback, or creating PdfRenderer.
+    val libraryPrefs = remember(context) { LibraryPrefs(context.applicationContext) }
+    val privateGate = remember(libraryPrefs) { PrivateBooksGate.shared(libraryPrefs) }
+    val gateUnlocked by privateGate.unlockedFlow.collectAsStateWithLifecycle()
+    val privateLocked = book?.isPrivate == true && !gateUnlocked
+    val booksDir = remember(context) { File(context.filesDir, "books") }
+    val sourcePdfFile = remember(book?.key, book?.path, book?.format, privateLocked, booksDir) {
+        val b = book
+        if (b == null || privateLocked) {
+            null
+        } else {
+            ReaderFiles.resolveBookFile(
+                booksDir = booksDir,
+                bookKey = b.key,
+                format = b.format,
+                recordedPath = b.path,
+            )
+        }
     }
-    val pdfUrl = remember(pdfFile, assets.available) {
-        pdfFile?.let { if (assets.available) assets.publish(it) else null }
+    val prep by produceState(
+        initialValue = PdfPreparedFile(
+            file = null,
+            ready = privateLocked || sourcePdfFile == null,
+        ),
+        sourcePdfFile,
+        privateLocked,
+    ) {
+        val src = sourcePdfFile
+        if (privateLocked || src == null) {
+            value = PdfPreparedFile(file = null, ready = privateLocked)
+            return@produceState
+        }
+        value = PdfPreparedFile(file = null, ready = false)
+        val openFile = withContext(Dispatchers.IO) {
+            runCatching { ReaderFiles.decryptForReading(booksDir, src, context.cacheDir) }.getOrNull()
+        }
+        value = PdfPreparedFile(file = openFile, ready = true)
+    }
+    val pdfFile = prep.file
+    val decryptedRoot = remember(context) {
+        File(context.cacheDir, ReaderFiles.OPEN_DECRYPTED_DIR_NAME)
+    }
+    // Registered before every early return so decrypted temp files are released
+    // even if the asset server / reader bridge never became ready. Only files
+    // strictly under cacheDir/open-decrypted are ever deleted.
+    DisposableEffect(pdfFile, assets) {
+        onDispose { releasePdfAssetAndTemp(pdfFile, decryptedRoot, assets) }
     }
 
     var showOutline by remember { mutableStateOf(false) }
@@ -251,6 +291,12 @@ fun NativePdfScreen(
             annotationDb.bookmarkDao(),
             bookKey,
             scope,
+            onDeletedNoteKeys = { keys ->
+                runCatching { com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedNoteKeys(keys) }
+            },
+            onDeletedBookmarkKeys = { keys ->
+                runCatching { com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(keys) }
+            },
         )
     }
     val annotationNotes by bookAnnotations.notes.collectAsStateWithLifecycle()
@@ -274,12 +320,41 @@ fun NativePdfScreen(
         }
     }
 
+    if (privateLocked) {
+        PdfPrivateLockedScreen(
+            onUnlock = {
+                val activity = context.findPdfHostFragmentActivity()
+                when {
+                    privateGate.mayShowPrivate() -> Unit
+                    activity == null -> Toast.makeText(
+                        context,
+                        PrivateBooksGate.UNLOCK_TITLE,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    privateGate.canAuthenticate(activity) ->
+                        privateGate.showUnlockPrompt(activity) { }
+                    else -> privateGate.grantSessionUnlock()
+                }
+            },
+            onBack = onBack,
+        )
+        return
+    }
+
+    val pdfUrl = remember(pdfFile, assets.available) {
+        pdfFile?.let { if (assets.available) assets.publish(it) else null }
+    }
+
     // One engine WebView per book URL; the controller tears the document down on
     // dispose. Created during composition, which is the main thread.
     val bridge = remember(pdfUrl) {
         pdfUrl?.let { PdfJsHostBridge(context, assets.baseUrl) }
     }
 
+    if (!prep.ready) {
+        PdfPreparingScreen(onBack = onBack)
+        return
+    }
     if (bridge == null || pdfUrl == null || pdfFile == null) {
         PdfUnavailableScreen(title = book?.name.orEmpty(), bookKey = bookKey, onBack = onBack)
         return
@@ -619,8 +694,9 @@ fun NativePdfScreen(
     }
     DisposableEffect(controller) {
         onDispose {
+            // Close bridge/render jobs first, then release and unlink temp copy.
             controller.close()
-            assets.release(pdfFile)
+            releasePdfAssetAndTemp(pdfFile, decryptedRoot, assets)
         }
     }
     DisposableEffect(ocrController) {
@@ -687,6 +763,7 @@ fun NativePdfScreen(
     fun togglePdfBookmarkSilently() {
         val existing = findPdfBookmarkOnPage()
         if (existing != null) {
+            runCatching { com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(listOf(existing.key)) }
             scope.launch { annotationDb.bookmarkDao().deleteByKey(existing.key) }
         } else {
             ensurePdfBookmarkPresent(showFeedback = false)
@@ -1490,6 +1567,7 @@ fun NativePdfScreen(
                                 }
                                 TextButton(
                                     onClick = {
+                                        runCatching { com.koodoreader.reader.shell.SyncTombstoneStore.get(context).recordDeletedBookmarkKeys(listOf(b.key)) }
                                         scope.launch { annotationDb.bookmarkDao().deleteByKey(b.key) }
                                     },
                                     modifier = Modifier.koodoPressScale(),
@@ -1556,6 +1634,102 @@ fun NativePdfScreen(
  * generated from the desktop ones by `scripts/sync-locales-android.js --check`,
  * which CI enforces, so a native-only key cannot be added to just one side.
  */
+private data class PdfPreparedFile(
+    val file: File?,
+    val ready: Boolean,
+)
+
+/** Release loopback publication and unlink decrypted temp copies (idempotent). */
+private fun releasePdfAssetAndTemp(pdfFile: File?, decryptedRoot: File, assets: ReaderAssetHost) {
+    if (pdfFile == null) return
+    runCatching { assets.release(pdfFile) }
+    if (ReaderFiles.isInsideDir(decryptedRoot, pdfFile)) {
+        runCatching { pdfFile.delete() }
+        val parent = pdfFile.parentFile
+        if (
+            parent != null && parent != decryptedRoot &&
+            runCatching { parent.list()?.isEmpty() == true }.getOrDefault(false)
+        ) {
+            runCatching { parent.delete() }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PdfPrivateLockedScreen(onUnlock: () -> Unit, onBack: () -> Unit) {
+    BackHandler { onBack() }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(PrivateBooksGate.UNLOCK_TITLE, maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_back), contentDescription = t("Back"))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(PrivateBooksGate.UNLOCK_TITLE, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Unlock private books to open this PDF.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = onUnlock) { Text(PrivateBooksGate.UNLOCK_TITLE) }
+            TextButton(onClick = onBack) { Text(t("Back")) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PdfPreparingScreen(onBack: () -> Unit) {
+    BackHandler { onBack() }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_back), contentDescription = t("Back"))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator()
+        }
+    }
+}
+
+private tailrec fun Context.findPdfHostFragmentActivity(): androidx.fragment.app.FragmentActivity? =
+    when (this) {
+        is androidx.fragment.app.FragmentActivity -> this
+        is android.content.ContextWrapper -> {
+            val base = baseContext
+            if (base === this) null else base.findPdfHostFragmentActivity()
+        }
+        else -> null
+    }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PdfUnavailableScreen(title: String, bookKey: String, onBack: () -> Unit) {

@@ -9,10 +9,15 @@ import java.util.TimeZone
  * Pure-Kotlin import/export core for reading-time statistics (`koodo-stats.db`
  * `reading_sessions` + `manual_stats`).
  *
- * Import target is `manual_stats` (via `ManualStatsRepository.add`), per product
- * requirement: sessions and manual rows from a file are converted into manual
- * entries, deduplicated by `(day, seconds, words, bookKey)` against existing
- * manual entries and within the batch, capped at [DEFAULT_MAX_IMPORT_ROWS].
+ * Import routing is source-aware:
+ *   - `reading_sessions` rows (JSON `sessions` bucket or CSV `source=session`) go back
+ *     to `reading_sessions` via insert-only writes (never overwriting existing rows,
+ *     never falling into `manual_stats` where they would double-count with sessions).
+ *     They dedup by primary `key` when present, else `(day, seconds, words, bookKey, startMillis)`
+ *     (or conservative `(day, seconds, words, bookKey)` when `startMillis` is absent).
+ *   - `manual_stats` rows (JSON `manual` bucket, CSV `source=manual`, or external
+ *     files without a source marker) go to `manual_stats` via a single batch insert.
+ * Both dedup against the current DB and within the file, sharing [DEFAULT_MAX_IMPORT_ROWS].
  *
  * No `org.json` and no Android imports: both JSON (a small strict RFC-8259
  * parser/writer) and CSV (RFC-4180 with BOM/quotes/newlines support) run and are
@@ -37,6 +42,8 @@ data class ExportSessionRecord(
     val seconds: Long,
     val words: Long,
     val bookName: String? = null,
+    val key: String? = null,
+    val cfi: String? = null,
 )
 
 data class ExportManualRecord(
@@ -66,6 +73,10 @@ data class RawImportRow(
     val bookKey: Any? = null,
     val bookName: Any? = null,
     val note: Any? = null,
+    val source: String? = null,
+    val key: String? = null,
+    val endMillis: Any? = null,
+    val cfi: String? = null,
 )
 
 data class ParsedImportRows(val rows: List<RawImportRow>, val format: String)
@@ -78,13 +89,40 @@ data class ImportCandidate(
     val note: String?,
 )
 
+/** Session row planned for `reading_sessions` (not `manual_stats`). */
+data class ImportSessionCandidate(
+    val key: String,
+    val bookKey: String,
+    val day: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val seconds: Long,
+    val words: Long,
+    val cfi: String? = null,
+)
+
+/** Existing `reading_sessions` row info used for dedup without Room/Android types. */
+data class ExistingSessionItem(
+    val key: String? = null,
+    val day: String = "",
+    val seconds: Long = 0L,
+    val words: Long = 0L,
+    val bookKey: String? = null,
+    val startMillis: Long? = null,
+)
+
 data class ImportPlan(
+    /** Manual rows destined for `manual_stats` (never includes session rows). */
     val toImport: List<ImportCandidate>,
     val skippedDuplicate: Int,
     val skippedInvalid: Int,
     val skippedOverflow: Int = 0,
+    /** Session rows destined for `reading_sessions`. */
+    val sessionsToImport: List<ImportSessionCandidate> = emptyList(),
 ) {
     val skippedTotal: Int get() = skippedDuplicate + skippedInvalid + skippedOverflow
+    val totalToImport: Int get() = toImport.size + sessionsToImport.size
+    val manualToImport: List<ImportCandidate> get() = toImport
 }
 
 // ── JSON string escaping & export builders ──────────────────────────────────
@@ -132,7 +170,9 @@ fun buildExportJson(
             .append("\"seconds\": ").append(s.seconds).append(", ")
             .append("\"words\": ").append(s.words).append(", ")
             .append("\"bookName\": ").append(quoteJson(s.bookName))
-            .append('}')
+        if (s.key != null) sb.append(", \"key\": ").append(quoteJson(s.key))
+        if (s.cfi != null) sb.append(", \"cfi\": ").append(quoteJson(s.cfi))
+        sb.append('}')
         if (index != sortedSessions.lastIndex) sb.append(',')
         sb.append('\n')
     }
@@ -453,7 +493,7 @@ fun parseImportText(text: String): ParsedImportRows {
 
 private fun parseJsonImportText(text: String): ParsedImportRows {
     val root = parseJsonValue(text)
-    val objects = ArrayList<Map<String, Any?>>()
+    val objects = ArrayList<Pair<Map<String, Any?>, String?>>()
 
     fun mapOfAny(m: Map<*, *>): Map<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
@@ -467,7 +507,7 @@ private fun parseJsonImportText(text: String): ParsedImportRows {
         is List<*> -> {
             for (item in root) {
                 if (objects.size >= MAX_IMPORT_SCAN_ROWS) break
-                if (item is Map<*, *>) objects.add(mapOfAny(item))
+                if (item is Map<*, *>) objects.add(mapOfAny(item) to null)
             }
         }
         is Map<*, *> -> {
@@ -478,20 +518,23 @@ private fun parseJsonImportText(text: String): ParsedImportRows {
             }
             val hasBuckets = map.containsKey("sessions") || map.containsKey("manual")
             if (!hasBuckets) throw IllegalArgumentException("NO_RECORDS_IN_JSON")
-            val buckets = listOf(map["sessions"], map["manual"])
-            for (b in buckets) {
+            val buckets = listOf(
+                map["sessions"] to "session",
+                map["manual"] to "manual",
+            )
+            for ((b, bucketSource) in buckets) {
                 if (b == null) continue
                 if (b !is List<*>) throw IllegalArgumentException("INVALID_BUCKET_SHAPE")
                 for (item in b) {
                     if (objects.size >= MAX_IMPORT_SCAN_ROWS) break
-                    if (item is Map<*, *>) objects.add(mapOfAny(item))
+                    if (item is Map<*, *>) objects.add(mapOfAny(item) to bucketSource)
                 }
             }
         }
         else -> throw IllegalArgumentException("INVALID_JSON_ROOT")
     }
 
-    val rows = objects.map { m ->
+    val rows = objects.map { (m, bucketSource) ->
         RawImportRow(
             day = m["day"] ?: m["date"],
             startMillis = m["startMillis"] ?: m["startTime"],
@@ -500,6 +543,10 @@ private fun parseJsonImportText(text: String): ParsedImportRows {
             bookKey = m["bookKey"] ?: m["book_key"],
             bookName = m["bookName"] ?: m["bookTitle"] ?: m["title"],
             note = m["note"],
+            source = bucketSource ?: m["source"]?.toString(),
+            key = (m["key"] ?: m["id"])?.toString(),
+            endMillis = m["endMillis"] ?: m["endTime"],
+            cfi = m["cfi"]?.toString(),
         )
     }
     return ParsedImportRows(rows, "json")
@@ -513,6 +560,9 @@ private class CsvColumnIndices(
     val bookName: Int = -1,
     val startMillis: Int = -1,
     val note: Int = -1,
+    val source: Int = -1,
+    val key: Int = -1,
+    val endMillis: Int = -1,
 ) {
     val usable: Boolean get() = (date >= 0 || startMillis >= 0) && (seconds >= 0 || words >= 0)
 }
@@ -530,6 +580,9 @@ private fun mapCsvHeader(header: List<String>): CsvColumnIndices {
     var bookName = -1
     var startMillis = -1
     var note = -1
+    var source = -1
+    var key = -1
+    var endMillis = -1
 
     fun firstUnset(current: Int, value: Int): Int = if (current >= 0) current else value
 
@@ -543,9 +596,12 @@ private fun mapCsvHeader(header: List<String>): CsvColumnIndices {
             "bookname", "booktitle", "title", "book", "name", "书名", "书籍名称", "书籍", "书名title" -> bookName = firstUnset(bookName, idx)
             "startmillis", "starttime", "start", "开始时间", "开始时间戳" -> startMillis = firstUnset(startMillis, idx)
             "note", "remark", "comment", "备注", "笔记" -> note = firstUnset(note, idx)
+            "source", "来源", "类型", "来源类型" -> source = firstUnset(source, idx)
+            "key", "id", "sessionkey", "主键" -> key = firstUnset(key, idx)
+            "endmillis", "endtime", "end", "结束时间", "结束时间戳" -> endMillis = firstUnset(endMillis, idx)
         }
     }
-    return CsvColumnIndices(date, seconds, words, bookKey, bookName, startMillis, note)
+    return CsvColumnIndices(date, seconds, words, bookKey, bookName, startMillis, note, source, key, endMillis)
 }
 
 private fun cellAt(row: List<String>, index: Int): String? =
@@ -567,16 +623,22 @@ private fun parseCsvImportText(text: String): ParsedImportRows {
                     bookKey = cellAt(r, mapped.bookKey),
                     bookName = cellAt(r, mapped.bookName),
                     note = cellAt(r, mapped.note),
+                    source = cellAt(r, mapped.source),
+                    key = cellAt(r, mapped.key),
+                    endMillis = cellAt(r, mapped.endMillis),
                 ),
             )
         }
         return ParsedImportRows(rows, "csv")
     }
 
-    // Headerless fallback: `date,seconds,words,bookKey,bookName[,note]` when col 0 looks like a date.
+    // Headerless fallback: `date,seconds,words,bookKey,bookName[,note|source]` when col 0 looks like a date.
     val firstCell = table.first().firstOrNull().orEmpty().trim()
     if (Regex("""^\d{4}[-/]\d{1,2}[-/]\d{1,2}""").containsMatchIn(firstCell)) {
         for (r in table) {
+            val col5 = r.getOrNull(5)
+            val col5Source = col5?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it == "session" || it == "manual" || it == "sessions" || it == "reading_sessions" }
             rows.add(
                 RawImportRow(
                     day = r.getOrNull(0),
@@ -584,7 +646,11 @@ private fun parseCsvImportText(text: String): ParsedImportRows {
                     words = r.getOrNull(2),
                     bookKey = r.getOrNull(3),
                     bookName = r.getOrNull(4),
-                    note = r.getOrNull(5),
+                    note = if (col5Source != null) r.getOrNull(6) else col5,
+                    source = col5Source ?: r.getOrNull(6)?.takeIf {
+                        val v = it.trim().lowercase(Locale.ROOT)
+                        v == "session" || v == "manual"
+                    },
                 ),
             )
         }
@@ -672,14 +738,68 @@ fun manualDedupKey(day: String, seconds: Long, words: Long, bookKey: String?): S
     "$day|$seconds|$words|${bookKey.orEmpty()}"
 
 /**
- * Converts raw parsed rows into validated, deduplicated manual entries ready for
- * `ManualStatsRepository.add`. Rows that cannot produce a valid entry go into
- * [ImportPlan.skippedInvalid]; rows already present (or repeated in this file)
- * go into [ImportPlan.skippedDuplicate]; rows beyond [maxRows] go into
- * [ImportPlan.skippedOverflow].
+ * Natural dedup key for `reading_sessions`: includes [startMillis] when known so two
+ * real sessions on the same day with identical duration/word count are not merged;
+ * falls back to the coarse `(day, seconds, words, bookKey)` tuple when `startMillis` is null.
+ */
+fun sessionDedupKey(
+    day: String,
+    seconds: Long,
+    words: Long,
+    bookKey: String?,
+    startMillis: Long? = null,
+): String =
+    if (startMillis != null) "${manualDedupKey(day, seconds, words, bookKey)}|$startMillis"
+    else manualDedupKey(day, seconds, words, bookKey)
+
+private fun isSessionSource(source: String?): Boolean {
+    val s = source?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return s == "session" || s == "sessions" || s == "reading_session" || s == "reading_sessions"
+}
+
+private fun fnv1aHex(text: String): String {
+    var h = -3750763034362895579L
+    val prime = 1099511628211L
+    for (b in text.toByteArray(Charsets.UTF_8)) {
+        h = h xor (b.toLong() and 0xffL)
+        h = h * prime
+    }
+    return java.lang.Long.toHexString(h)
+}
+
+private fun startOfDayMillis(day: String, zoneOffsetMinutes: Int?): Long {
+    val utcMidnight = IsoDay.parse(day).epochDay * 86_400_000L
+    val offset = zoneOffsetMinutes ?: (TimeZone.getDefault().getOffset(utcMidnight) / 60_000)
+    return utcMidnight - offset * 60_000L
+}
+
+private fun sessionImportPrimaryKey(
+    rawKey: String?,
+    day: String,
+    startMillis: Long?,
+    endMillis: Long?,
+    seconds: Long,
+    words: Long,
+    bookKey: String,
+): String {
+    if (!rawKey.isNullOrBlank()) return rawKey
+    val fingerprint = "$day|${startMillis ?: ""}|${endMillis ?: ""}|$seconds|$words|$bookKey"
+    return "is-${fnv1aHex(fingerprint)}"
+}
+
+/**
+ * Converts raw parsed rows into validated, deduplicated import plans split by target table:
+ * [ImportPlan.sessionsToImport] holds `reading_sessions` rows and [ImportPlan.toImport]
+ * holds `manual_stats` rows. Rows that cannot produce a valid entry go into
+ * [ImportPlan.skippedInvalid]; rows already present in the DB (via [existingManual],
+ * [existingSessionKeys], [existingSessions]) or repeated in this file go into
+ * [ImportPlan.skippedDuplicate]; rows beyond [maxRows] (combined sessions + manual)
+ * go into [ImportPlan.skippedOverflow].
  *
  * Book matching: exact `bookKey` in library → `bookKey` treated as a title →
- * `bookName` exact/case-insensitive title → `null` (未指定书籍, NOT skipped).
+ * `bookName` exact/case-insensitive title. Unmatched manual rows get `bookKey = null`;
+ * unmatched session rows keep their original `bookKey` (or `""` when absent) because
+ * `reading_sessions.bookKey` is non-null.
  */
 fun planManualImport(
     rows: List<RawImportRow>,
@@ -688,6 +808,8 @@ fun planManualImport(
     maxRows: Int = DEFAULT_MAX_IMPORT_ROWS,
     defaultNote: String? = null,
     zoneOffsetMinutes: Int? = null,
+    existingSessionKeys: Collection<String> = emptyList(),
+    existingSessions: List<ExistingSessionItem> = emptyList(),
 ): ImportPlan {
     val byKey = HashMap<String, String>()
     val byExactName = LinkedHashMap<String, String>()
@@ -704,15 +826,37 @@ fun planManualImport(
     fun matchBookName(name: String): String? =
         byExactName[name] ?: byLowerName[name.lowercase(Locale.ROOT)]
 
-    val seen = HashSet<String>()
+    val seenManual = HashSet<String>()
     for (e in existingManual) {
-        seen.add(manualDedupKey(e.day.trim(), e.seconds, e.words, e.bookKey?.takeIf { it.isNotBlank() }))
+        seenManual.add(manualDedupKey(e.day.trim(), e.seconds, e.words, e.bookKey?.takeIf { it.isNotBlank() }))
+    }
+
+    val seenSessionPrimary = HashSet<String>()
+    seenSessionPrimary.addAll(existingSessionKeys)
+    val seenSessionFine = HashSet<String>()
+    val seenSessionCoarse = HashSet<String>()
+    val seenSessionCoarseNoStart = HashSet<String>()
+    for (k in existingSessionKeys) {
+        if (k.isNotBlank()) seenSessionPrimary.add(k)
+    }
+    for (s in existingSessions) {
+        s.key?.takeIf { it.isNotBlank() }?.let { seenSessionPrimary.add(it) }
+        val day = s.day.trim()
+        val coarse = manualDedupKey(day, s.seconds, s.words, s.bookKey)
+        seenSessionCoarse.add(coarse)
+        if (s.startMillis != null) {
+            seenSessionFine.add(sessionDedupKey(day, s.seconds, s.words, s.bookKey, s.startMillis))
+        } else {
+            seenSessionCoarseNoStart.add(coarse)
+        }
     }
 
     val toImport = ArrayList<ImportCandidate>()
+    val sessionsToImport = ArrayList<ImportSessionCandidate>()
     var skippedDuplicate = 0
     var skippedInvalid = 0
     var skippedOverflow = 0
+    val rowLimit = maxRows.coerceAtLeast(0)
 
     for (row in rows) {
         val day = resolveImportDay(row.day, row.startMillis, zoneOffsetMinutes)
@@ -747,27 +891,77 @@ fun planManualImport(
 
         val bkRaw = anyToStringOrNull(row.bookKey)
         val bnRaw = anyToStringOrNull(row.bookName)
-        val bookKey: String? = when {
+        val matchedBook: String? = when {
             bkRaw != null && byKey.containsKey(bkRaw) -> bkRaw
             bkRaw != null && matchBookName(bkRaw) != null -> matchBookName(bkRaw)
             bnRaw != null && matchBookName(bnRaw) != null -> matchBookName(bnRaw)
             else -> null
         }
 
-        val dedupKey = manualDedupKey(day, seconds, words, bookKey)
-        if (dedupKey in seen) {
-            skippedDuplicate++
-            continue
+        if (isSessionSource(row.source)) {
+            val sessionBookKey = matchedBook ?: bkRaw.orEmpty()
+            val rawKey = anyToStringOrNull(row.key)
+            val startMs = anyToLongOrNull(row.startMillis)?.takeIf { it >= 0L }
+            val endMs = anyToLongOrNull(row.endMillis)?.takeIf { it >= 0L }
+            val primaryKey = sessionImportPrimaryKey(rawKey, day, startMs, endMs, seconds, words, sessionBookKey)
+            val fineKey = sessionDedupKey(day, seconds, words, sessionBookKey, startMs)
+            val coarseKey = manualDedupKey(day, seconds, words, sessionBookKey)
+
+            val duplicate = (primaryKey in seenSessionPrimary) ||
+                (if (startMs != null) {
+                    fineKey in seenSessionFine || coarseKey in seenSessionCoarseNoStart
+                } else {
+                    coarseKey in seenSessionCoarse
+                })
+            if (duplicate) {
+                skippedDuplicate++
+                continue
+            }
+            if (toImport.size + sessionsToImport.size >= rowLimit) {
+                skippedOverflow++
+                continue
+            }
+
+            val resolvedStart = startMs ?: startOfDayMillis(day, zoneOffsetMinutes)
+            val resolvedEnd = when {
+                endMs != null -> maxOf(resolvedStart, endMs)
+                else -> resolvedStart + seconds * 1000L
+            }
+            seenSessionPrimary.add(primaryKey)
+            if (startMs != null) {
+                seenSessionFine.add(fineKey)
+            } else {
+                seenSessionCoarseNoStart.add(coarseKey)
+            }
+            seenSessionCoarse.add(coarseKey)
+            sessionsToImport.add(
+                ImportSessionCandidate(
+                    key = primaryKey,
+                    bookKey = sessionBookKey,
+                    day = day,
+                    startMillis = resolvedStart,
+                    endMillis = resolvedEnd,
+                    seconds = seconds,
+                    words = words,
+                    cfi = anyToStringOrNull(row.cfi),
+                ),
+            )
+        } else {
+            val dedupKey = manualDedupKey(day, seconds, words, matchedBook)
+            if (dedupKey in seenManual) {
+                skippedDuplicate++
+                continue
+            }
+            if (toImport.size + sessionsToImport.size >= rowLimit) {
+                skippedOverflow++
+                continue
+            }
+            seenManual.add(dedupKey)
+            val note = (anyToStringOrNull(row.note) ?: defaultNote)
+                ?.take(ManualStatEntry.MAX_NOTE_CHARS)
+                ?.takeIf { it.isNotEmpty() }
+            toImport.add(ImportCandidate(day, seconds, words, matchedBook, note))
         }
-        if (toImport.size >= maxRows.coerceAtLeast(0)) {
-            skippedOverflow++
-            continue
-        }
-        seen.add(dedupKey)
-        val note = (anyToStringOrNull(row.note) ?: defaultNote)
-            ?.take(ManualStatEntry.MAX_NOTE_CHARS)
-            ?.takeIf { it.isNotEmpty() }
-        toImport.add(ImportCandidate(day, seconds, words, bookKey, note))
     }
 
     return ImportPlan(
@@ -775,5 +969,6 @@ fun planManualImport(
         skippedDuplicate = skippedDuplicate,
         skippedInvalid = skippedInvalid,
         skippedOverflow = skippedOverflow,
+        sessionsToImport = sessionsToImport,
     )
 }

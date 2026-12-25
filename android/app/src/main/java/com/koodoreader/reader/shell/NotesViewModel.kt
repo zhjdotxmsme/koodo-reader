@@ -15,6 +15,7 @@ import com.koodoreader.engine.annotate.NoteRow
 import com.koodoreader.engine.annotate.asString
 import com.koodoreader.engine.annotate.parseJson
 import com.koodoreader.engine.annotate.toJsonString
+import com.koodoreader.reader.shell.notes.BOOK_REVIEW_TAG
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -88,15 +89,20 @@ internal object NoteTags {
         if (raw.isNullOrBlank()) return emptyList()
         val trimmed = raw.trim()
         if (trimmed.startsWith("[")) {
-            runCatching {
+            val parsed: List<String>? = runCatching {
                 val arr = parseJson(trimmed) as? JsonValue.JsonArray
-                if (arr != null) {
-                    return arr.items.mapNotNull { it.asString() }
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .distinct()
-                }
-            }
+                arr?.items?.mapNotNull { it.asString() }
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.distinct()
+            }.getOrNull()
+            if (parsed != null) return parsed
+            // 畸形 JSON 数组串：去掉首尾方括号后按逗号回退，绝不崩溃也不把 "[]" 当标签。
+            return trimmed.removePrefix("[").removeSuffix("]")
+                .split(",")
+                .map { it.trim().removeSurrounding("\"").trim() }
+                .filter { it.isNotEmpty() && it != "[" && it != "]" }
+                .distinct()
         }
         // Legacy plain comma-separated fallback (strip surrounding quotes per token).
         return trimmed.split(",")
@@ -105,10 +111,12 @@ internal object NoteTags {
             .distinct()
     }
 
-    /** 与桌面一致写成标准 JSON 数组（正确转义引号、反斜杠与控制字符）；无标签返回 null。 */
-    fun serialize(tags: List<String>): String? {
+    /**
+     * 与桌面一致写成标准 JSON 数组（正确转义引号、反斜杠与控制字符）。
+     * 空标签返回 `"[]"` 而非 null：同步合并用非空列区分「显式清空标签」与「未设置」。
+     */
+    fun serialize(tags: List<String>): String {
         val clean = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (clean.isEmpty()) return null
         return toJsonString(JsonValue.stringArray(clean))
     }
 }
@@ -243,15 +251,29 @@ data class NotesUiState(
 class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val db = KoodoDatabaseProvider.get(app)
+    private val appContext: Application get() = getApplication()
+    private val libraryPrefs by lazy { LibraryPrefs(app) }
+    private val privateGate by lazy { PrivateBooksGate.shared(libraryPrefs) }
 
     val state: StateFlow<NotesUiState> = combine(
         db.noteDao().observeAll(),
         db.bookmarkDao().observeAll(),
         db.bookDao().observeAll(),
-    ) { notes, bookmarks, books ->
+        privateGate.unlockedFlow,
+    ) { notes, bookmarks, books, unlocked ->
+        // 私密书未解锁（或未开启显示私密开关）时，笔记列表与书名映射双双剔除，
+        // 防止笔记原文或书籍标题经笔记中心泄露。
+        val showPrivate = runCatching { libraryPrefs.showPrivate }.getOrDefault(false)
+        val privateAllowed = showPrivate && unlocked
+        val lockedPrivateKeys = if (privateAllowed) {
+            emptySet()
+        } else {
+            books.filter { it.isPrivate }.map { it.key }.toSet()
+        }
         NotesUiState(
-            items = noteRowsToItems(notes, bookmarks),
-            titles = books.associate { it.key to it.name.orEmpty() },
+            items = noteRowsToItems(notes, bookmarks).filterNot { it.bookKey in lockedPrivateKeys },
+            titles = books.filter { it.key !in lockedPrivateKeys }
+                .associate { it.key to it.name.orEmpty() },
             loaded = true,
         )
     }.stateIn(
@@ -261,18 +283,35 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     /**
-     * Remove one annotation from the Notes list.
-     *
-     * Before this the Notes tab was read-only: the only way to delete a
-     * highlight was to open its book and use the in-reader annotation panel.
-     * The kind decides which table owns the row, because the two live in
-     * different DAOs.
+     * Remove one annotation from the Notes list and record its local deletion
+     * tombstone so sync does not pull the deleted row back.
      */
     fun delete(item: NoteListItem) {
+        deleteAll(listOf(item))
+    }
+
+    /** Batch deletion variant that records tombstones in one call per table. */
+    fun deleteAll(items: Collection<NoteListItem>) {
+        if (items.isEmpty()) return
+        val noteKeys = items.asSequence()
+            .filter { it.kind != AnnotationKind.BOOKMARK }
+            .map { it.key }
+            .distinct()
+            .toList()
+        val bookmarkKeys = items.asSequence()
+            .filter { it.kind == AnnotationKind.BOOKMARK }
+            .map { it.key }
+            .distinct()
+            .toList()
         viewModelScope.launch {
-            when (item.kind) {
-                AnnotationKind.BOOKMARK -> db.bookmarkDao().deleteByKey(item.key)
-                else -> db.noteDao().deleteByKey(item.key)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val tombstones = SyncTombstoneStore.get(appContext)
+                    if (noteKeys.isNotEmpty()) tombstones.recordDeletedNoteKeys(noteKeys)
+                    if (bookmarkKeys.isNotEmpty()) tombstones.recordDeletedBookmarkKeys(bookmarkKeys)
+                }
+                for (key in noteKeys) db.noteDao().deleteByKey(key)
+                for (key in bookmarkKeys) db.bookmarkDao().deleteByKey(key)
             }
         }
     }
@@ -280,17 +319,29 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 编辑一条笔记的“想法”正文与标签（高亮原文与位置不动）。
      * 书签没有这两列，调用方不提供编辑入口。
+     * 系统保留标签 `"书评"` 不能被手动加给普通笔记，已有书评也不会因此丢失该标签。
      */
     fun updateNote(item: NoteListItem, noteText: String, tags: List<String>) {
         if (item.kind == AnnotationKind.BOOKMARK) return
         viewModelScope.launch {
             val entity = db.noteDao().getByKey(item.key) ?: return@launch
+            val existingTags = NoteTags.parse(entity.tag)
+            val safeTags = tags.map { it.trim() }
+                .filter { it.isNotEmpty() && (it != BOOK_REVIEW_TAG || BOOK_REVIEW_TAG in existingTags) }
+                .distinct()
+                .let { filtered ->
+                    if (BOOK_REVIEW_TAG in existingTags && BOOK_REVIEW_TAG !in filtered) {
+                        filtered + BOOK_REVIEW_TAG
+                    } else {
+                        filtered
+                    }
+                }
             db.noteDao().upsert(
                 entity.copy(
                     // 清空已有想法写 "" 而非 null："" 仍按空白判为 HIGHLIGHT，但云同步
                     // 拉取合并能区分「主动清空」与「从未写过（null）」，避免旧想法复活。
                     notes = noteText.trim().ifBlank { if (entity.notes != null) "" else null },
-                    tag = NoteTags.serialize(tags),
+                    tag = NoteTags.serialize(safeTags),
                 ),
             )
         }
@@ -323,8 +374,21 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             _exportState.value = ExportState.Running
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val notes = db.noteDao().observeAll().first()
-                    val books = db.bookDao().observeAll().first().associate { it.key to it }
+                    val showPrivate = runCatching { libraryPrefs.showPrivate }.getOrDefault(false)
+                    val privateAllowed = showPrivate && privateGate.unlocked
+                    val booksList = db.bookDao().observeAll().first()
+                    val lockedPrivateKeys = if (privateAllowed) {
+                        emptySet()
+                    } else {
+                        booksList.filter { it.isPrivate }.map { it.key }.toSet()
+                    }
+                    val books = booksList.associateBy { it.key }
+                    val notes = db.noteDao().observeAll().first().filter { note ->
+                        note.bookKey !in lockedPrivateKeys && !(
+                            note.text.isNullOrBlank() && note.cfi.isNullOrBlank() &&
+                                BOOK_REVIEW_TAG in NoteTags.parse(note.tag)
+                            )
+                    }
                     val rows = notes.map { DesktopBridge.noteRowForExport(it, books) }
                     require(rows.isNotEmpty()) { "No notes or highlights to export" }
                     DataExport.writeExport(
@@ -389,7 +453,9 @@ internal fun noteRowsToItems(
         percentage = a.percentage,
         cfi = a.cfiStart.takeIf { it.isNotBlank() },
         date = note.date,
-        tags = a.tags,
+        // 统一用 NoteTags.parse：兼容 JSON 数组、旧逗号串与 "[]"，避免旧逗号标签
+        // 在卡片/筛选/导出里丢失或被单条编辑覆盖抹掉。
+        tags = NoteTags.parse(note.tag),
         color = note.color,
         chapterIndex = note.chapterIndex,
     )

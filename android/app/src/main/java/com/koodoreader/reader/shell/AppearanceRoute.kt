@@ -152,21 +152,7 @@ fun AppearanceRoute(onBack: () -> Unit) {
                         label = readerThemeLabel(kind),
                         selected = !followsApp && readerTheme == kind,
                         preset = kind.builtInPreset(),
-                        onClick = {
-                            // An explicit pick wins over following the app.
-                            prefs.readerThemeFollowsApp = false
-                            prefs.readerThemeKind = kind
-                            // A custom page colour would keep overriding the
-                            // picked theme on every track.
-                            val featurePrefs = ReaderFeaturePrefs(context)
-                            val features = featurePrefs.load()
-                            if (features.customBackgroundArgb != null) {
-                                featurePrefs.save(features.copy(customBackgroundArgb = null))
-                            }
-                            // D-LAY-07: with font-per-theme on, switch the
-                            // font back to the one this theme remembers.
-                            FontThemeScope.restoreForTheme(context, kind)
-                        },
+                        onClick = { FontThemeScope.selectExplicitTheme(context, kind) },
                     )
                 }
                 // OLED：纯黑页面（AMOLED 省电、对比更好）。复用已有的

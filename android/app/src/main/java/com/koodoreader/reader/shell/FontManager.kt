@@ -93,6 +93,18 @@ object FontManager {
         }
 
         val item = FontItem(id = key, label = name, value = key, type = ext)
+        // Clean up same-key font files saved under an older extension (e.g. Foo.ttf
+        // when Foo.otf is imported) so lookups never pick a stale binary.
+        for (stale in staleFontFilesForKey(dir.listFiles(), key, dest.name)) {
+            runCatching {
+                if (stale.delete()) {
+                    synchronized(lru) {
+                        lru.remove(stale.absolutePath)
+                        lruMeta.remove(stale.absolutePath)
+                    }
+                }
+            }
+        }
         FontPrefs.get(context).addFont(item)
         return item
     }
@@ -162,12 +174,31 @@ object FontManager {
             )
         }
         val dir = File(context.filesDir, NativeFontKeys.FONT_DIR).apply { mkdirs() }
-        dir.listFiles()?.firstOrNull { it.nameWithoutExtension == key }?.let { return it }
+        val candidates = dir.listFiles().orEmpty().filter { it.isFile && it.nameWithoutExtension == key }
+        if (candidates.isNotEmpty()) {
+            val preferredExt = runCatching { FontPrefs.get(context).extensionFor(key) }.getOrNull()
+            pickCustomFontFile(candidates, preferredExt)?.let { return it }
+        }
         val system = File("/system/fonts").listFiles()
             ?.firstOrNull { NativeFontKeys.normalizeFontName(it.name) == key }
             ?: return null
         return system
     }
+
+    /** Pick custom font file matching recorded [preferredExt], else most recently modified candidate. */
+    internal fun pickCustomFontFile(candidates: List<File>, preferredExt: String?): File? {
+        val files = candidates.filter { it.isFile }
+        if (files.isEmpty()) return null
+        val ext = preferredExt?.trim()?.lowercase().orEmpty()
+        if (ext.isNotEmpty()) {
+            files.firstOrNull { it.extension.lowercase() == ext }?.let { return it }
+        }
+        return files.sortedByDescending { it.lastModified() }.firstOrNull()
+    }
+
+    /** Existing font files for [key] that do not match the newly written [keepFileName]. */
+    internal fun staleFontFilesForKey(files: Array<File>?, key: String, keepFileName: String): List<File> =
+        files.orEmpty().filter { it.isFile && it.nameWithoutExtension == key && it.name != keepFileName }
 
     /** Copy a res/font resource to [name] once; null when it cannot be read. */
     private fun copyResourceOnce(context: Context, resId: Int, name: String): File? {

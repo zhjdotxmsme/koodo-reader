@@ -88,10 +88,10 @@ data class TextChapterSpan(
  *
  * ## What is NOT here
  *
- *  - BOM-aware decoding: [buildIndex] uses the [CharsetDetector.detect] guess
- *    and the BOM length is recorded on the returned [TextChapterIndex] /
- *    [TextChapterLoader], so [TextChapterLoader.decodeChapter] skips the BOM
- *    bytes the same way [TextDecoder.decodeResult] does.
+ *  - BOM handling: [buildIndex] starts scanning at `charsetGuess.bomLength`, so every
+ *    span's `byteStart` / `byteEnd` is already the real file byte range **excluding BOM**
+ *    (and UTF-16 scans are 2-byte code-unit aligned). `TextChapterIndex.bomLength` is
+ *    kept only as metadata and is never re-added by [TextChapterLoader].
  *  - `parserRegex` validation: an invalid user regex falls back to the built-in
  *    rules (mirroring [ChapterSplitter] which logs-and-ignores invalid regexes).
  */
@@ -152,10 +152,33 @@ class StreamingTextIndex(
      * the old silent behaviour.
      */
     fun buildIndex(onProgress: ((Float) -> Unit)? = null): TextChapterIndex {
-        val charset = resolveCharset(charsetGuess.charset, options)
+        val rawCharset = resolveCharset(charsetGuess.charset, options)
+        val rawName = rawCharset.name().uppercase(java.util.Locale.US).replace("-", "").replace("_", "")
+        val isUtf16 = rawName in setOf("UTF16LE", "UTF16BE", "UTF16")
+        var bomLength = charsetGuess.bomLength.toLong().coerceIn(0L, source.length).toInt()
+        // Generic "UTF-16" decoder expects a BOM in the bytes it decodes. Since
+        // spans exclude the BOM, pin UTF-16 down to the concrete LE/BE charset.
+        val charset = if (rawName == "UTF16") {
+            val head = if (source.length >= 2L) source.read(0L, 2) else ByteArray(0)
+            when {
+                head.size == 2 && head[0] == 0xFF.toByte() && head[1] == 0xFE.toByte() -> {
+                    if (bomLength == 0) bomLength = 2
+                    java.nio.charset.StandardCharsets.UTF_16LE
+                }
+                head.size == 2 && head[0] == 0xFE.toByte() && head[1] == 0xFF.toByte() -> {
+                    if (bomLength == 0) bomLength = 2
+                    java.nio.charset.StandardCharsets.UTF_16BE
+                }
+                else -> java.nio.charset.StandardCharsets.UTF_16BE
+            }
+        } else {
+            rawCharset
+        }
+        if (isUtf16) bomLength = bomLength and 1.inv() // 保持 2 字节码元对齐
+        val startByte = bomLength.toLong()
         onProgress?.invoke(0f)
         val totalBytes = runCatching { source.length }.getOrNull() ?: -1L
-        val spans = scanSpans(charset) { scanned ->
+        val spans = scanSpans(charset, startByte, isUtf16) { scanned ->
             if (onProgress != null && totalBytes > 0) {
                 onProgress((scanned.toFloat() / totalBytes).coerceIn(0f, 0.7f))
             }
@@ -171,7 +194,7 @@ class StreamingTextIndex(
             }
             out += TextChapterSpan(
                 id = "c$i",
-                title = s.title,
+                title = s.title.removePrefix("\uFEFF"),
                 level = s.level,
                 byteStart = s.byteStart,
                 byteEnd = s.byteEnd,
@@ -186,42 +209,46 @@ class StreamingTextIndex(
             }
         }
         onProgress?.invoke(1f)
-        return TextChapterIndex(out, charset.name(), charsetGuess.bomLength)
+        return TextChapterIndex(out, charset.name(), bomLength)
     }
 
+    /** 编译一次复用的用户自定义分章正则（D-EDIT-01），无效正则回退 null（用内置规则）。 */
+    private val customTitleRegex: Regex? by lazy(LazyThreadSafetyMode.NONE) {
+        options.parserRegex.takeIf { it.isNotBlank() }?.let { runCatching { Regex(it) }.getOrNull() }
+    }
 
     // ------------------------------------------------------------- scanning --
 
-    private fun scanSpans(charset: java.nio.charset.Charset, onScanned: (Long) -> Unit = {}): List<Span> {
+    private fun scanSpans(
+        charset: java.nio.charset.Charset,
+        startByte: Long,
+        isUtf16: Boolean,
+        onScanned: (Long) -> Unit = {},
+    ): List<Span> {
         val out = ArrayList<Span>()
         var currentTitle: String? = null
-        var currentByteStart = 0L
+        var currentByteStart = startByte
         var currentLevel = 0
         var opened = false
 
         val length = source.length
-        var offset = 0L
-        // Raw bytes of the current unfinished line. Carrying raw bytes (not
-        // decoded text) keeps multi-byte sequences split across windows intact:
-        // a line is decoded only once it is complete. Lines longer than
-        // maxLineBytes can never be titles, so their bytes are dropped instead
-        // of accumulated — scanning memory stays bounded even for a 100 MB
-        // single-line file.
+        var offset = startByte
+        val littleEndian = !charset.name().uppercase(java.util.Locale.US).contains("BE")
         val maxLineBytes = 16 * 1024
         var line = ByteArray(0)
-        var lineStartAbs = 0L
+        var lineStartAbs = startByte
         var lineTooLong = false
 
         fun onLineEnd(nextLineStartAbs: Long) {
             if (!lineTooLong && line.isNotEmpty()) {
-                val trimmed = decodeBytes(line, charset).trim()
+                val trimmed = decodeBytes(line, charset).trim().removePrefix("\uFEFF").trim()
                 if (trimmed.isNotEmpty()) {
-                    val detected = TitleMatcher.detectTitle(trimmed, splitterOptions(), null)
+                    val detected = TitleMatcher.detectTitle(trimmed, splitterOptions(), customTitleRegex)
                     if (detected != null) {
                         if (!opened) {
                             opened = true
-                            if (options.includePreface && lineStartAbs > 0) {
-                                out += Span("", 1, 0L, lineStartAbs, synthesized = false, preface = true)
+                            if (options.includePreface && lineStartAbs > startByte) {
+                                out += Span("", 1, startByte, lineStartAbs, synthesized = false, preface = true)
                             }
                         } else {
                             out += Span(
@@ -255,17 +282,38 @@ class StreamingTextIndex(
         }
 
         while (offset < length) {
-            val windowLen = minOf(options.windowBytes, (length - offset).toInt()).coerceAtLeast(1)
-            val raw = source.read(offset, windowLen)
+            val remaining = length - offset
+            var windowLen = minOf(options.windowBytes.toLong(), remaining).toInt().coerceAtLeast(1)
+            if (isUtf16 && remaining >= 2L && windowLen % 2 != 0) windowLen--
+            val raw = source.read(offset, windowLen.coerceAtLeast(1))
             if (raw.isEmpty()) break
             var segmentStart = 0
-            for (i in raw.indices) {
-                if (raw[i] != '\n'.code.toByte()) continue
-                append(raw, segmentStart, i)
-                onLineEnd(offset + i + 1)
-                segmentStart = i + 1
+            if (isUtf16) {
+                // UTF-16 按 2 字节码元对齐扫描换行（LE: 0A 00，BE: 00 0A），
+                // 避免汉字（如「上」U+4E0A，LE 低字节为 0x0A）被当成裸 0x0A 换行切开。
+                var i = 0
+                while (i + 1 < raw.size) {
+                    val b0 = raw[i].toInt() and 0xFF
+                    val b1 = raw[i + 1].toInt() and 0xFF
+                    val isLf = if (littleEndian) (b0 == 0x0A && b1 == 0x00) else (b0 == 0x00 && b1 == 0x0A)
+                    if (isLf) {
+                        append(raw, segmentStart, i)
+                        onLineEnd(offset + i + 2)
+                        segmentStart = i + 2
+                    }
+                    i += 2
+                }
+                val evenEnd = raw.size - ((raw.size - segmentStart) and 1)
+                append(raw, segmentStart, evenEnd)
+            } else {
+                for (i in raw.indices) {
+                    if (raw[i] != '\n'.code.toByte()) continue
+                    append(raw, segmentStart, i)
+                    onLineEnd(offset + i + 1)
+                    segmentStart = i + 1
+                }
+                append(raw, segmentStart, raw.size)
             }
-            append(raw, segmentStart, raw.size)
             offset += raw.size
             onScanned(offset)
         }
@@ -281,10 +329,14 @@ class StreamingTextIndex(
                 synthesized = false,
                 preface = false,
             )
-        } else if (length > 0) {
+        } else if (length > startByte) {
             // No title at all — synthesize chunks of `noTitleChunkChars` decoded
             // chars each with a second bounded streaming pass.
-            out += synthesizeNoTitleChunks(charset)
+            out += synthesizeNoTitleChunks(charset, startByte)
+        }
+        if (out.isEmpty()) {
+            // Degenerate input (e.g. file contains only a BOM): still emit one valid span.
+            out += Span("", 1, startByte, length.coerceAtLeast(startByte), synthesized = true, preface = true)
         }
         return out
     }
@@ -308,21 +360,21 @@ class StreamingTextIndex(
         return String(bytes, charset)
     }
 
-    private fun synthesizeNoTitleChunks(charset: java.nio.charset.Charset): List<Span> {
+    private fun synthesizeNoTitleChunks(charset: java.nio.charset.Charset, startByte: Long): List<Span> {
         // Second bounded streaming pass (only for books without any title).
         // A CharsetDecoder with REPLACE decodes windows incrementally; the
         // output buffer is capped at "chars until the next cut", so when it
         // fills up, the input position is exactly the byte offset of the cut —
         // no char→byte guessing, no readAll(), split sequences stay in the
-        // undecoded carry.
+        // undecoded carry. Starts at [startByte] so BOM bytes are never decoded.
         val chunk = options.noTitleChunkChars.coerceAtLeast(100)
         val decoder = charset.newDecoder()
             .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
             .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
         val cuts = ArrayList<Long>()
-        cuts += 0L
+        cuts += startByte
         val length = source.length
-        var offset = 0L
+        var offset = startByte
         var carry = ByteArray(0)
         var carryAbs = 0L
         var charPos = 0
@@ -413,21 +465,23 @@ class StreamingTextIndex(
  * @property spans ordered by `byteStart`; consecutive spans tile the book
  *   exactly (`span[i].byteEnd == span[i+1].byteStart`, last ends at source length).
  * @property charset the resolved charset name (e.g. "UTF-8" or "GBK").
- * @property bomLength bytes to skip from the very first span's `byteStart`
- *   before decoding (== [CharsetGuess.bomLength] — 0 when no BOM was found).
+ * @property bomLength 源文件开头的 BOM 字节数（无 BOM 为 0）。
+ *   注意：所有 [TextChapterSpan.byteStart] / [byteEnd] 已是**不含 BOM 的文件真实绝对字节偏移**
+ *   （首个 span 的 `byteStart == bomLength`，各 span 连续平铺到文件尾），
+ *   读取时直接按 `[byteStart, byteEnd)` 解码，**切勿再把 `bomLength` 加到偏移上**（保留字段仅为兼容元数据）。
  */
 data class TextChapterIndex(
     val spans: List<TextChapterSpan>,
     val charset: String,
-    val bomLength: Int,
+    val bomLength: Int = 0,
 ) {
     init {
         require(spans.isNotEmpty()) { "a text book must have at least one chapter span" }
         require(bomLength >= 0) { "bomLength must be >= 0 (was $bomLength)" }
-        var prevEnd = 0L
+        var prevEnd = bomLength.toLong()
         for (s in spans) {
             require(s.byteStart == prevEnd) {
-                "spans must tile exactly: expected byteStart=$prevEnd for '${s.title}', got ${s.byteStart}"
+                "spans must tile exactly from bomLength=$bomLength: expected byteStart=$prevEnd for '${s.title}', got ${s.byteStart}"
             }
             prevEnd = s.byteEnd
         }

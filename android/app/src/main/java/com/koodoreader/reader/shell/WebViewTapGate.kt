@@ -3,15 +3,13 @@ package com.koodoreader.reader.shell
 /**
  * Pure tap/long-press gate for the Foliate WebView's host-side `OnTouchListener`.
  *
- * The WebView itself handles selection, links and scrolling. This gate decides
- * what a finished touch gesture may trigger on the native side so that:
- *  - a touch that started while the selection card was open ONLY dismisses the
- *    selection (the host consumes every event of that gesture, never turning
- *    the page, toggling chrome, or clicking a link);
- *  - a stationary press held past [longPressSuppressMs] never triggers a tap
- *    or swipe on finger release;
- *  - a clean short tap is scheduled with a small delay so a double-tap lookup
- *    (or a JS footnote/annotation click) can cancel it before it fires.
+ * Each scheduled single tap gets its own token in [pendingTokens]:
+ *  - a later clean tap does NOT invalidate an earlier tap that is still inside
+ *    its delay window (two consecutive taps turn two pages);
+ *  - [cancelPendingTap] (JS doubleTap, link click, selection, explicit dismiss)
+ *    invalidates ALL pending tokens at once;
+ *  - [tryConsumeTap] consumes a single token at most once and refuses while a
+ *    selection/overlay is open.
  */
 class WebViewTapGate(
     private val longPressSuppressMs: Long = DEFAULT_LONG_PRESS_SUPPRESS_MS,
@@ -33,22 +31,28 @@ class WebViewTapGate(
     private var downY = 0f
     private var downTime = 0L
     private var dismissGesture = false
-    private var tapGeneration = 0L
+    private var nextToken = 0L
+    private val pendingTokens = LinkedHashSet<Long>()
 
     /** Call on `MotionEvent.ACTION_DOWN`; returns whether to consume the whole gesture. */
+    @Synchronized
     fun onDown(x: Float, y: Float, eventTimeMs: Long, selectionOpen: Boolean): Boolean {
         downX = x
         downY = y
         downTime = eventTimeMs
         dismissGesture = selectionOpen
-        cancelPendingTap()
+        // Only an overlay-dismissing press cancels an already scheduled tap.
+        // A normal tap's DOWN must leave tap #1's delayed runnable alone.
+        if (selectionOpen) cancelPendingTap()
         return dismissGesture
     }
 
     /** Whether the host's touch listener must keep returning `true` for this gesture. */
+    @Synchronized
     fun shouldConsumeMotionEvent(): Boolean = dismissGesture
 
     /** Call on `MotionEvent.ACTION_UP`. */
+    @Synchronized
     fun onUp(x: Float, y: Float, eventTimeMs: Long, slopPx: Float): UpDecision {
         val wasDismiss = dismissGesture
         dismissGesture = false
@@ -64,24 +68,38 @@ class WebViewTapGate(
             return UpDecision.Ignore
         }
         if (dx > slopPx || dy > slopPx) return UpDecision.CheckSwipe
-        val token = ++tapGeneration
+        val token = ++nextToken
+        pendingTokens.add(token)
+        while (pendingTokens.size > MAX_TRACKED_TOKENS) {
+            val it = pendingTokens.iterator()
+            if (it.hasNext()) { it.next(); it.remove() } else break
+        }
         return UpDecision.ScheduleSingleTap(token, singleTapDelayMs)
     }
 
-    /** Cancel any pending single tap (double-tap selection, footnote click, page turn, …). */
-    fun cancelPendingTap() {
-        tapGeneration++
+    /** Call on `MotionEvent.ACTION_CANCEL`: end any dismiss gesture and drop pending taps. */
+    @Synchronized
+    fun onCancel() {
+        dismissGesture = false
+        cancelPendingTap()
     }
 
-    /** Returns true once, for the latest still-valid tap token, if selection is closed. */
+    /** Cancel ALL pending single taps (double-tap selection, footnote click, page turn, …). */
+    @Synchronized
+    fun cancelPendingTap() {
+        pendingTokens.clear()
+    }
+
+    /** Returns true once for a still-valid unconsumed tap token if selection is closed. */
+    @Synchronized
     fun tryConsumeTap(token: Long, selectionOpen: Boolean): Boolean {
-        if (token != tapGeneration || selectionOpen) return false
-        tapGeneration++
-        return true
+        if (selectionOpen) return false
+        return pendingTokens.remove(token)
     }
 
     companion object {
         const val DEFAULT_LONG_PRESS_SUPPRESS_MS = 380L
         const val DEFAULT_SINGLE_TAP_DELAY_MS = 300L
+        private const val MAX_TRACKED_TOKENS = 16
     }
 }

@@ -98,6 +98,28 @@ class ReaderSettingsAdapterTest {
     }
 
     @Test
+    fun `explicit zero margins are respected when margins are marked explicit`() {
+        val features = ReaderFeatureState(marginHorizontalPx = 24f)
+        val zero = ReaderSettings(marginTop = 0f, marginRight = 0f, marginBottom = 0f, marginLeft = 0f)
+        val settings = ReaderSettingsAdapter.toSettings(features, false, zero, marginsExplicit = true)
+        assertEquals(0f, settings.marginTop)
+        assertEquals(0f, settings.marginRight)
+        assertEquals(0f, settings.marginBottom)
+        assertEquals(0f, settings.marginLeft)
+    }
+
+    @Test
+    fun `mixed non-negative stored margins auto-detect explicit zeros`() {
+        val features = ReaderFeatureState(marginHorizontalPx = 24f)
+        val stored = ReaderSettings(marginTop = 0f, marginRight = 20f, marginBottom = 18f, marginLeft = 0f)
+        val settings = ReaderSettingsAdapter.toSettings(features, false, stored)
+        assertEquals(0f, settings.marginTop)
+        assertEquals(20f, settings.marginRight)
+        assertEquals(18f, settings.marginBottom)
+        assertEquals(0f, settings.marginLeft)
+    }
+
+    @Test
     fun `the alignment maps onto the engine's enum`() {
         assertEquals(
             com.koodoreader.engine.layout.TextAlign.LEFT,

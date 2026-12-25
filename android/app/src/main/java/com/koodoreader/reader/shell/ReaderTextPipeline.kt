@@ -9,9 +9,9 @@ import com.koodoreader.reader.zhconvert.ZhConvertBridge
 /**
  * Single [PagedDocumentSession.textTransform] owner.
  *
- * Zh-convert used to install the hook by itself; text-replacement rules have
- * to run on the same string. This object composes both so neither stomps the
- * other when settings change.
+ * Composes zh-convert with replacement rules and scopes book-specific rules to
+ * [pipelineBookKey] so rules for book A never rewrite book B. Pure filtering is
+ * delegated to [filterRulesForBook] (JVM-testable).
  */
 object ReaderTextPipeline {
 
@@ -19,10 +19,19 @@ object ReaderTextPipeline {
     var rules: List<TextRule> = emptyList()
         private set
 
+    @Volatile
+    private var pipelineBookKey: String? = null
+
     private val engine = TextRuleEngine()
 
-    fun setRulesJson(json: String) {
-        rules = if (json.isBlank()) emptyList() else TextRuleJson.importRules(json).rules
+    @JvmOverloads
+    fun setRulesJson(json: String, bookKey: String? = null) {
+        pipelineBookKey = bookKey
+        rules = if (json.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { TextRuleJson.importRules(json).rules }.getOrDefault(emptyList())
+        }
         rewire()
     }
 
@@ -32,14 +41,18 @@ object ReaderTextPipeline {
         // Zh-convert no-ops until KoodoReaderApp installs the repo; still
         // hook replacement rules so settings take effect on the next paginate.
         if (PagedDocumentSession.textTransform === before) {
-            PagedDocumentSession.textTransform = { afterConvert(it) }
+            PagedDocumentSession.textTransform = { afterConvert(it, pipelineBookKey) }
         }
     }
 
-    /** Apply replacement rules after [converted] (already zh-converted). */
-    fun afterConvert(converted: String): String {
-        if (rules.isEmpty()) return converted
-        return engine.applyToText(converted, rules)
+    /** Apply book-scoped replacement rules after [converted] (already zh-converted). */
+    @JvmOverloads
+    fun afterConvert(converted: String, bookKey: String? = null): String {
+        if (rules.isEmpty() || converted.isEmpty()) return converted
+        val effectiveBookKey = bookKey ?: pipelineBookKey
+        val active = filterRulesForBook(rules, effectiveBookKey)
+        if (active.isEmpty()) return converted
+        return engine.applyToText(converted, active)
     }
 }
 

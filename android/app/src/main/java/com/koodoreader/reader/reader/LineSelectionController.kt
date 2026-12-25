@@ -128,6 +128,28 @@ class LineSelectionController(
         return true
     }
 
+    /**
+     * Selects the word on the exact [line] for a pointer already known to be on
+     * that line. [xInLineLocal] is in the same local coordinate space as
+     * `charXAt`/`line.x` (i.e. item/Canvas-local x, NOT adding `line.x` again).
+     * Avoids re-locating the line by page-relative `y` across multi-page lists.
+     */
+    fun startWordSelectionInLine(
+        line: LayoutLine,
+        xInLineLocal: Float,
+        measure: (LayoutLine, String) -> Float,
+    ): Boolean {
+        if (line.imageSrc != null || line.text.isEmpty()) return false
+        val local = SelectionGeometry.localOffsetAtX(line, xInLineLocal, measure)
+        val word = SelectionGeometry.initialWordRange(line.text, local) ?: return false
+        val gs = globalStartOf(line)
+        val a = gs + word.first
+        val b = gs + word.second
+        if (b <= a) return false
+        setRange(a, b)
+        return true
+    }
+
     fun extendLongPressTo(
         lines: List<LayoutLine>,
         x: Float,
@@ -153,7 +175,10 @@ class LineSelectionController(
         measure: (LayoutLine, String) -> Float,
     ) {
         if (!hasSelection) return
-        val line = nearestLineOnY(lines, y) ?: return
+        // Nudge probe 1px into the target line interior so a probe sitting exactly
+        // on lineTop/lineBottom never resolves to the adjacent line.
+        val probeY = y + (if (isStartHandle) 1f else -1f)
+        val line = nearestLineOnY(lines, probeY) ?: return
         val local = SelectionGeometry.localOffsetAtX(line, x, measure)
         val offset = globalStartOf(line) + local
         if (isStartHandle) {
@@ -192,7 +217,8 @@ class LineSelectionController(
     private fun nearestLineOnY(lines: List<LayoutLine>, y: Float): LayoutLine? {
         val textLines = lines.filter { it.imageSrc == null && it.text.isNotEmpty() }
         if (textLines.isEmpty()) return null
-        return textLines.firstOrNull { y >= it.y && y <= it.y + it.height }
+        // Half-open [top, bottom) so adjacent stacked lines never both claim a boundary y.
+        return textLines.firstOrNull { y >= it.y && y < it.y + it.height }
             ?: textLines.minByOrNull {
                 val d = if (y < it.y) it.y - y else y - (it.y + it.height)
                 d.coerceAtLeast(0f)

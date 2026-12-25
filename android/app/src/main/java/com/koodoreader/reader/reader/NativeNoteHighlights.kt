@@ -1,12 +1,64 @@
 package com.koodoreader.reader.reader
 
 import com.koodoreader.core.data.entity.NoteEntity
+import com.koodoreader.engine.annotate.CfiAnchor
 import com.koodoreader.engine.annotate.HighlightPalette
 import com.koodoreader.engine.annotate.SidemarkGeometry
 import com.koodoreader.engine.layout.CfiAddressing
 import com.koodoreader.engine.layout.LayoutResult
+import com.koodoreader.engine.layout.LayoutLine
 
 object NativeNoteHighlights {
+
+    data class LineSpanTint(
+        val fromLocal: Int,
+        val toLocal: Int,
+        val colorArgb: Long,
+    )
+
+    /** Unique key for a line on a page within its block/char-offset space. */
+    fun spanLineKey(line: LayoutLine): String = "${line.blockIndex}:${line.position.charOffset}"
+
+    /**
+     * Exact per-line character span tints (never block-wide or toMap-collapsed).
+     * Multiple overlapping notes on the same line/paragraph all produce entries.
+     */
+    fun lineSpanTintsFor(
+        notes: List<NoteEntity>,
+        layout: LayoutResult,
+        pageIndex: Int,
+        dark: Boolean = false,
+    ): Map<String, List<LineSpanTint>> {
+        val out = LinkedHashMap<String, MutableList<LineSpanTint>>()
+        val pageLines = layout.lines
+            .filter { it.page == pageIndex && it.imageSrc == null && it.text.isNotEmpty() }
+            .sortedWith(compareBy({ it.column }, { it.y }, { it.position }))
+        if (pageLines.isEmpty()) return emptyMap()
+
+        for (note in notes) {
+            val cfi = note.cfi ?: continue
+            val startPoint = runCatching { CfiAnchor.startPoint(cfi) }.getOrNull()
+                ?: NativeHighlightMatcher.startPointOrNull(cfi)
+                ?: continue
+            val endPoint = runCatching { CfiAnchor.endPoint(cfi) }.getOrNull() ?: startPoint
+            val sPos = runCatching { CfiAddressing.fromCfi(startPoint, layout) }.getOrNull() ?: continue
+            val ePos = runCatching { CfiAddressing.fromCfi(endPoint, layout) }.getOrNull() ?: sPos
+            if (ePos <= sPos) continue
+            val argb = HighlightPalette.paintArgb(note.color, dark)
+
+            for (line in pageLines) {
+                val lStart = line.position
+                val lEnd = lStart.copy(charOffset = lStart.charOffset + line.text.length)
+                if (sPos >= lEnd || ePos <= lStart) continue
+                val fromLocal = if (sPos <= lStart) 0 else (sPos.charOffset - lStart.charOffset).coerceIn(0, line.text.length)
+                val toLocal = if (ePos >= lEnd) line.text.length else (ePos.charOffset - lStart.charOffset).coerceIn(0, line.text.length)
+                if (toLocal > fromLocal) {
+                    out.getOrPut(spanLineKey(line)) { ArrayList() }.add(LineSpanTint(fromLocal, toLocal, argb))
+                }
+            }
+        }
+        return out
+    }
 
     /**
      * blockIndex → ARGB highlight for lines on [pageIndex].

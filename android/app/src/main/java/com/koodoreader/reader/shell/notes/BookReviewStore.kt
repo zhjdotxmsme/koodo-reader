@@ -14,26 +14,55 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-/** Visible tag marking the one canonical book-review note of a book. */
+/** Visible tag marking the canonical book-review note row of a book. */
 const val BOOK_REVIEW_TAG: String = "书评"
 const val BOOK_REVIEW_CHAPTER: String = "书评"
 
-/** True when this notes-table row is the book's tagged review note. */
+/**
+ * True only for a standalone book-review row: carries `"书评"` tag AND has
+ * neither an excerpt (`text`) nor a position (`cfi`). A highlight or underline
+ * that happens to carry the tag must never be mistaken for a review row (or be
+ * overwritten/cleared as one).
+ */
 fun isBookReviewNote(entity: NoteEntity): Boolean =
-    BOOK_REVIEW_TAG in NoteTags.parse(entity.tag)
+    BOOK_REVIEW_TAG in NoteTags.parse(entity.tag) &&
+        entity.text.isNullOrBlank() &&
+        entity.cfi.isNullOrBlank()
 
 /** Pure predicate on NoteEntity: text excerpt blank + non-blank thought body. */
 fun isStandaloneReviewEntity(entity: NoteEntity): Boolean =
-    entity.text.isNullOrBlank() && !entity.notes.isNullOrBlank()
+    entity.text.isNullOrBlank() && entity.cfi.isNullOrBlank() && !entity.notes.isNullOrBlank()
+
+/** Whether [entity] is safe for this store to use as an update base (no excerpt, no CFI). */
+internal fun isSafeReviewBase(entity: NoteEntity?): Boolean =
+    entity != null && entity.text.isNullOrBlank() && entity.cfi.isNullOrBlank()
+
+/**
+ * Deterministic canonical review row selection shared by [loadBookReview] and
+ * [saveBookReview] so an open-then-save round trip edits the exact same row.
+ * Prefers rows with a non-blank review body, then stable key order. Rows with an
+ * excerpt or CFI are never eligible.
+ */
+internal fun selectCanonicalReviewRow(rows: List<NoteEntity>): NoteEntity? =
+    rows.asSequence()
+        .filter { isBookReviewNote(it) }
+        .sortedWith(
+            compareBy<NoteEntity>(
+                { it.notes.isNullOrBlank() },
+                { it.key.toLongOrNull() ?: Long.MAX_VALUE },
+                { it.key },
+            ),
+        )
+        .firstOrNull()
 
 /**
  * Pure NoteEntity construction/update for a book review.
  *
- * Room `notes` stores the excerpt in `text` and the thought body in `notes`
- * (see `AnnotationCodec.noteRowToAnnotation`). Keeping `text = ""` and putting
- * the review body in `notes` makes `NoteKindSemantics.isStandaloneThought`
- * true once mapped to `NoteListItem`. Updating reuses the existing row `key`
- * and merges existing user tags with `"书评"` so no duplicate row is created.
+ * Room `notes` stores the excerpt in `text` and the thought body in `notes`.
+ * Review rows keep `text = ""`, `cfi = null`, `range = null` and the review body
+ * in `notes`. If [existing] is null OR carries any excerpt (`text`) or `cfi`
+ * (i.e. is actually a highlight/underline), a brand-new row with [newKey] is
+ * constructed instead — never copy-and-clear a real annotation row.
  */
 fun buildBookReviewEntity(
     existing: NoteEntity?,
@@ -43,11 +72,12 @@ fun buildBookReviewEntity(
     dateText: String,
 ): NoteEntity {
     val clean = reviewText.trim()
-    val mergedTags = ((existing?.let { NoteTags.parse(it.tag) } ?: emptyList()) + BOOK_REVIEW_TAG)
+    val safeExisting = existing?.takeIf { isSafeReviewBase(it) }
+    val mergedTags = ((safeExisting?.let { NoteTags.parse(it.tag) } ?: emptyList()) + BOOK_REVIEW_TAG)
         .distinct()
         .filter { it.isNotEmpty() }
-    return if (existing != null) {
-        existing.copy(
+    return if (safeExisting != null) {
+        safeExisting.copy(
             bookKey = bookKey,
             text = "",
             notes = clean,
@@ -86,13 +116,18 @@ private suspend fun nextReviewRowKey(noteDao: NoteDao, nowMillis: Long = System.
 }
 
 /**
- * Saves a book's star rating (1..5, 0 clears) into [BookOrgStore] and keeps at
- * most one `"书评"` tagged standalone-thought note in Room `notes`.
+ * Saves a book's star rating (1..5, 0 clears) into [BookOrgStore] and updates
+ * the targeted standalone book-review note in Room `notes`.
  *
- * - Non-blank [reviewText]: updates the first existing review row (same key) or
- *   inserts a new one, removing any legacy duplicate review rows.
- * - Blank [reviewText]: removes review note rows (so clearing a review in the
- *   editor does not resurrect old text), while still applying the star rating.
+ * Data-protection guarantees:
+ * - NEVER physically deletes any `notes` row (no `deleteByKey`), and never
+ *   touches rows with an excerpt (`text`) or `cfi`.
+ * - When [reviewRowKey] is supplied, updates exactly that row (if it is a valid
+ *   excerpt-less review row of [bookKey]); otherwise updates the canonical
+ *   review row chosen by [selectCanonicalReviewRow] (same row [loadBookReview]
+ *   returns), or inserts a fresh row when none exists.
+ * - Blank [reviewText] clears ONLY the single target review row's body in place
+ *   (keeps its key and `"书评"` tag), while still applying the star rating.
  *
  * Returns true when persistence succeeded.
  */
@@ -102,6 +137,7 @@ suspend fun saveBookReview(
     stars: Int,
     reviewText: String,
     orgStore: BookOrgStore,
+    reviewRowKey: String? = null,
 ): Boolean {
     if (bookKey.isBlank()) return false
     val clean = reviewText.trim()
@@ -110,20 +146,23 @@ suspend fun saveBookReview(
         return withContext(Dispatchers.IO) {
             val noteDao = KoodoDatabaseProvider.get(context.applicationContext).noteDao()
             val rows = noteDao.observeForBook(bookKey).first()
-            val reviewRows = rows.filter { isBookReviewNote(it) }
-            if (clean.isNotEmpty()) {
-                val existing = reviewRows.minByOrNull { it.key }
+            val target = if (reviewRowKey != null) {
+                rows.firstOrNull { it.key == reviewRowKey && it.bookKey == bookKey && isBookReviewNote(it) }
+                    ?: selectCanonicalReviewRow(rows)
+            } else {
+                selectCanonicalReviewRow(rows)
+            }
+            val existingForUpdate = target?.takeIf { isSafeReviewBase(it) && it.bookKey == bookKey }
+            if (clean.isNotEmpty() || existingForUpdate != null) {
                 val entity = buildBookReviewEntity(
-                    existing = existing,
+                    existing = existingForUpdate,
                     bookKey = bookKey,
                     reviewText = clean,
-                    newKey = existing?.key ?: nextReviewRowKey(noteDao),
-                    dateText = existing?.date?.takeIf { it.isNotBlank() } ?: formatReviewDate(System.currentTimeMillis()),
+                    newKey = existingForUpdate?.key ?: nextReviewRowKey(noteDao),
+                    dateText = existingForUpdate?.date?.takeIf { it.isNotBlank() }
+                        ?: formatReviewDate(System.currentTimeMillis()),
                 )
                 noteDao.upsert(entity)
-                reviewRows.filter { it.key != entity.key }.forEach { noteDao.deleteByKey(it.key) }
-            } else {
-                reviewRows.forEach { noteDao.deleteByKey(it.key) }
             }
             true
         }
@@ -135,7 +174,8 @@ suspend fun saveBookReview(
 
 /**
  * Loads `(stars, reviewText)` for a book: rating from the shared
- * [BookOrgStore] singleton and text from the first `"书评"` tagged note row.
+ * [BookOrgStore] singleton and text from the canonical `"书评"` review row
+ * (same [selectCanonicalReviewRow] used by [saveBookReview]).
  */
 suspend fun loadBookReview(context: Context, bookKey: String): Pair<Int, String> {
     val appContext = context.applicationContext
@@ -143,10 +183,9 @@ suspend fun loadBookReview(context: Context, bookKey: String): Pair<Int, String>
     if (bookKey.isBlank()) return stars to ""
     val text = withContext(Dispatchers.IO) {
         runCatching {
-            KoodoDatabaseProvider.get(appContext).noteDao()
+            val rows = KoodoDatabaseProvider.get(appContext).noteDao()
                 .observeForBook(bookKey).first()
-                .firstOrNull { isBookReviewNote(it) }
-                ?.notes.orEmpty()
+            selectCanonicalReviewRow(rows)?.notes.orEmpty()
         }.getOrDefault("")
     }
     return stars to text

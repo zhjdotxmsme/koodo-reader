@@ -221,7 +221,8 @@ class StatsOverviewLogicTest {
         assertEquals(2, cur.booksTouched) // b1 + b3 (null-book manual not a book)
         assertEquals(1, cur.booksFinished) // only b3 finished today
         assertEquals(2, cur.notesAdded)
-        assertEquals(40L, cur.wordsPerMinute) // 1400 words / 35 minutes = 40 wpm
+        // Speed uses only word-contributing duration: b1 1800s (m3's 300s has words=0).
+        assertEquals(47L, cur.wordsPerMinute) // round(1400 * 60 / 1800)
 
         // Words-only day counts as an active reading day.
         val wordsOnlyTotals = computeOverviewPeriodTotals(

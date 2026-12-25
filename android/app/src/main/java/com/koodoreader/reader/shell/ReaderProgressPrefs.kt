@@ -45,6 +45,7 @@ class ReaderProgressPrefs(context: Context) {
             .putString(key(bookKey), cfi)
             .putString(fracKey(bookKey), fraction.coerceIn(0.0, 1.0).toString())
             .putLong(tsKey(bookKey), updatedAt)
+            .remove(resetAtKey(bookKey))
         val dk = doneKey(bookKey)
         if (fraction >= 0.99 && sp.getLong(dk, 0L) <= 0L) {
             editor.putLong(dk, updatedAt)
@@ -108,26 +109,49 @@ class ReaderProgressPrefs(context: Context) {
     }
 
     /**
-     * 二刷/重读开始时只重置当前阅读位置（`cfi:` 与 `frac:` 键）。
+     * 二刷/重读/重置数据时只重置当前阅读位置（`cfi:` 与 `frac:` 键）。
      *
      * 刻意保留 `done:` 首次读完完成时间（年度/首读统计口径依赖它，且 `done:`
-     * 只在未写过时写入，不会被后续读完覆盖）与 `ts:` 等其他元数据键。
+     * 只在未写过时写入，不会被后续读完覆盖）。
+     *
+     * 同步防回灌（D-SYN / 二刷回灌修复）：旧实现保留旧 `ts:`，导致下次 pull 时云端
+     * 旧进度（如 99%）时间戳比本地更新而直接盖回本地。现在重置同时把 `ts:` 更新为
+     * 重置时刻并写入 `resetAt:` 标记，使 [com.koodoreader.core.sync.SyncMerge] 能凭
+     * 更新的时间戳保留本地 0% 重置，并把重置（cfi=null, fraction=0.0, updatedAt=ts）
+     * 推上云端。传 [preserveTimestamp] 用于应用远端重置行时保持远端原始时间戳。
      */
-    fun resetPositionOnly(bookKey: String) {
+    fun resetPositionOnly(bookKey: String, preserveTimestamp: Long? = null) {
         if (bookKey.isBlank()) return
+        val ts = preserveTimestamp ?: System.currentTimeMillis()
         sp.edit()
             .remove(key(bookKey))
             .remove(fracKey(bookKey))
+            .putLong(tsKey(bookKey), ts)
+            .putLong(resetAtKey(bookKey), ts)
             .apply()
     }
 
-    /** Save progress fraction without a CFI (manual / physical books without local file). */
-    fun saveFractionOnly(bookKey: String, fraction: Double) {
+    /** 该书最近一次位置重置的时间戳（epoch millis）；无重置标记时返回 null。 */
+    fun resetAtOf(bookKey: String): Long? =
+        sp.getLong(resetAtKey(bookKey), 0L).takeIf { it > 0L }
+
+    fun clearResetAt(bookKey: String) {
         if (bookKey.isBlank()) return
-        val now = System.currentTimeMillis()
+        sp.edit().remove(resetAtKey(bookKey)).apply()
+    }
+
+    /** 本地是否显式记录过 `frac:` 分数（含纸书 `saveFractionOnly` 写入的 0.0）。 */
+    fun hasFraction(bookKey: String): Boolean =
+        bookKey.isNotBlank() && sp.contains(fracKey(bookKey))
+
+    /** Save progress fraction without a CFI (manual / physical books without local file). */
+    fun saveFractionOnly(bookKey: String, fraction: Double, updatedAt: Long? = null) {
+        if (bookKey.isBlank()) return
+        val now = updatedAt ?: System.currentTimeMillis()
         val editor = sp.edit()
             .putString(fracKey(bookKey), fraction.coerceIn(0.0, 1.0).toString())
             .putLong(tsKey(bookKey), now)
+            .remove(resetAtKey(bookKey))
         val dk = doneKey(bookKey)
         if (fraction >= 0.99 && sp.getLong(dk, 0L) <= 0L) {
             editor.putLong(dk, now)
@@ -142,6 +166,7 @@ class ReaderProgressPrefs(context: Context) {
             .remove(fracKey(bookKey))
             .remove(tsKey(bookKey))
             .remove(doneKey(bookKey))
+            .remove(resetAtKey(bookKey))
             .apply()
     }
 
@@ -153,9 +178,12 @@ class ReaderProgressPrefs(context: Context) {
 
     private fun doneKey(bookKey: String): String = DONE_PREFIX + bookKey
 
+    private fun resetAtKey(bookKey: String): String = RESET_AT_PREFIX + bookKey
+
     private companion object {
         const val FRAC_PREFIX = "frac:"
         const val TS_PREFIX = "ts:"
         const val DONE_PREFIX = "done:"
+        const val RESET_AT_PREFIX = "resetAt:"
     }
 }

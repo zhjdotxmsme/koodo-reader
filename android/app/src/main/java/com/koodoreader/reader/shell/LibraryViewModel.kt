@@ -24,7 +24,9 @@ import com.koodoreader.reader.FolderEnumerator
 import com.koodoreader.reader.translate.AppHttpTransport
 import com.koodoreader.reader.translate.AppLogLogger
 import java.io.File
+import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,10 +42,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Counts of user annotations attached to one book (notes/bookmarks/words). */
@@ -267,6 +271,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 _showPrivate.value = prefs.showPrivate && unlocked
             }
         }
+        // Reclaim orphaned decrypted copies (comics/crashes) on cold start; active
+        // files are newer than the cutoff so running readers are untouched.
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ReaderFiles.cleanDecryptedCache(app.cacheDir) }
+        }
     }
 
     override fun onCleared() {
@@ -350,67 +359,131 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setPrivate(key: String, private: Boolean) {
+    private val privateMutex = Mutex()
+
+    /**
+     * Toggle private flag + file encryption/decryption from shelf click callbacks.
+     *
+     * Non-suspend for source compatibility with existing `() -> Unit` and
+     * `(String, Boolean) -> Unit` callbacks; returns `true` when the work was
+     * accepted/scheduled. Call [setPrivateNow] from a coroutine when the real
+     * completion result is needed. Failures always write [statusMessage] and
+     * leave DB `isPrivate` unchanged (except auto-private import fallback).
+     */
+    fun setPrivate(key: String, private: Boolean): Boolean {
+        if (key.isBlank()) return false
         viewModelScope.launch(Dispatchers.IO) {
-            val book = db.bookDao().getByKey(key) ?: return@launch
-            val appFiles = getApplication<Application>().filesDir
-            val booksDir = File(appFiles, "books")
-            fun File.canonicalOrNull(): File? = runCatching { canonicalFile }.getOrNull()
-            val booksCanonical = booksDir.canonicalOrNull()
-            val candidates = LinkedHashSet<File>()
-            // 1) 以 DB path 为线索（支持绝对路径、相对 books/ 路径、纯文件名、子目录）
-            book.path?.takeIf { it.isNotBlank() }?.let { raw ->
-                val f = File(raw)
-                listOfNotNull(
-                    f.canonicalOrNull(),
-                    File(booksDir, raw).canonicalOrNull(),
-                    File(appFiles, raw).canonicalOrNull(),
-                    File(booksDir, f.name).canonicalOrNull(),
-                ).forEach { cand ->
-                    if (cand.isFile && (booksCanonical == null || runCatching {
-                            cand.canonicalPath.startsWith(booksCanonical.canonicalPath)
-                        }.getOrDefault(true))) {
-                        candidates.add(cand)
-                    }
-                }
+            setPrivateNow(key, private)
+        }
+        return true
+    }
+
+    /** Suspends until encryption/decryption + Room update finish; returns true on success. */
+    suspend fun setPrivateNow(key: String, private: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            privateMutex.withLock { setPrivateLocked(key, private) }
+        }
+
+    private suspend fun setPrivateLocked(key: String, private: Boolean): Boolean {
+        val book = try {
+            db.bookDao().getByKey(key)
+        } catch (e: Exception) {
+            _statusMessage.value = "Could not read book: ${e.message ?: e.javaClass.simpleName}"
+            return false
+        }
+        if (book == null) {
+            _statusMessage.value = "Book not found"
+            return false
+        }
+        val appFiles = getApplication<Application>().filesDir
+        val booksDir = File(appFiles, "books")
+        try {
+            val candidates = ReaderFiles.findBookFileCandidates(
+                booksDir = booksDir,
+                appFilesDir = appFiles,
+                bookKey = key,
+                format = book.format,
+                recordedPath = book.path,
+            )
+            val plainCandidates = candidates.filter {
+                !it.name.endsWith(BookCipher.SUFFIX, ignoreCase = true) && it.isFile
             }
-            // 2) 递归扫描 books 目录（含子文件夹中的 <key>.* 与 <key>.<ext>.enc）
-            booksDir.walkTopDown().maxDepth(6).forEach { f ->
-                if (f.isFile && f.name.startsWith("$key.")) candidates.add(f)
+            val encCandidates = candidates.filter {
+                it.name.endsWith(BookCipher.SUFFIX, ignoreCase = true) && it.isFile
             }
-            val all = candidates.toList()
+
             if (private) {
-                val plain = all.firstOrNull { !it.name.endsWith(BookCipher.SUFFIX) }
-                val enc = all.firstOrNull { it.name.endsWith(BookCipher.SUFFIX) }
+                val plain = plainCandidates.firstOrNull()
+                val enc = encCandidates.firstOrNull()
                 when {
                     plain != null -> {
-                        BookCipher.encryptFile(plain).onSuccess { encFile ->
-                            db.bookDao().upsert(book.copy(isPrivate = true, path = encFile.absolutePath))
+                        val encrypted = try {
+                            BookCipher.encryptFile(plain)
+                        } catch (e: Exception) {
+                            Result.failure(e)
                         }
+                        val encFile = encrypted.getOrElse { e ->
+                            _statusMessage.value = "Could not encrypt book: ${e.message ?: "encryption failed"}"
+                            return false
+                        }
+                        db.bookDao().upsert(book.copy(isPrivate = true, path = encFile.absolutePath))
+                        _statusMessage.value = "Marked as private"
+                        return true
                     }
-                    enc != null -> db.bookDao().upsert(book.copy(isPrivate = true, path = enc.absolutePath))
+                    enc != null -> {
+                        db.bookDao().upsert(book.copy(isPrivate = true, path = enc.absolutePath))
+                        _statusMessage.value = "Marked as private"
+                        return true
+                    }
+                    else -> {
+                        // Physical book or missing local file: still flag isPrivate.
+                        db.bookDao().upsert(book.copy(isPrivate = true))
+                        _statusMessage.value = if (
+                            book.format.equals("physical", ignoreCase = true) || book.path.isNullOrBlank()
+                        ) {
+                            "Marked as private"
+                        } else {
+                            "Marked as private (local book file not found to encrypt)"
+                        }
+                        return true
+                    }
                 }
             } else {
-                val enc = all.firstOrNull { it.name.endsWith(BookCipher.SUFFIX) }
+                val enc = encCandidates.firstOrNull()
                 if (enc != null) {
-                    BookCipher.decryptFile(enc).onSuccess { bytes ->
-                        val plainName = enc.name.removeSuffix(BookCipher.SUFFIX)
-                        val plain = File(enc.parentFile ?: booksDir, plainName)
-                        plain.writeBytes(bytes)
-                        enc.delete()
-                        db.bookDao().upsert(book.copy(isPrivate = false, path = plain.absolutePath))
+                    val bytes = BookCipher.decryptFile(enc).getOrElse { e ->
+                        _statusMessage.value = "Could not decrypt book: ${e.message ?: "decryption failed"}"
+                        return false
                     }
+                    val plainName = enc.name.removeSuffix(BookCipher.SUFFIX)
+                    val plain = File(enc.parentFile ?: booksDir, plainName)
+                    if (!ReaderFiles.atomicWriteBytes(plain, bytes)) {
+                        _statusMessage.value = "Could not write decrypted book file"
+                        return false
+                    }
+                    // Plaintext is durably on disk before removing `.enc` or updating Room.
+                    if (!enc.delete() && enc.exists()) {
+                        _statusMessage.value = "Could not remove encrypted book file"
+                        return false
+                    }
+                    db.bookDao().upsert(book.copy(isPrivate = false, path = plain.absolutePath))
                 } else {
-                    // 已是明文，只修正 DB 标记与路径
-                    val existingPlain = all.firstOrNull { !it.name.endsWith(BookCipher.SUFFIX) }
+                    val existingPlain = plainCandidates.firstOrNull()
                     db.bookDao().upsert(
                         book.copy(
                             isPrivate = false,
-                            path = existingPlain?.absolutePath ?: book.path?.let { File(it).absolutePath },
+                            path = existingPlain?.absolutePath ?: book.path,
                         ),
                     )
                 }
+                _statusMessage.value = "Private status removed"
+                return true
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _statusMessage.value = "Private status change failed: ${e.message ?: e.javaClass.simpleName}"
+            return false
         }
     }
 
@@ -596,6 +669,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Keys soft-deleted but still undoable until [commitDelete] / next delete. */
     private val pendingTrash = mutableSetOf<String>()
+    /** Batch set -> favorites that trashing that batch removed (restored on undo). */
+    private val removedFavByBatch = mutableMapOf<Set<String>, Set<String>>()
+    /** Keys removed from favorites by trashing (for legacy single-key restore/undoDelete). */
+    private val legacyRemovedFavs = mutableSetOf<String>()
 
     fun deleteSelected() {
         trashBooks(_selection.value.selected)
@@ -610,12 +687,19 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun trashBooks(keys: Collection<String>): Set<String> {
         val batch = keys.toSet()
         if (batch.isEmpty()) return emptySet()
+        val before = _shelf.value
+        val removedFavs = batch.filter { it in before.favorites }.toSet()
         pendingTrash += batch
-        val t = LibraryLogic.softDelete(batch.toList(), _shelf.value.trashed, _shelf.value.favorites)
+        if (removedFavs.isNotEmpty()) {
+            removedFavByBatch[batch] = removedFavByBatch[batch].orEmpty() + removedFavs
+            legacyRemovedFavs += removedFavs
+        }
+        val t = LibraryLogic.softDelete(batch.toList(), before.trashed, before.favorites)
         prefs.setFavorites(t.favorites)
         prefs.setTrashed(t.trashed)
         updateShelf { it.copy(favorites = t.favorites, trashed = t.trashed) }
         clearSelection()
+        notifyBooksDeletedSync()
         return batch
     }
 
@@ -623,14 +707,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun undoTrashBatch(batch: Set<String>) {
         if (batch.isEmpty()) return
         pendingTrash -= batch
+        val batchFavs = removedFavByBatch.remove(batch).orEmpty()
         val t = LibraryLogic.restore(batch.toList(), _shelf.value.trashed)
+        val restoreFavs = batchFavs.filter { it !in t.trashed }.toSet()
+        val nextFavs = (_shelf.value.favorites + restoreFavs).toSet()
+        legacyRemovedFavs -= restoreFavs
+        prefs.setFavorites(nextFavs)
         prefs.setTrashed(t.trashed)
-        updateShelf { it.copy(trashed = t.trashed) }
+        updateShelf { it.copy(favorites = nextFavs, trashed = t.trashed) }
     }
 
     /** Confirm a batch: only drops that batch from the legacy pending set. */
     fun commitTrashBatch(batch: Set<String>) {
         pendingTrash -= batch
+        removedFavByBatch.remove(batch)
     }
 
     /** Delete a named shelf without touching [ShelfUiState.activeShelf]. */
@@ -667,11 +757,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun undoDelete() {
         pendingTrash.toList().forEach(::restoreFromTrash)
         pendingTrash.clear()
+        removedFavByBatch.clear()
     }
 
     /** Confirm a pending delete: the trash write is already on disk. */
     fun commitDelete() {
         pendingTrash.clear()
+        removedFavByBatch.clear()
     }
 
     fun moveSelectedTo(targetDir: File) {
@@ -907,20 +999,39 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
      * [ShelfLogic.rename] already existed but had no caller, so a shelf name
      * was permanent once created. A collision leaves everything untouched.
      */
-    fun renameShelf(from: String, to: String) {
+    fun renameShelf(from: String, to: String): Boolean {
         val clean = to.trim()
-        if (clean.isEmpty() || clean == from) return
-        val c = ShelfLogic.rename(_shelf.value.shelves, from, clean)
-        if (c.changed == 0) {
-            _statusMessage.value = "A shelf with that name already exists"
-            return
+        if (clean.isEmpty()) {
+            _statusMessage.value = "Shelf name cannot be empty"
+            return false
         }
-        prefs.setShelves(c.shelves)
-        updateShelf {
-            it.copy(
-                shelves = c.shelves,
-                activeShelf = if (it.activeShelf == from) clean else it.activeShelf,
-            )
+        if (clean == from) {
+            _statusMessage.value = "Shelf name is unchanged"
+            return false
+        }
+        return try {
+            val c = ShelfLogic.rename(_shelf.value.shelves, from, clean)
+            if (c.changed == 0) {
+                _statusMessage.value = if (_shelf.value.shelves.containsKey(clean)) {
+                    "A shelf with that name already exists"
+                } else {
+                    "Shelf could not be renamed"
+                }
+                false
+            } else {
+                prefs.setShelves(c.shelves)
+                updateShelf {
+                    it.copy(
+                        shelves = c.shelves,
+                        activeShelf = if (it.activeShelf == from) clean else it.activeShelf,
+                    )
+                }
+                _statusMessage.value = "Shelf renamed"
+                true
+            }
+        } catch (e: Exception) {
+            _statusMessage.value = "Shelf rename failed: ${e.message ?: e.javaClass.simpleName}"
+            false
         }
     }
 
@@ -957,17 +1068,32 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         it.copy(favorites = t.favorites, trashed = t.trashed)
     }
 
-    fun moveToTrash(key: String) = updateShelf {
-        val t = LibraryLogic.softDelete(listOf(key), it.trashed, it.favorites)
-        prefs.setFavorites(t.favorites)
-        prefs.setTrashed(t.trashed)
-        it.copy(favorites = t.favorites, trashed = t.trashed)
+    fun moveToTrash(key: String) {
+        if (key in _shelf.value.favorites) legacyRemovedFavs += key
+        updateShelf {
+            val t = LibraryLogic.softDelete(listOf(key), it.trashed, it.favorites)
+            prefs.setFavorites(t.favorites)
+            prefs.setTrashed(t.trashed)
+            it.copy(favorites = t.favorites, trashed = t.trashed)
+        }
+        notifyBooksDeletedSync()
     }
 
-    fun restoreFromTrash(key: String) = updateShelf {
-        val t = LibraryLogic.restore(listOf(key), it.trashed)
-        prefs.setTrashed(t.trashed)
-        it.copy(trashed = t.trashed)
+    fun restoreFromTrash(key: String) {
+        val refav = legacyRemovedFavs.remove(key)
+        updateShelf {
+            val t = LibraryLogic.restore(listOf(key), it.trashed)
+            val nextFavs = if (refav) it.favorites + key else it.favorites
+            prefs.setFavorites(nextFavs)
+            prefs.setTrashed(t.trashed)
+            it.copy(favorites = nextFavs, trashed = t.trashed)
+        }
+    }
+
+    private fun notifyBooksDeletedSync() {
+        runCatching {
+            SyncAutoHolder.get(getApplication<Application>()).onBooksDeleted()
+        }
     }
 
     /** 彻底删除：仅允许回收站内的书；连带书籍文件与封面文件。 */
@@ -975,29 +1101,96 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val targets = LibraryLogic.purgeTargets(keys, _shelf.value.trashed)
         if (targets.isEmpty()) return
         val app = getApplication<Application>()
+        val targetSet = targets.toSet()
         viewModelScope.launch {
+            val cleanupErrors = ArrayList<String>()
             withContext(Dispatchers.IO) {
                 val booksDir = File(app.filesDir, "books")
                 val coverStore = CoverStore(app)
                 for (k in targets) {
-                    db.bookDao().deleteByKey(k)
-                    booksDir.listFiles()?.forEach { f ->
-                        if (f.name.startsWith("$k.")) f.delete()
+                    val entity = runCatching { db.bookDao().getByKey(k) }.getOrNull()
+                    // Remove real files (incl. moved/renamed and .enc) before dropping the row.
+                    val files = ReaderFiles.filesForPurge(booksDir, k, entity?.path, entity?.format)
+                    for (f in files) {
+                        runCatching {
+                            if (ReaderFiles.isInsideDir(booksDir, f) && f.exists() && !f.delete()) {
+                                cleanupErrors.add("file ${f.name}")
+                            }
+                        }
                     }
                     runCatching { coverStore.fileFor(k)?.delete() }
                     progressPrefs.clear(k)
                     recentBooks.remove(k)
+
+                    // Related annotations/vocabulary; frozen Room schema untouched.
+                    runCatching { db.noteDao().deleteForBook(k) }
+                        .onFailure { cleanupErrors.add("notes:$k") }
+                    runCatching {
+                        db.bookmarkDao().observeForBook(k).first().forEach { bm ->
+                            db.bookmarkDao().deleteByKey(bm.key)
+                        }
+                    }.onFailure { cleanupErrors.add("bookmarks:$k") }
+                    runCatching {
+                        db.wordDao().observeForBook(k).first().forEach { w ->
+                            db.wordDao().deleteByKey(w.key)
+                        }
+                    }.onFailure { cleanupErrors.add("words:$k") }
+
+                    runCatching {
+                        app.getSharedPreferences("book_characters_prefs", android.content.Context.MODE_PRIVATE)
+                            .edit().remove("characters:" + URLEncoder.encode(k, "UTF-8")).apply()
+                        app.getSharedPreferences("book_reread_prefs", android.content.Context.MODE_PRIVATE)
+                            .edit().remove("rounds:" + URLEncoder.encode(k, "UTF-8")).apply()
+                    }
+                    runCatching { db.bookDao().deleteByKey(k) }
+                        .onFailure { cleanupErrors.add("book:$k") }
                 }
+                ReaderFiles.removeEmptySubdirs(booksDir)
                 com.koodoreader.reader.shell.org.BookOrgStore.get(app).pruneDeletedBooks(targets)
+
+                // Prune dead keys from shelf groups, pinned, manual order, favorites and trash.
+                val remainingKeys = runCatching {
+                    db.bookDao().observeAll().first().map { it.key }.toSet()
+                }.getOrNull()
+                val prunedShelves = if (remainingKeys != null) {
+                    ShelfLogic.pruneMissing(prefs.shelves(), remainingKeys).shelves
+                } else {
+                    ShelfLogic.pruneMissing(prefs.shelves(), emptySet()).shelves
+                }
+                prefs.setShelves(prunedShelves)
+                prefs.setPinned(prefs.pinned() - targetSet)
+                prefs.setManualOrder(prefs.manualOrder().filterNot { it in targetSet })
+                prefs.setFavorites(prefs.favorites() - targetSet)
+                prefs.setTrashed(prefs.trashed() - targetSet)
             }
-            // P1-5：删除完成 → 通知同步层立即上传（无论 autoSync 是否开启）。
-            _bookDeletions.emit(targets)
+            legacyRemovedFavs -= targetSet
+            val favSnapshot = removedFavByBatch.toMap()
+            removedFavByBatch.clear()
+            favSnapshot.forEach { (b, favs) ->
+                val keptBatch = b - targetSet
+                val keptFavs = favs - targetSet
+                if (keptBatch.isNotEmpty() && keptFavs.isNotEmpty()) {
+                    removedFavByBatch[keptBatch] = keptFavs
+                }
+            }
+            pendingTrash -= targetSet
             _recentMillis.value = recentBooks.recentMillis()
+            _progressFractions.value = progressPrefs.allFractions()
             updateShelf {
-                val t = LibraryLogic.restore(targets, it.trashed)
-                prefs.setTrashed(t.trashed)
-                it.copy(trashed = t.trashed)
+                it.copy(
+                    trashed = prefs.trashed(),
+                    favorites = prefs.favorites(),
+                    pinned = prefs.pinned(),
+                    manualOrder = prefs.manualOrder(),
+                    shelves = prefs.shelves(),
+                )
             }
+            if (cleanupErrors.isNotEmpty()) {
+                _statusMessage.value = "Some items could not be fully deleted (${cleanupErrors.size})"
+            }
+            // D-SYN-03: direct deletion push (ignores autoSync), plus legacy flow for LibraryScreen.
+            notifyBooksDeletedSync()
+            _bookDeletions.emit(targets)
         }
     }
 
@@ -1035,7 +1228,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
 
     fun book(bookKey: String): Flow<BookEntity?> =
-        flow { emit(db.bookDao().getByKey(bookKey)) }.flowOn(Dispatchers.IO)
+        db.bookDao().observeAll()
+            .map { list -> list.firstOrNull { it.key == bookKey } }
+            .flowOn(Dispatchers.IO)
 
     fun annotationCounts(bookKey: String): Flow<AnnotationCounts> =
         combine(
@@ -1255,6 +1450,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                         // not available to the pure-JVM importer module.
                         "pdf" to { file -> com.koodoreader.reader.PdfCoverExtractor.extract(file) },
                     ),
+                    privateFileEncryptor = { plainFile, encDest ->
+                        encryptReplacementForPipeline(plainFile, encDest)
+                    },
                 ).process(
                     pending = pending,
                     booksOut = booksDir,
@@ -1279,20 +1477,45 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 // Chunked upserts keep per-statement memory bounded.
+                val autoPrivate = prefs.autoPrivateImport
+                val autoPrivateFailures = ArrayList<String>()
                 var upserted = 0
                 result.records.chunked(BATCH_SIZE).forEach { chunk ->
-                    dao.upsertAll(
-                        chunk.map { record ->
-                            // The measurements the pipeline took travel with the
-                            // record; the row's own columns (md5, publisher,
-                            // size, …) stay exactly as the desktop writes them.
-                            record.toEntity().copy(
-                                totalChars = result.stats[record.key]?.totalChars,
-                                totalChapters = result.stats[record.key]?.totalChapters,
-                                createdAt = result.createdAt[record.key],
-                            )
-                        },
-                    )
+                    val rows = chunk.map { record ->
+                        // The measurements the pipeline took travel with the
+                        // record; the row's own columns (md5, publisher,
+                        // size, …) stay exactly as the desktop writes them.
+                        record.toEntity(isPrivate = autoPrivate).copy(
+                            totalChars = result.stats[record.key]?.totalChars,
+                            totalChapters = result.stats[record.key]?.totalChapters,
+                            createdAt = result.createdAt[record.key],
+                        )
+                    }
+                    dao.upsertAll(rows)
+                    if (autoPrivate) {
+                        // Auto-private import: flag isPrivate first so the row is hidden,
+                        // then encrypt the stored plaintext file to `.enc` and update path.
+                        for (row in rows) {
+                            val plain = row.path?.let(::File)?.takeIf {
+                                it.isFile && !it.name.endsWith(BookCipher.SUFFIX, ignoreCase = true)
+                            }
+                            val encFile = if (plain != null) {
+                                try {
+                                    BookCipher.encryptFile(plain).getOrNull()
+                                } catch (e: Exception) {
+                                    null
+                                }
+                            } else {
+                                null
+                            }
+                            if (encFile != null) {
+                                dao.upsert(row.copy(isPrivate = true, path = encFile.absolutePath))
+                            } else {
+                                dao.upsert(row.copy(isPrivate = true))
+                                autoPrivateFailures.add(row.name ?: row.key)
+                            }
+                        }
+                    }
                     upserted += chunk.size
                 }
 
@@ -1300,6 +1523,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                 // 只更新文件相关字段与测量值。
                 for (over in result.overwritten) {
                     val entity = dao.getByKey(over.existing.key) ?: continue
+                    val updatedPath = over.record.path?.let { File(it).absolutePath } ?: entity.path
                     dao.upsert(
                         entity.copy(
                             name = over.record.name,
@@ -1309,11 +1533,23 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
                             md5 = over.record.md5,
                             size = over.record.size,
                             page = over.record.page,
-                            path = over.record.path,
-                            totalChars = over.stats.totalChars.takeIf { over.stats.isKnown },
-                            totalChapters = over.stats.totalChapters.takeIf { over.stats.isKnown },
+                            path = updatedPath,
+                            isPrivate = entity.isPrivate ||
+                                updatedPath.orEmpty().endsWith(BookCipher.SUFFIX),
+                            totalChars = over.stats.totalChars.takeIf { over.stats.isKnown }
+                                ?: entity.totalChars,
+                            totalChapters = over.stats.totalChapters.takeIf { over.stats.isKnown }
+                                ?: entity.totalChapters,
                         ),
                     )
+                }
+
+                if (autoPrivateFailures.isNotEmpty()) {
+                    _statusMessage.value = buildString {
+                        append("Imported as private, but file encryption failed for ")
+                        append(autoPrivateFailures.size).append(" book(s): ")
+                        append(autoPrivateFailures.take(3).joinToString(", "))
+                    }
                 }
 
                 // Failures reach the UI instead of being reduced to a count:
@@ -1361,7 +1597,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.getOrNull()
 
-    private fun BookRecord.toEntity(): BookEntity = BookEntity(
+    private fun BookRecord.toEntity(isPrivate: Boolean = false): BookEntity = BookEntity(
         key = key,
         name = name,
         author = author,
@@ -1374,7 +1610,38 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         page = page,
         path = path,
         charset = charset,
+        isPrivate = isPrivate,
     )
+
+    /**
+     * Callback for [ImportPipeline]'s TITLE_OVERWRITE on `.enc` targets: encrypt a
+     * staging copy via [BookCipher] (which writes `<stage>.enc` and deletes its input)
+     * and place the ciphertext at [encDest]. Never touches `plainFile` and never
+     * writes plaintext into the destination.
+     */
+    private suspend fun encryptReplacementForPipeline(plainFile: File, encDest: File): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!plainFile.isFile) return@withContext false
+            val parent = plainFile.parentFile ?: return@withContext false
+            val stagePlain = File(parent, ".stage-${UUID.randomUUID()}-${plainFile.name}")
+            val stageEnc = File(parent, BookCipher.encryptedName(stagePlain.name))
+            val stageTmpEnc = File(parent, "${stagePlain.name}.tmp.enc")
+            try {
+                plainFile.copyTo(stagePlain, overwrite = true)
+                val encFile = BookCipher.encryptFile(stagePlain).getOrNull()
+                    ?: return@withContext false
+                ReaderFiles.moveReplacing(encFile, encDest) &&
+                    encDest.isFile && BookCipher.isEncrypted(encDest)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            } finally {
+                runCatching { if (stagePlain.exists()) stagePlain.delete() }
+                runCatching { if (stageTmpEnc.exists()) stageTmpEnc.delete() }
+                runCatching { if (stageEnc.exists()) stageEnc.delete() }
+            }
+        }
 
     private fun BookEntity.toRecord(): BookRecord = BookRecord(
         key = key,

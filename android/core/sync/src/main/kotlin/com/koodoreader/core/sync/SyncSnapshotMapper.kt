@@ -27,4 +27,15 @@ object SyncSnapshotMapper {
         snapshot: SyncSnapshot,
         rows: List<SessionRow>,
     ): SyncSnapshot = snapshot.copy(statistics = toStatistics(rows))
+
+    /** Reverse of [toStatistics] for applying a pulled snapshot's statistics. */
+    fun fromStatistics(rows: List<ReadingSessionSnapshot>): List<SessionRow> =
+        rows.map { row ->
+            SessionRow(
+                key = row.key,
+                bookKey = row.bookKey,
+                dayIso = row.day,
+                seconds = row.seconds.coerceAtLeast(0),
+            )
+        }
 }

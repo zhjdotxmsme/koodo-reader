@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -810,6 +812,7 @@ fun ReedSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         modifier = modifier,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Reed.pageBg,
         contentColor = Reed.primaryText,
         tonalElevation = 0.dp,
@@ -834,6 +837,7 @@ fun ReedSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp),
             content = content,
@@ -921,16 +925,17 @@ fun ReedCover(
         } else {
             val palette = ColorTokens.COVER_PLACEHOLDERS
             val colorIndex = (book.key.hashCode() and 0x7FFFFFFF) % palette.size
+            val placeholderBg = Color(palette[colorIndex].toInt())
             Surface(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(cornerDp.dp)),
-                color = Color(palette[colorIndex].toInt()),
+                color = placeholderBg,
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
                     Text(
                         text = book.name.orEmpty().take(2),
-                        color = Color.White,
+                        color = coverPlaceholderTextColor(placeholderBg),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
@@ -962,7 +967,9 @@ fun ReedCover(
 
 /**
  * Note excerpt with a Reeden-like wavy underline under the excerpt portion and
- * a blue 「展开 / 收起」 suffix when the text exceeds [collapsedLines] lines.
+ * a themed-colour 「展开 / 收起」 suffix when the text actually overflows
+ * [collapsedLines] (3) lines at the current layout width — never a hard-coded
+ * character-count threshold.
  */
 @Composable
 fun ReedNoteExcerpt(
@@ -975,38 +982,42 @@ fun ReedNoteExcerpt(
     fontSize: TextUnit = 18.sp,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val blue = Color(0xFF4A7EBB)
+    val accent = Reed.primary
+    // null = measure the plain `text` first to learn line-3 end and whether it overflows.
     var collapsedLen by remember(text) { mutableStateOf<Int?>(null) }
+    var isCollapsible by remember(text) { mutableStateOf(true) }
+    var measuredWidthPx by remember(text) { mutableStateOf(0) }
 
-    val isCollapsible = text.length > 80
-    val measuringFull = !expanded && isCollapsible && collapsedLen == null
-    val displayBody = when {
-        expanded || !isCollapsible -> text
-        measuringFull -> text // measure full text with maxLines=3 to learn real line-3 capacity
-        else -> com.koodoreader.core.common.Utf16Clusters.takeSafe(text, collapsedLen!!.coerceIn(1, text.length)).trimEnd()
-    }
     val expandLabel = t("Expand")
     val collapseLabel = t("Collapse")
+    val measuringInitial = !expanded && collapsedLen == null
+    val displayBody: String = when {
+        expanded || collapsedLen == null || !isCollapsible -> text
+        else -> com.koodoreader.core.common.Utf16Clusters
+            .takeSafe(text, collapsedLen!!.coerceIn(0, text.length))
+            .trimEnd()
+    }
+    val showCollapsedSuffix = !expanded && isCollapsible && collapsedLen != null
     val annotated = buildAnnotatedString {
         append(displayBody)
-        if (!expanded && isCollapsible && !measuringFull) {
+        if (showCollapsedSuffix) {
             append("…")
-            withStyle(SpanStyle(color = blue)) { append(" $expandLabel") }
+            withStyle(SpanStyle(color = accent)) { append(" $expandLabel") }
         }
         if (expanded && isCollapsible) {
-            withStyle(SpanStyle(color = blue)) { append(" $collapseLabel") }
+            withStyle(SpanStyle(color = accent)) { append(" $collapseLabel") }
         }
     }
     val underlinedCharEnd = displayBody.length.coerceAtMost(annotated.length)
 
     Box(
         modifier = modifier
-            .pointerInput(expanded, text, annotated.length, underlinedCharEnd) {
+            .pointerInput(expanded, text, annotated.length, underlinedCharEnd, showCollapsedSuffix) {
                 detectTapGestures { pos ->
                     val r = layout
                     val charOffset = r?.getOffsetForPosition(pos) ?: -1
                     when {
-                        !expanded && isCollapsible && !measuringFull && charOffset >= underlinedCharEnd -> onExpandedChange(true)
+                        showCollapsedSuffix && charOffset >= underlinedCharEnd -> onExpandedChange(true)
                         expanded && isCollapsible && charOffset >= text.length -> onExpandedChange(false)
                         else -> onClick()
                     }
@@ -1026,7 +1037,7 @@ fun ReedNoteExcerpt(
             for (line in 0..lastLine) {
                 val l = r.getLineLeft(line)
                 val rightEdge = r.getLineRight(line)
-                val rr = if (line == lastLine && !measuringFull) {
+                val rr = if (line == lastLine) {
                     minOf(r.getHorizontalPosition(underlinedCharEnd.coerceIn(0, r.layoutInput.text.length), true), rightEdge)
                 } else {
                     rightEdge
@@ -1052,15 +1063,85 @@ fun ReedNoteExcerpt(
             overflow = TextOverflow.Clip,
             onTextLayout = { r ->
                 layout = r
-                if (measuringFull && r.lineCount > 0) {
-                    val targetLine = minOf(2, r.lineCount - 1)
-                    val lineEnd = r.getLineEnd(targetLine, visibleEnd = false)
-                    collapsedLen = (lineEnd - 4).coerceAtLeast(20)
+                val w = r.size.width
+                if (w > 0 && w != measuredWidthPx) {
+                    measuredWidthPx = w
+                    // Width changed (resize / rotation / foldable hinge): recompute
+                    // from the plain full text at the new width.
+                    if (collapsedLen != null) {
+                        collapsedLen = null
+                        return@Text
+                    }
+                }
+                if (expanded) return@Text
+                val overflows = r.lineCount > 3 || r.hasVisualOverflow
+                val cur = collapsedLen
+                if (cur == null) {
+                    isCollapsible = overflows
+                    if (overflows) {
+                        val targetLine = minOf(2, r.lineCount - 1).coerceAtLeast(0)
+                        val lineEnd = r.getLineEnd(targetLine, visibleEnd = false).coerceIn(0, text.length)
+                        collapsedLen = initialCollapsedLenForLine(text.length, lineEnd, expandLabel.length)
+                    }
+                } else if (isCollapsible && overflows) {
+                    val next = nextCollapsedLen(cur, maxOf(4, r.lineCount), 3, minLen = 1)
+                    if (next != cur) collapsedLen = next
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+/** Dark ink used on brighter placeholder covers; contrast-verified in `ReedenUiLogicTest`. */
+internal val COVER_PLACEHOLDER_DARK_INK: Color = Color(0xFF1C1522)
+
+/**
+ * Chooses white or [COVER_PLACEHOLDER_DARK_INK] on [background], whichever has the
+ * higher WCAG contrast ratio. All 6 `ColorTokens.COVER_PLACEHOLDERS` swatches reach
+ * ≥ 4.5:1 (the previous hard-coded white was 3.81:1 on `#6B8E23`).
+ */
+fun coverPlaceholderTextColor(background: Color): Color {
+    val lum = background.luminance()
+    val darkLum = COVER_PLACEHOLDER_DARK_INK.luminance()
+    val whiteRatio = 1.05f / (lum + 0.05f)
+    val darkRatio = (lum + 0.05f) / (darkLum + 0.05f)
+    return if (darkRatio > whiteRatio) COVER_PLACEHOLDER_DARK_INK else Color.White
+}
+
+/** WCAG 2.x contrast ratio between two colours. Pure JVM-testable. */
+fun contrastRatioOf(foreground: Color, background: Color): Float {
+    val a = foreground.luminance()
+    val b = background.luminance()
+    val lighter = maxOf(a, b)
+    val darker = minOf(a, b)
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+/**
+ * Conservative starting character count for line 3 when reserving room for the
+ * inline `… Expand` suffix (`lineEnd` is line 3's end offset in the plain text).
+ */
+fun initialCollapsedLenForLine(textLength: Int, lineEnd: Int, expandLabelLength: Int): Int {
+    if (textLength <= 0) return 0
+    // Ellipsis + space + label roughly occupies ~half its character count in CJK
+    // columns and full in Latin columns; reserve generously then refine via layout.
+    val reserve = (expandLabelLength * 0.8f).toInt() + 3
+    return (lineEnd - reserve).coerceIn(1, textLength)
+}
+
+/**
+ * Pure monotone convergence step for collapsed excerpt length: keeps [current]
+ * when [lineCount] fits in [maxLines], otherwise shrinks toward [minLen] by a
+ * small bounded step (1..6 chars) so it lands near the exact line-3 capacity and
+ * always terminates in finitely many steps (never increases, bounded below).
+ */
+fun nextCollapsedLen(current: Int, lineCount: Int, maxLines: Int, minLen: Int): Int {
+    val safeCurrent = current.coerceAtLeast(0)
+    val safeMin = minLen.coerceIn(0, safeCurrent)
+    if (lineCount <= maxLines || safeCurrent <= safeMin) return safeCurrent
+    val step = maxOf(1, minOf(6, (safeCurrent - safeMin + 1) / 8))
+    return (safeCurrent - step).coerceAtLeast(safeMin)
 }
 
 /** Formats epoch millis as `yy/MM/dd HH:mm` (matches Reeden note timestamps). */
@@ -1094,11 +1175,37 @@ fun noteTimestampOrNull(date: String?, key: String): Long? {
     return null
 }
 
-/** 2034 -> 2.0万, 6216 -> 6216 style compact count for Chinese-style labels. */
-fun formatCompactCount(value: Long): String = when {
-    value >= 100_000_000L -> String.format(java.util.Locale.US, "%.1f亿", value / 100_000_000.0)
-    value >= 10_000L -> String.format(java.util.Locale.US, "%.1f万", value / 10_000.0)
-    else -> value.toString()
+/**
+ * Compact count label for Chinese-style or western labels.
+ *
+ * Chinese (`isChinese = true`): `万` / `亿` (desktop style, e.g. `2.0万`).
+ * Non-Chinese: `K` / `M` / `B` (e.g. `1.2K`, `12.3K`, `2M`, `3.4B`), no `.0` tail.
+ * Pure JVM function (not @Composable), so share sheets and non-Compose callers
+ * can use it too; Composables should pass `isChinese` from the current i18n locale.
+ */
+fun formatCompactCount(
+    value: Long,
+    isChinese: Boolean = java.util.Locale.getDefault().language.equals("zh", ignoreCase = true),
+): String {
+    if (isChinese) {
+        return when {
+            value >= 100_000_000L -> String.format(java.util.Locale.US, "%.1f亿", value / 100_000_000.0)
+            value >= 10_000L -> String.format(java.util.Locale.US, "%.1f万", value / 10_000.0)
+            else -> value.toString()
+        }
+    }
+    val mag = if (value == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(value)
+    fun fmt(divisor: Double, unit: String): String {
+        val s = String.format(java.util.Locale.US, "%.1f", value / divisor)
+        val num = if (s.endsWith(".0")) s.dropLast(2) else s
+        return num + unit
+    }
+    return when {
+        mag >= 1_000_000_000L -> fmt(1_000_000_000.0, "B")
+        mag >= 1_000_000L -> fmt(1_000_000.0, "M")
+        mag >= 1_000L -> fmt(1_000.0, "K")
+        else -> value.toString()
+    }
 }
 
 /** Human duration: "2 小时 45 分钟", "15 分钟", "28 秒". Uses t() labels for i18n. */

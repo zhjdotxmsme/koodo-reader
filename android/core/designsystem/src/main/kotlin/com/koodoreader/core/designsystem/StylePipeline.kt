@@ -197,7 +197,7 @@ class StylePipeline {
         }
         out.append("text-align:").append(cssAlign(cfg.alignment)).append(" !important;")
         if (cfg.fontFamily != null && cfg.disableAuthorCss) {
-            out.append("font-family:").append(cfg.fontFamily).append(" !important;")
+            out.append("font-family:").append(cssQuotedString(cfg.fontFamily)).append(" !important;")
         }
         out.append("}\n")
 
@@ -207,7 +207,7 @@ class StylePipeline {
         } else {
             "text-indent:0 !important;"
         }
-        val gap = "margin-top:0 !important;margin-bottom:" + px(cfg.paragraphSpacing) + "px !important;"
+        val gap = "margin-top:0 !important;margin-bottom:" + px(cfg.paragraphSpacing) + " !important;"
         out.append("p,blockquote,dd{").append(gap).append(indent)
             .append("widows:2;orphans:2;}\n")
 
@@ -235,7 +235,7 @@ class StylePipeline {
         // Two columns, with the reader's gap between them.
         if (cfg.twoColumn) {
             out.append("body{column-count:2 !important;")
-            out.append("column-gap:").append(px(cfg.columnGap)).append("px !important;}\n")
+            out.append("column-gap:").append(px(cfg.columnGap)).append(" !important;}\n")
         }
 
         return out.toString()
@@ -256,6 +256,10 @@ class StylePipeline {
 
     /** A CSS pixel length: the number followed by `px`. */
     private fun px(value: Float): String = num(value) + "px"
+
+    /** A CSS double-quoted string literal with `\` and `"` escaped. */
+    private fun cssQuotedString(value: String): String =
+        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
     private companion object {
         /** `url(…)`, capturing the reference inside the parentheses. */

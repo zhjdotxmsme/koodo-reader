@@ -55,4 +55,20 @@ class TocMappingsFlatTest {
         assertEquals(listOf(1, 2, 3, 2), levels)
         assertTrue(TocMappings.fromFoliate(items)[1].href == "b")
     }
+
+    @Test
+    fun chinese_numerals_support_hundreds_thousands_liang_and_zero() {
+        assertEquals(100, TocMappings.chineseNumberOrNull("一百"))
+        assertEquals(200, TocMappings.chineseNumberOrNull("两百"))
+        assertEquals(105, TocMappings.chineseNumberOrNull("一百零五"))
+        assertEquals(103, TocMappings.chineseNumberOrNull("第一百零三"))
+        assertEquals(103, TocMappings.chineseNumberOrNull("一百零三"))
+        assertEquals(1234, TocMappings.chineseNumberOrNull("一千二百三十四"))
+        assertEquals(23, TocMappings.chineseNumberOrNull("二十三"))
+        assertEquals(2005, TocMappings.chineseNumberOrNull("两千零五"))
+        assertEquals(10, TocMappings.chineseNumberOrNull("十"))
+        assertEquals(15, TocMappings.chineseNumberOrNull("十五"))
+        assertEquals(23, TocMappings.chineseNumberOrNull("二三"))
+        assertEquals(null, TocMappings.chineseNumberOrNull("百零十百"))
+    }
 }

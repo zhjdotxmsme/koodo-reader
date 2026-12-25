@@ -34,15 +34,22 @@ fun rememberAnimatedScheme(target: ColorScheme): ColorScheme {
         c.primary, c.onPrimary, c.primaryContainer, c.onPrimaryContainer,
         c.secondary, c.onSecondary, c.secondaryContainer, c.onSecondaryContainer,
         c.background, c.onBackground, c.surface, c.onSurface,
-        c.surfaceVariant, c.onSurfaceVariant, c.surfaceContainer, c.surfaceContainerHigh,
+        c.surfaceVariant, c.onSurfaceVariant,
+        c.surfaceContainerLowest, c.surfaceContainerLow, c.surfaceContainer,
+        c.surfaceContainerHigh, c.surfaceContainerHighest, c.surfaceDim, c.surfaceBright,
         c.outline, c.outlineVariant, c.error, c.onError, c.scrim, c.surfaceTint,
+        c.inverseSurface, c.inverseOnSurface, c.inversePrimary,
     )
     val targetKey = keyOf(target)
     var toKey by remember { mutableStateOf(targetKey) }
 
     LaunchedEffect(targetKey) {
         if (targetKey != toKey) {
-            from = lerpSchemes(from, to, fraction.value)
+            from = when {
+                fraction.value >= 1f -> to
+                fraction.value <= 0f -> from
+                else -> lerpSchemes(from, to, fraction.value)
+            }
             to = target
             toKey = targetKey
             fraction.snapTo(0f)
@@ -50,6 +57,11 @@ fun rememberAnimatedScheme(target: ColorScheme): ColorScheme {
         }
     }
 
+    // Exact endpoint instances: avoids creating a new ColorScheme on idle frames
+    // (which would needlessly invalidate static CompositionLocal readers), and
+    // guarantees non-interpolated slots match `to` once settled.
+    if (fraction.value >= 1f) return to
+    if (fraction.value <= 0f) return from
     return lerpSchemes(from, to, fraction.value)
 }
 

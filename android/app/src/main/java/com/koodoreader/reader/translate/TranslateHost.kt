@@ -15,9 +15,15 @@ import com.koodoreader.feature.translate.ProviderSelector
 import com.koodoreader.feature.translate.TranslationHistoryDatabase
 import com.koodoreader.feature.translate.TranslationHistoryRepository
 import com.koodoreader.feature.translate.TranslationPopupController
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 /**
@@ -55,32 +61,83 @@ class AppHttpTransport(
     private val readTimeoutMs: Int = 20_000,
 ) : HttpTransport {
 
+    /**
+     * Runs blocking HttpURLConnection work on IO workers behind a cancellable
+     * continuation. `invokeOnCancellation` fires IMMEDIATELY on cancellation
+     * (unlike `Job.invokeOnCompletion`, which only fires after coroutine code
+     * exits and therefore never fires while blocked in a socket read): it closes
+     * the active socket via `disconnect()`, waking `responseCode`/`read` at once.
+     * Late worker results are ignored by CancellableContinuation after cancel.
+     */
     override suspend fun execute(request: HttpRequest): HttpResponse =
-        withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { cont ->
             val host = runCatching { URL(request.url).host }.getOrDefault("<unknown>")
-            val connection = (URL(request.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                requestMethod = request.method
-                for ((name, value) in request.headers) {
-                    setRequestProperty(name, value)
-                }
-                val bodyText = request.body
-                if (bodyText != null) {
-                    doOutput = true
-                    outputStream.use { it.write(bodyText.toByteArray(Charsets.UTF_8)) }
+            val cancelled = AtomicBoolean(false)
+            val connRef = AtomicReference<HttpURLConnection?>(null)
+            val streamRef = AtomicReference<InputStream?>(null)
+            cont.invokeOnCancellation {
+                cancelled.set(true)
+                // Never call blocking disconnect()/close() inline on the
+                // cancelling thread: HttpURLConnection.disconnect() can block
+                // on the connection lock held by the reader thread. Do it on
+                // IO workers; the continuation itself is already cancelled.
+                Dispatchers.IO.asExecutor().execute {
+                    runCatching { streamRef.get()?.close() }
+                    runCatching { connRef.get()?.disconnect() }
                 }
             }
-            try {
-                val status = connection.responseCode
-                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                HttpResponse(status, body)
-            } catch (e: Exception) {
-                if (e is HttpTransportException) throw e
-                throw HttpTransportException("${request.method} $host: ${e.javaClass.simpleName}", e)
-            } finally {
-                connection.disconnect()
+            Dispatchers.IO.asExecutor().execute {
+                var connection: HttpURLConnection? = null
+                var activeStream: InputStream? = null
+                try {
+                    if (cont.isCancelled) return@execute
+                    val conn = URL(request.url).openConnection() as HttpURLConnection
+                    connection = conn
+                    connRef.set(conn)
+                    conn.connectTimeout = connectTimeoutMs
+                    conn.readTimeout = readTimeoutMs
+                    conn.requestMethod = request.method
+                    for ((name, value) in request.headers) {
+                        conn.setRequestProperty(name, value)
+                    }
+                    val bodyText = request.body
+                    if (bodyText != null) {
+                        conn.doOutput = true
+                        conn.outputStream.use { it.write(bodyText.toByteArray(Charsets.UTF_8)) }
+                    }
+                    if (cont.isCancelled || cancelled.get()) return@execute
+                    val status = conn.responseCode
+                    if (cont.isCancelled || cancelled.get()) return@execute
+                    val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                    activeStream = stream
+                    streamRef.set(stream)
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(8192)
+                        while (true) {
+                            if (cont.isCancelled || cancelled.get()) {
+                                throw CancellationException("cancelled")
+                            }
+                            val n = reader.read(buf)
+                            if (n < 0) break
+                            sb.append(buf, 0, n)
+                        }
+                        sb.toString()
+                    }.orEmpty()
+                    if (cont.isCancelled || cancelled.get()) return@execute
+                    cont.resumeWith(Result.success(HttpResponse(status, body)))
+                } catch (e: Throwable) {
+                    if (cont.isCancelled || cancelled.get()) return@execute
+                    val err = when {
+                        e is HttpTransportException -> e
+                        e is CancellationException -> HttpTransportException("${request.method} $host: cancelled", e)
+                        else -> HttpTransportException("${request.method} $host: ${e.javaClass.simpleName}", e)
+                    }
+                    cont.resumeWith(Result.failure(err))
+                } finally {
+                    runCatching { activeStream?.close() }
+                    runCatching { connection?.disconnect() }
+                }
             }
         }
 }

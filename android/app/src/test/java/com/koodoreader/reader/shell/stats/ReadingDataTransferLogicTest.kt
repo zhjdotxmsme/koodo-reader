@@ -64,10 +64,13 @@ class ReadingDataTransferLogicTest {
         assertEquals(3, parsed.rows.size)
 
         val plan = planManualImport(parsed.rows, library, emptyList(), zoneOffsetMinutes = 0)
-        assertEquals(3, plan.toImport.size)
+        // Session rows route to sessionsToImport (reading_sessions); manual rows to toImport (manual_stats).
+        assertEquals(1, plan.toImport.size)
+        assertEquals(2, plan.sessionsToImport.size)
+        assertEquals(3, plan.totalToImport)
         assertEquals(0, plan.skippedTotal)
 
-        val wordsOnly = plan.toImport.first { it.words == 500L }
+        val wordsOnly = plan.toImport.single { it.words == 500L }
         assertEquals(0L, wordsOnly.seconds)
         assertEquals("2026-12-22", wordsOnly.day)
         assertNull(wordsOnly.bookKey)
@@ -93,14 +96,15 @@ class ReadingDataTransferLogicTest {
 
         val rows = parseImportText(json).rows
         val plan = planManualImport(rows, library, emptyList(), zoneOffsetMinutes = 480)
-        assertEquals(2, plan.toImport.size)
+        assertEquals(1, plan.toImport.size)
+        assertEquals(1, plan.sessionsToImport.size)
         assertEquals(0, plan.skippedTotal)
 
-        val fromSession = plan.toImport.first { it.seconds == 900L }
+        val fromSession = plan.sessionsToImport.single { it.seconds == 900L }
         assertEquals("2026-12-25", fromSession.day) // UTC+8 crosses midnight
-        assertNull(fromSession.bookKey) // unmatched -> null (未指定书籍), still imported
+        assertEquals("foreign-key", fromSession.bookKey) // unmatched session keeps raw bookKey (non-null column)
 
-        val fromManual = plan.toImport.first { it.seconds == 120L }
+        val fromManual = plan.toImport.single { it.seconds == 120L }
         assertEquals("2026-12-01", fromManual.day)
         assertEquals("bk2", fromManual.bookKey) // matched by title
     }
@@ -165,17 +169,18 @@ class ReadingDataTransferLogicTest {
         assertEquals(2, parsed.rows.size)
 
         val plan = planManualImport(parsed.rows, library, emptyList(), zoneOffsetMinutes = 0)
-        assertEquals(2, plan.toImport.size)
+        assertEquals(1, plan.toImport.size)
+        assertEquals(1, plan.sessionsToImport.size)
         assertEquals(0, plan.skippedTotal)
 
         // Session bookKey was from another device (foreign-device-key) -> matched by bookName.
-        val sRow = plan.toImport.first { it.seconds == 600L }
+        val sRow = plan.sessionsToImport.single { it.seconds == 600L }
         assertEquals("bk1", sRow.bookKey)
         assertEquals("2026-12-24", sRow.day)
         assertEquals(800L, sRow.words)
 
         // Manual note keeps embedded newline, quotes and comma intact.
-        val mRow = plan.toImport.first { it.seconds == 120L }
+        val mRow = plan.toImport.single { it.seconds == 120L }
         assertEquals("bk2", mRow.bookKey)
         assertEquals("第一行\n第二行, \"引用\"", mRow.note)
     }

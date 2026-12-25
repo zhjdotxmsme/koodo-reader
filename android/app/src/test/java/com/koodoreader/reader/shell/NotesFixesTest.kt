@@ -8,7 +8,6 @@ import com.koodoreader.reader.shell.notes.NoteOrderOption
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -39,7 +38,23 @@ class NotesFixesTest {
     fun `NoteTags legacy comma separated fallback still parses`() {
         assertEquals(listOf("alpha", "beta"), NoteTags.parse("alpha, beta"))
         assertEquals(emptyList<String>(), NoteTags.parse(null))
-        assertNull(NoteTags.serialize(emptyList()))
+        assertEquals("[]", NoteTags.serialize(emptyList()))
+        assertEquals(emptyList<String>(), NoteTags.parse(NoteTags.serialize(emptyList())))
+    }
+
+    @Test
+    fun `noteRowsToItems parses legacy comma tags and explicit empty array tag`() {
+        val commaTagged = com.koodoreader.core.data.entity.NoteEntity(
+            key = "1",
+            bookKey = "b1",
+            text = "摘录",
+            notes = null,
+            tag = "文学, 哲学",
+        )
+        val clearedTags = commaTagged.copy(key = "2", tag = "[]")
+        val items = noteRowsToItems(listOf(commaTagged, clearedTags), emptyList())
+        assertEquals(listOf("文学", "哲学"), items[0].tags)
+        assertTrue(items[1].tags.isEmpty())
     }
 
     private fun noteItem(

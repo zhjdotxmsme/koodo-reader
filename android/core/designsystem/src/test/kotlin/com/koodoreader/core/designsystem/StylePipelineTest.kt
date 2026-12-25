@@ -175,6 +175,35 @@ class StylePipelineTest {
     }
 
     @Test
+    fun `pixel lengths are never suffixed with px twice`() {
+        val settings = ReaderSettings(
+            paragraphSpacing = 12f,
+            twoColumn = true,
+            columnGap = 24f,
+        )
+        val out = pipeline.userCss(settings)
+        assertFalse(out.contains("pxpx"), out)
+        assertTrue(out.contains("margin-bottom:12px !important;"), out)
+        assertTrue(out.contains("column-gap:24px !important;"), out)
+    }
+
+    @Test
+    fun `font family is quoted and escaped as a css string`() {
+        val settings = ReaderSettings(
+            fontFamily = "My \"Bold\" \\ Font; color:red",
+            disableAuthorCss = true,
+        )
+        val out = pipeline.userCss(settings)
+        assertTrue(
+            out.contains("font-family:\"My \\\"Bold\\\" \\\\ Font; color:red\" !important;"),
+            out,
+        )
+        // Without disableAuthorCss the reader font is not forced (unchanged rule).
+        val authorKept = pipeline.userCss(settings.copy(disableAuthorCss = false))
+        assertFalse(authorKept.contains("font-family:"), authorKept)
+    }
+
+    @Test
     fun `a single column page gets no column rule`() {
         val out = pipeline.applyUserStyles("", ReaderSettings(twoColumn = false), false)
         assertFalse(out.contains("column-count"), out)

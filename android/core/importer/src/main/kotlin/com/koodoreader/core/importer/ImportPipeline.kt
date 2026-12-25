@@ -126,6 +126,13 @@ class ImportPipeline(
      * [BookFailure.error] when this is on.
      */
     private val rejectBrokenToc: Boolean = false,
+    /**
+     * Host-provided encryptor for replacing an encrypted (`.enc` / KDPV1) private
+     * book during `TITLE_OVERWRITE`. Writes ciphertext for [plainFile] into
+     * `encDestFile` and returns true on success; must never mutate `plainFile`.
+     * Optional/defaulted so pure-JVM callers and tests stay source-compatible.
+     */
+    private val privateFileEncryptor: (suspend (plainFile: File, encDestFile: File) -> Boolean)? = null,
 ) {
     private data class PreparedImport(
         val outcome: ImportOutcome,
@@ -293,13 +300,30 @@ class ImportPipeline(
                                             duplicates++
                                             skipped += SkippedBook(book.name, SkipReason.FEWER_WORDS)
                                         } else {
-                                            val updated = replaceBoundFile(titleExisting, record)
-                                            seenTitles[titleKey] = updated
-                                            overwritten += OverwrittenBook(
-                                                existing = titleExisting,
-                                                record = updated,
-                                                stats = prepared.stats,
-                                            )
+                                            val replaced = replaceBoundFile(titleExisting, record)
+                                            val updated = replaced.record
+                                            if (updated == null) {
+                                                // Failed .enc overwrite never touches old ciphertext or leaks plaintext.
+                                                uncommitted = null
+                                                failures.add(
+                                                    BookFailure(
+                                                        name = book.name,
+                                                        reason = replaced.failureReason
+                                                            ?: "Failed to replace private book file",
+                                                        error = ImportFailure.Io(
+                                                            replaced.failureReason
+                                                                ?: "Failed to replace private book file",
+                                                        ).toImportError(),
+                                                    ),
+                                                )
+                                            } else {
+                                                seenTitles[titleKey] = updated
+                                                overwritten += OverwrittenBook(
+                                                    existing = titleExisting,
+                                                    record = updated,
+                                                    stats = prepared.stats,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -342,7 +366,12 @@ class ImportPipeline(
      * 只把文件相关字段（path/md5/size/page）换成新值。旧文件已不存在时
      * 直接用新文件路径，行仍然沿用旧 key（进度/笔记/书架归属不丢）。
      */
-    private fun replaceBoundFile(existing: BookRecord, incoming: BookRecord): BookRecord {
+    private data class ReplaceOutcome(
+        val record: BookRecord?,
+        val failureReason: String? = null,
+    )
+
+    private suspend fun replaceBoundFile(existing: BookRecord, incoming: BookRecord): ReplaceOutcome {
         val oldPath = existing.path
         val newFile = incoming.path?.let(::File)
         val merged = incoming.copy(
@@ -352,14 +381,111 @@ class ImportPipeline(
             description = existing.description ?: incoming.description,
             publisher = existing.publisher ?: incoming.publisher,
         )
-        if (oldPath == null || newFile == null || !newFile.exists()) return merged
+        if (oldPath == null || newFile == null || !newFile.exists()) return ReplaceOutcome(merged)
         val oldFile = File(oldPath)
+        val encryptedTarget = oldFile.name.endsWith(".enc", ignoreCase = true) ||
+            (oldFile.isFile && hasKdpv1Magic(oldFile))
+
+        if (encryptedTarget) {
+            val encryptor = privateFileEncryptor
+            if (encryptor == null) {
+                // Never overwrite a .enc ciphertext with plaintext. Keep the
+                // incoming file intact at its own path and hand it to the caller.
+                return ReplaceOutcome(merged.copy(path = newFile.absolutePath))
+            }
+            val parent = oldFile.parentFile
+            if (parent != null && !parent.isDirectory && !parent.mkdirs()) {
+                deleteQuietly(newFile)
+                return ReplaceOutcome(null, "Cannot create directory for private book file")
+            }
+            val tmpEnc = File(parent, ".${oldFile.name}.${System.nanoTime()}.tmp")
+            return try {
+                val ok = encryptor(newFile, tmpEnc) &&
+                    tmpEnc.isFile && tmpEnc.length() > 0L &&
+                    atomicReplaceFile(tmpEnc, oldFile)
+                if (ok) {
+                    newFile.delete()
+                    ReplaceOutcome(merged.copy(path = oldPath))
+                } else {
+                    // Leave the previous ciphertext untouched and remove plaintext copies.
+                    deleteQuietly(tmpEnc)
+                    deleteQuietly(newFile)
+                    ReplaceOutcome(null, "Failed to encrypt replacement for private book")
+                }
+            } catch (e: CancellationException) {
+                deleteQuietly(tmpEnc)
+                throw e
+            } catch (e: Exception) {
+                deleteQuietly(tmpEnc)
+                deleteQuietly(newFile)
+                ReplaceOutcome(null, e.message ?: "Failed to encrypt replacement for private book")
+            }
+        }
+
         oldFile.parentFile?.mkdirs()
-        return runCatching {
-            newFile.copyTo(oldFile, overwrite = true)
-            newFile.delete()
-            merged.copy(path = oldPath)
-        }.getOrElse { merged }
+        return try {
+            val tmpPlain = File(oldFile.parentFile, ".${oldFile.name}.${System.nanoTime()}.tmp")
+            newFile.copyTo(tmpPlain, overwrite = true)
+            if (atomicReplaceFile(tmpPlain, oldFile)) {
+                newFile.delete()
+                ReplaceOutcome(merged.copy(path = oldPath))
+            } else {
+                deleteQuietly(tmpPlain)
+                // Old plaintext was not replaced; point at the intact new copy instead.
+                ReplaceOutcome(merged.copy(path = newFile.absolutePath))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ReplaceOutcome(merged.copy(path = newFile.absolutePath))
+        }
+    }
+
+    private fun atomicReplaceFile(source: File, target: File): Boolean {
+        if (!source.isFile) return false
+        try {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+            return target.isFile
+        } catch (_: Exception) {
+            // Fall through to non-atomic move.
+        }
+        try {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+            return target.isFile
+        } catch (_: Exception) {
+            // Fall through to renameTo.
+        }
+        if (source.renameTo(target)) return target.isFile
+        return try {
+            val expected = source.length()
+            source.copyTo(target, overwrite = true)
+            val ok = target.isFile && target.length() == expected
+            if (ok) source.delete()
+            ok
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasKdpv1Magic(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            val magic = ByteArray(5)
+            val read = input.read(magic)
+            read == magic.size && magic.contentEquals("KDPV1".toByteArray(Charsets.US_ASCII))
+        }
+    }.getOrDefault(false)
+
+    private fun deleteQuietly(file: File?) {
+        if (file != null && file.exists()) runCatching { file.delete() }
     }
 
     private suspend fun importInternal(

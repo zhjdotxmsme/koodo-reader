@@ -2,6 +2,7 @@ package com.koodoreader.reader.shell.org
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.koodoreader.reader.shell.ReaderProgressPrefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,8 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class BookOrgStore private constructor(context: Context) {
 
+    private val appContext: Context = context.applicationContext
     private val sp: SharedPreferences =
-        context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
     private val _snapshot = MutableStateFlow(read())
     val snapshot: StateFlow<BookOrgSnapshot> = _snapshot.asStateFlow()
@@ -134,18 +136,39 @@ class BookOrgStore private constructor(context: Context) {
 
     // ── Reading status overrides ─────────────────────────────────────────────
 
-    fun setReadingStatus(bookKey: String, status: ShelfBookStatus?) = update { s ->
-        val map = LinkedHashMap(s.statusOverrides)
-        if (status == null) map.remove(bookKey) else map[bookKey] = status.key
-        s.copy(statusOverrides = map)
+    fun setReadingStatus(bookKey: String, status: ShelfBookStatus?) {
+        val previousKey = _snapshot.value.statusOverrides[bookKey]
+        val now = System.currentTimeMillis()
+        update { s ->
+            val map = LinkedHashMap(s.statusOverrides)
+            if (status == null) map.remove(bookKey) else map[bookKey] = status.key
+            s.copy(statusOverrides = map)
+        }
+        // 新设为「读完」（旧状态非 FINISHED）时记录完成时间；markFinishedNow 只在
+        // `done:` 不存在时写入，已有进度完成时间不会被覆盖。
+        if (status == ShelfBookStatus.FINISHED && previousKey != ShelfBookStatus.FINISHED.key) {
+            ReaderProgressPrefs(appContext).markFinishedNow(bookKey, now)
+        }
     }
 
-    fun setReadingStatusForBooks(bookKeys: Collection<String>, status: ShelfBookStatus?) = update { s ->
-        val map = LinkedHashMap(s.statusOverrides)
-        for (k in bookKeys) {
-            if (status == null) map.remove(k) else map[k] = status.key
+    fun setReadingStatusForBooks(bookKeys: Collection<String>, status: ShelfBookStatus?) {
+        val previousMap = _snapshot.value.statusOverrides
+        val now = System.currentTimeMillis()
+        update { s ->
+            val map = LinkedHashMap(s.statusOverrides)
+            for (k in bookKeys) {
+                if (status == null) map.remove(k) else map[k] = status.key
+            }
+            s.copy(statusOverrides = map)
         }
-        s.copy(statusOverrides = map)
+        if (status == ShelfBookStatus.FINISHED && bookKeys.isNotEmpty()) {
+            val progress = ReaderProgressPrefs(appContext)
+            for (k in bookKeys.distinct()) {
+                if (previousMap[k] != ShelfBookStatus.FINISHED.key) {
+                    progress.markFinishedNow(k, now)
+                }
+            }
+        }
     }
 
     // ── Booklists (书单) ─────────────────────────────────────────────────────

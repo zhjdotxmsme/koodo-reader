@@ -87,6 +87,7 @@ class TextReaderViewModel(
         val widthPx: Int,
         val heightPx: Int,
         val options: PaginatorOptions, // already carries the scaled font size
+        val disableAuthorCss: Boolean = false,
     )
 
     private val layoutCache = object : LinkedHashMap<CacheKey, NativeTextSession>(8, 0.75f, true) {
@@ -97,6 +98,19 @@ class TextReaderViewModel(
 
     fun setLayoutOptions(options: PaginatorOptions) {
         layoutOptions = options
+    }
+
+    private var disableAuthorCssInternal: Boolean = false
+
+    /** Stores the author-CSS toggle; clears styled cache and relayouts current location if already open. */
+    fun setDisableAuthorCss(enabled: Boolean) {
+        if (disableAuthorCssInternal == enabled) return
+        disableAuthorCssInternal = enabled
+        layoutCache.clear()
+        val cur = session?.current?.location ?: currentLocation
+        if (cur.chapterId.isNotEmpty() && session != null) {
+            openAsync(cur)
+        }
     }
 
     /** Stores the viewport; relayout happens on the next [openAsync]/[open]. */
@@ -166,6 +180,7 @@ class TextReaderViewModel(
         viewportWidthPx.toInt(),
         viewportHeightPx.toInt(),
         effectiveOptions(),
+        disableAuthorCssInternal,
     )
 
     /** Cached session for [location], promoted to LRU-fresh, moved out of the cache. */
@@ -180,7 +195,7 @@ class TextReaderViewModel(
     }
 
     private fun buildSession(location: TextLocation): NativeTextSession {
-        val session = NativeTextSession(loader, measurer, effectiveOptions())
+        val session = NativeTextSession(loader, measurer, effectiveOptions(), disableAuthorCss = disableAuthorCssInternal)
         session.openAt(location, viewportWidthPx, viewportHeightPx)
         return session
     }
@@ -266,7 +281,7 @@ class TextReaderViewModel(
                     val key = cacheKey(TextLocation(id, 0))
                     if (layoutCache.containsKey(key)) continue
                     runCatching {
-                        val session = NativeTextSession(loader, measurer, effectiveOptions())
+                        val session = NativeTextSession(loader, measurer, effectiveOptions(), disableAuthorCss = disableAuthorCssInternal)
                         session.openAt(TextLocation(id, 0), viewportWidthPx, viewportHeightPx)
                         layoutCache[key] = session
                         trimCache()

@@ -36,10 +36,20 @@ object NotesExport {
         return item.date.orEmpty()
     }
 
-    /** CSV 单元格转义：双引号翻倍，含逗号/换行/回车/双引号时整体加双引号。 */
+    /**
+     * CSV 单元格转义：先中和公式注入（`=`、`@`、非纯数字的 `+`/`-`、Tab/CR 开头
+     * 或前导空格/Tab 后紧跟 `=`/`@` 时前置单引号 `'`），再做双引号翻倍与包裹。
+     */
     fun csvCell(value: String): String {
-        val needsQuote = value.any { it == ',' || it == '\n' || it == '\r' || it == '"' }
-        return if (needsQuote) "\"${value.replace("\"", "\"\"")}\"" else value
+        val stripped = value.trimStart(' ', '\t')
+        val needsFormulaGuard = value.isNotEmpty() && (
+            stripped.startsWith("=") || stripped.startsWith("@") ||
+                value.startsWith("\t") || value.startsWith("\r") ||
+                ((value.startsWith("+") || value.startsWith("-")) && value.trim().toDoubleOrNull() == null)
+            )
+        val safeValue = if (needsFormulaGuard) "'$value" else value
+        val needsQuote = safeValue.any { it == ',' || it == '\n' || it == '\r' || it == '"' }
+        return if (needsQuote) "\"${safeValue.replace("\"", "\"\"")}\"" else safeValue
     }
 
     /** 手写 JSON 字符串转义（不含首尾引号）：处理反斜杠、引号、换行、制表与控制字符。 */
@@ -154,8 +164,13 @@ object NotesExport {
      * - 想法：普通段落 `noteText`
      * - 章节 / 日期 / 标签：`<sub>...</sub>` 小字行
      */
-    fun toMarkdown(items: List<NoteListItem>, bookTitles: Map<String, String>): String {
+    fun toMarkdown(
+        items: List<NoteListItem>,
+        bookTitles: Map<String, String>,
+        bookmarkLabel: String = "书签",
+    ): String {
         if (items.isEmpty()) return ""
+        val bookmarkTag = bookmarkLabel.trim().ifEmpty { "书签" }
         val grouped = items.groupBy { it.bookKey }
         val sb = StringBuilder()
         grouped.forEach { (bookKey, list) ->
@@ -167,9 +182,9 @@ object NotesExport {
                 if (item.kind == AnnotationKind.BOOKMARK) {
                     val bookmarkText = item.label.ifBlank { item.chapter }.trim()
                     if (bookmarkText.isNotEmpty()) {
-                        sb.append("> [书签] ").append(bookmarkText).append("\n")
+                        sb.append("> [$bookmarkTag] ").append(bookmarkText).append("\n")
                     } else {
-                        sb.append("> [书签]\n")
+                        sb.append("> [$bookmarkTag]\n")
                     }
                 } else {
                     if (item.selectedText.isNotBlank()) {
@@ -262,6 +277,7 @@ object NotesExportSharer {
         successMessage: String,
         emptyMessage: String,
         failureMessage: String,
+        bookmarkLabel: String = "书签",
     ): Boolean {
         if (items.isEmpty()) {
             withContext(Dispatchers.Main) { toast(context, emptyMessage) }
@@ -273,7 +289,7 @@ object NotesExportSharer {
                 val content = when (format) {
                     NotesExportFormat.CSV -> NotesExport.toCsv(items, bookTitles, bookAuthors)
                     NotesExportFormat.JSON -> NotesExport.toJson(items, bookTitles, bookAuthors)
-                    NotesExportFormat.MARKDOWN -> NotesExport.toMarkdown(items, bookTitles)
+                    NotesExportFormat.MARKDOWN -> NotesExport.toMarkdown(items, bookTitles, bookmarkLabel)
                 }
                 val dir = File(context.cacheDir, "data-export").apply { mkdirs() }
                 val name = NotesExport.buildFileName(format.extension, bookTitleSlug)

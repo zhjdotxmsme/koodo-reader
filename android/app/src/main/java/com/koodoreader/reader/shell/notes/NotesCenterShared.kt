@@ -214,10 +214,16 @@ internal fun itemCopyText(item: NoteListItem): String {
     return sb.toString().ifBlank { item.displayText }
 }
 
+/** 标签展示文案：`"书评"` 系统标签本地化显示，存储值不变；普通标签原样。 */
+@Composable
+internal fun noteTagDisplayLabel(tag: String): String =
+    if (tag == BOOK_REVIEW_TAG) t("Book review") else tag
+
 internal fun notesToMarkdown(
     items: List<NoteListItem>,
     titles: Map<String, String>,
     bookTitle: String? = null,
+    reviewTagLabel: String = BOOK_REVIEW_TAG,
 ): String {
     val sb = StringBuilder()
     fun appendItems(list: List<NoteListItem>) {
@@ -235,7 +241,9 @@ internal fun notesToMarkdown(
             val meta = buildList {
                 if (item.chapter.isNotBlank()) add(item.chapter)
                 if (time.isNotEmpty()) add(time)
-                if (item.tags.isNotEmpty()) add(item.tags.joinToString(", "))
+                if (item.tags.isNotEmpty()) {
+                    add(item.tags.joinToString(", ") { if (it == BOOK_REVIEW_TAG) reviewTagLabel else it })
+                }
             }.joinToString(" · ")
             if (meta.isNotEmpty()) sb.append("— ").append(meta).append("\n\n")
         }
@@ -455,13 +463,19 @@ internal fun NoteTagEditSheet(
 
     fun addRaw(raw: String) {
         val clean = sanitizeTag(raw)
-        if (clean.isNotEmpty() && clean !in tags) tags = (tags + clean).distinct()
+        if (clean.isNotEmpty() && clean !in tags && clean != BOOK_REVIEW_TAG) {
+            tags = (tags + clean).distinct()
+        }
         input = ""
     }
 
     fun saveWithPending() {
         val pending = sanitizeTag(input)
-        val finalTags = if (pending.isEmpty()) tags else (tags + pending).distinct()
+        val finalTags = if (pending.isEmpty() || pending == BOOK_REVIEW_TAG) {
+            tags
+        } else {
+            (tags + pending).distinct()
+        }
         onSave(finalTags)
         onDismiss()
     }
@@ -494,15 +508,17 @@ internal fun NoteTagEditSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                             ) {
-                                Text(tag, fontSize = 14.sp, color = Reed.primary)
-                                Spacer(Modifier.width(6.dp))
-                                ReedIcon(
-                                    R.drawable.ic_r_close,
-                                    Modifier
-                                        .size(16.dp)
-                                        .clickable { tags = tags - tag },
-                                    Reed.primary,
-                                )
+                                Text(noteTagDisplayLabel(tag), fontSize = 14.sp, color = Reed.primary)
+                                if (tag != BOOK_REVIEW_TAG) {
+                                    Spacer(Modifier.width(6.dp))
+                                    ReedIcon(
+                                        R.drawable.ic_r_close,
+                                        Modifier
+                                            .size(16.dp)
+                                            .clickable { tags = tags - tag },
+                                        Reed.primary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -523,12 +539,12 @@ internal fun NoteTagEditSheet(
                 Spacer(Modifier.width(8.dp))
                 TextButton(
                     onClick = { addRaw(input) },
-                    enabled = sanitizeTag(input).isNotEmpty(),
+                    enabled = sanitizeTag(input).isNotEmpty() && sanitizeTag(input) != BOOK_REVIEW_TAG,
                 ) { Text(t("Add")) }
             }
 
             val candidates = suggestedTags.map { sanitizeTag(it) }
-                .filter { it.isNotEmpty() && it !in tags }
+                .filter { it.isNotEmpty() && it != BOOK_REVIEW_TAG && it !in tags }
                 .distinct()
             if (candidates.isNotEmpty()) {
                 Text(
@@ -585,8 +601,10 @@ internal fun NoteTagManageSheet(
     var mergeSource by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<String?>(null) }
 
+    // 系统保留标签「书评」不进入用户重命名/合并/删除列表（也不能作为合并或重命名目标）。
     val tagCounts = remember(allNotes) {
         allNotes.flatMap { NoteTags.parse(it.tag) }
+            .filter { it != BOOK_REVIEW_TAG }
             .groupingBy { it }
             .eachCount()
             .map { it.key to it.value }
@@ -606,7 +624,18 @@ internal fun NoteTagManageSheet(
                         if (bookKey != null && entity.bookKey != bookKey) continue
                         val current = NoteTags.parse(entity.tag)
                         if (predicate(current)) {
-                            updates.add(entity.copy(tag = NoteTags.serialize(transform(current))))
+                            val transformed = transform(current)
+                            // 系统标签保护：转换绝不能给普通行新增「书评」，也不能剥掉已有行的「书评」。
+                            val safeTags = transformed
+                                .filter { it != BOOK_REVIEW_TAG || BOOK_REVIEW_TAG in current }
+                                .let { next ->
+                                    if (BOOK_REVIEW_TAG in current && BOOK_REVIEW_TAG !in next) {
+                                        next + BOOK_REVIEW_TAG
+                                    } else {
+                                        next
+                                    }
+                                }
+                            updates.add(entity.copy(tag = NoteTags.serialize(safeTags)))
                         }
                     }
                     if (updates.isNotEmpty()) db.noteDao().upsertAll(updates)
@@ -741,7 +770,9 @@ internal fun NoteTagManageSheet(
                 TextButton(
                     onClick = {
                         val newName = sanitizeTag(draft)
-                        if (newName.isNotEmpty() && newName != oldTag) {
+                        if (newName.isNotEmpty() && newName != oldTag &&
+                            newName != BOOK_REVIEW_TAG && oldTag != BOOK_REVIEW_TAG
+                        ) {
                             applyTagTransform(
                                 predicate = { oldTag in it },
                                 transform = { list -> list.map { if (it == oldTag) newName else it }.distinct() },
@@ -749,7 +780,8 @@ internal fun NoteTagManageSheet(
                         }
                         renameTarget = null
                     },
-                    enabled = sanitizeTag(draft).isNotEmpty(),
+                    enabled = sanitizeTag(draft).isNotEmpty() &&
+                        sanitizeTag(draft) != BOOK_REVIEW_TAG && oldTag != BOOK_REVIEW_TAG,
                 ) { Text(t("Save")) }
             },
             dismissButton = {
@@ -802,7 +834,7 @@ internal fun NoteTagManageSheet(
                 TextButton(
                     onClick = {
                         val dest = selectedDest
-                        if (dest != null && dest != source) {
+                        if (dest != null && dest != source && dest != BOOK_REVIEW_TAG && source != BOOK_REVIEW_TAG) {
                             applyTagTransform(
                                 predicate = { source in it },
                                 transform = { list -> list.map { if (it == source) dest else it }.distinct() },
@@ -1196,7 +1228,7 @@ internal fun ReedenNoteCard(
                                 shape = RoundedCornerShape(6.dp),
                             ) {
                                 Text(
-                                    text = tag,
+                                    text = noteTagDisplayLabel(tag),
                                     fontSize = 12.sp,
                                     color = Reed.primary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

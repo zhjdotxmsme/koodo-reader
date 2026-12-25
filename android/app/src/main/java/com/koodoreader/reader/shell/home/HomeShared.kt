@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.koodoreader.core.data.entity.BookEntity
 import com.koodoreader.core.data.entity.WordEntity
+import com.koodoreader.feature.stats.IsoDay
 import com.koodoreader.feature.stats.ManualStatEntry
 import com.koodoreader.feature.stats.ReadingGoals
 import com.koodoreader.feature.stats.ReadingSession
@@ -48,6 +49,7 @@ import com.koodoreader.reader.shell.ShellDataHub
 import com.koodoreader.reader.shell.ShellTab
 import com.koodoreader.reader.shell.org.BookOrgSnapshot
 import com.koodoreader.reader.shell.stats.BadgeProgress
+import com.koodoreader.reader.shell.stats.effectiveSessionsForStats
 import com.koodoreader.reader.shell.t
 import com.koodoreader.reader.shell.ui.Reed
 import com.koodoreader.reader.shell.ui.ReedCover
@@ -55,8 +57,11 @@ import com.koodoreader.reader.shell.ui.ReedIcon
 import com.koodoreader.reader.shell.ui.ReedSheet
 import com.koodoreader.reader.shell.ui.ReedSheetHeader
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.floor
 
 /** Derived, real-only dataset shared by all Home cards for one composition pass. */
 internal class HomeData(
@@ -80,6 +85,7 @@ internal class HomeData(
     val finishedThisYear: List<BookEntity>,
     val finishedThisMonth: List<BookEntity>,
     val finishedAt: Map<String, Long> = emptyMap(),
+    val privateOrTrashedBookKeys: Set<String> = emptySet(),
 ) {
     val todayIso = HomeLogic.isoDayOf(todayEpochDay)
     val totalSeconds: Long = HomeLogic.totalSeconds(sessions, manualEntries)
@@ -112,6 +118,128 @@ internal class HomeData(
     fun todaySeconds(): Long = secondsByDay[todayEpochDay] ?: 0L
 
     fun todayWords(): Long = wordsByDay[todayEpochDay] ?: 0L
+}
+
+// ── Pure Home privacy & timer helpers (plain JVM) ───────────────────────────
+
+/**
+ * Sessions included in Home statistics aggregates. Always drops private and
+ * trashed books ([hiddenBookKeys]) and applies the shared minimum-duration rule
+ * used by the main stats screen, independently of shelf private visibility.
+ */
+internal fun filterHomeStatsSessions(
+    sessions: List<ReadingSession> = emptyList(),
+    hiddenBookKeys: Set<String> = emptySet(),
+    minSessionSeconds: Long = 0L,
+): List<ReadingSession> =
+    effectiveSessionsForStats(sessions.filter { it.bookKey !in hiddenBookKeys }, minSessionSeconds)
+
+/** Manual backfills included in Home statistics aggregates (hidden books dropped). */
+internal fun filterHomeStatsManual(
+    manual: List<ManualStatEntry> = emptyList(),
+    hiddenBookKeys: Set<String> = emptySet(),
+): List<ManualStatEntry> =
+    manual.filter { it.bookKey == null || it.bookKey !in hiddenBookKeys }
+
+/**
+ * Resolves the timer's selected book. Falls back to the most recent book ONLY
+ * when the user has never explicitly picked a book ([selectedBookKey] == null);
+ * a stale/missing explicit selection never silently records onto another book.
+ */
+internal fun resolveReadingTimerSelectedBook(
+    selectedBookKey: String? = null,
+    visibleBooksByKey: Map<String, BookEntity> = emptyMap(),
+    recentBooks: List<BookEntity> = emptyList(),
+): BookEntity? {
+    if (selectedBookKey == null) return recentBooks.firstOrNull()
+    return recentBooks.firstOrNull { it.key == selectedBookKey } ?: visibleBooksByKey[selectedBookKey]
+}
+
+/** Highlight pool for Home revisit: excludes private/trashed book keys outright. */
+internal fun homeQuoteReviewPool(
+    annotations: List<NoteListItem> = emptyList(),
+    visibleBookKeys: Set<String> = emptySet(),
+    excludedBookKeys: Set<String> = emptySet(),
+): List<NoteListItem> =
+    annotations.filter {
+        it.selectedText.isNotBlank() && it.bookKey in visibleBookKeys && it.bookKey !in excludedBookKeys
+    }
+
+/** Vocabulary card pool for Home: excludes words from private/trashed books. */
+internal fun homeWordCardPool(
+    words: List<WordEntity> = emptyList(),
+    visibleBookKeys: Set<String> = emptySet(),
+    excludedBookKeys: Set<String> = emptySet(),
+): List<WordEntity> =
+    words.filter {
+        !it.word.isNullOrBlank() &&
+            (it.bookKey == null || (it.bookKey in visibleBookKeys && it.bookKey !in excludedBookKeys))
+    }
+
+/**
+ * Splits an elapsed interval `[startMs, endMs)` across local civil day boundaries
+ * in [zone]. The returned ISO `YYYY-MM-DD` buckets contain only positive second
+ * counts and always sum strictly to `totalSeconds` (when positive).
+ *
+ * When [totalSeconds] is null, wall-clock seconds `(endMs - startMs) / 1000` are
+ * used; otherwise the supplied active elapsed total is apportioned across the
+ * days proportional to each day's share of the wall-clock window (largest
+ * remainder method), so paused gaps do not inflate any day and rounding never
+ * loses or creates a second.
+ */
+internal fun splitSecondsByDayBetween(
+    startMs: Long = 0L,
+    endMs: Long = 0L,
+    zone: TimeZone = TimeZone.getDefault(),
+    totalSeconds: Long? = null,
+): List<Pair<String, Long>> {
+    val targetTotal = (totalSeconds ?: ((endMs - startMs).coerceAtLeast(0L) / 1_000L)).coerceAtLeast(0L)
+    if (targetTotal <= 0L) return emptyList()
+
+    fun isoOf(ms: Long): String {
+        val iso = IsoDay.ofMillis(ms, zone.getOffset(ms) / 60_000)
+        return String.format(Locale.US, "%04d-%02d-%02d", iso.year, iso.month, iso.day)
+    }
+
+    if (endMs <= startMs) return listOf(isoOf(endMs) to targetTotal)
+
+    val daySegments = ArrayList<Pair<String, Long>>() // ISO day to wall-clock millis in window
+    var cursor = startMs
+    while (cursor < endMs) {
+        val cal = Calendar.getInstance(zone).apply { timeInMillis = cursor }
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH)
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        val nextMidnightCal = Calendar.getInstance(zone).apply {
+            clear()
+            set(y, m, d, 0, 0, 0)
+            add(Calendar.DAY_OF_MONTH, 1)
+        }
+        val nextMidnight = nextMidnightCal.timeInMillis
+        val segEnd = minOf(endMs, nextMidnight)
+        if (segEnd <= cursor) break
+        val label = String.format(Locale.US, "%04d-%02d-%02d", y, m + 1, d)
+        daySegments.add(label to (segEnd - cursor))
+        cursor = segEnd
+    }
+    if (daySegments.isEmpty()) return listOf(isoOf(startMs) to targetTotal)
+
+    val totalWindowMillis = daySegments.sumOf { it.second }.coerceAtLeast(1L)
+    val rawShares = daySegments.map { seg -> seg.second.toDouble() * targetTotal.toDouble() / totalWindowMillis }
+    val allocated = rawShares.map { floor(it).toLong() }.toMutableList()
+    var remaining = targetTotal - allocated.sum()
+    if (remaining > 0L) {
+        val byRemainder = rawShares.indices.sortedByDescending { rawShares[it] - allocated[it] }
+        var idx = 0
+        while (remaining > 0L) {
+            allocated[byRemainder[idx % byRemainder.size]] += 1L
+            remaining--
+            idx++
+        }
+    }
+    return daySegments.indices
+        .map { daySegments[it].first to allocated[it] }
+        .filter { it.second > 0L }
 }
 
 internal data class HomeActions(

@@ -83,7 +83,8 @@ fun main() {
     check("play starts the first sentence", session.play() && speaker.lastText() == "One.")
     check("play reports PLAYING", session.state == TtsPlaybackState.PLAYING)
     check("utterance completion advances the queue", session.onUtteranceDone() && session.index == 1)
-    check("pause stops the speaker and records a resume point", session.pause() && speaker.stopCount == 1)
+    val stopsBeforePause = speaker.stopCount
+    check("pause stops the speaker and records a resume point", session.pause() && speaker.stopCount == stopsBeforePause + 1)
     check("pause persisted the current sentence index", sink.lastIndex() == 1)
     check("resume re-speaks the same sentence", session.play() && speaker.spoken.size == 3)
     check(

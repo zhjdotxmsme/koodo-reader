@@ -360,18 +360,9 @@ fun BackupScreen(
         )
     }
 
-    // 自动同步（共享 SyncAutoController）命中的冲突：复用同一个弹窗。
-    val autoEvents by viewModel.syncAuto.events.collectAsStateWithLifecycle()
-    (autoEvents as? SyncAutoController.Event.Conflict)?.let { pending ->
-        SyncConflictDialog(
-            state = BackupUiState.Conflicts(
-                conflicts = pending.pending.plan.conflicts,
-                titles = pending.pending.titles,
-            ),
-            onConfirm = viewModel.syncAuto::resolveConflicts,
-            onCancel = viewModel.syncAuto::cancelConflictResolution,
-        )
-    }
+    // SyncAutoController 的 Event.Conflict 弹窗由壳层全局 SyncConflictHost 统一承接，
+    // 此处不再重复渲染（避免备份页同时叠两个弹窗；BackupViewModel 自身的 pendingPull
+    // 冲突仍走上面 BackupUiState.Conflicts）。
 }
 
 /**

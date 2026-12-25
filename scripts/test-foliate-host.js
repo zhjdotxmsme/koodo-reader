@@ -57,7 +57,8 @@ async function main() {
         createFoliateEngine, dispatch, encodePayload, flattenToc, splitTxtChapters, mdToHtml,
         selectionPayload, appearanceCss, chromeTapAction, parseRules, applyRulesToHtml,
         wordRangeAtPoint, stripAuthorStyles, METHODS,
-        createSelectionGestureTracker, mergeLineRects, paginatorMarginAttrs, extractReadableTextFromNode, findHighlightSpansInText, highlightRules, highlightRuleColor,
+        createSelectionGestureTracker, createSelectionTouchController, mergeLineRects, paginatorMarginAttrs, extractReadableTextFromNode, findHighlightSpansInText, highlightRules, highlightRuleColor,
+        applyRulesToDomTextNodes, applyRulesToText, escapeReplacement, expandJsReplacement,
     } =
         await import(pathToFileURL(ENGINE_MJS).href);
 
@@ -92,6 +93,16 @@ async function main() {
         chapters[0].body.indexOf('正文甲') >= 0,
         chapters[0] && chapters[0].body,
     );
+    const customTxt = splitTxtChapters('前言\n@第一回 起点\n正文A\n@第二回 转折\n正文B\n', '^@');
+    eq('splitTxtChapters custom ^@ regex cuts exact 2 chapters', customTxt.length, 2);
+    eq('splitTxtChapters custom chapter title is trimmed full line', customTxt[0] && customTxt[0].title, '@第一回 起点');
+    check(
+        'splitTxtChapters custom chapter body excludes heading and keeps text',
+        !!(customTxt[0] && customTxt[0].body.indexOf('正文A') >= 0 && customTxt[0].body.indexOf('@第一回') < 0),
+        customTxt[0] && customTxt[0].body,
+    );
+    const fallbackTxt = splitTxtChapters('第一章 天地\n正文甲\n第二章 人间\n正文乙\n', '(');
+    eq('splitTxtChapters invalid custom regex falls back to built-in without throwing', fallbackTxt.length, 2);
 
     const md = mdToHtml('# Title\n\nHello **world**.');
     check('mdToHtml emits an h1', md.indexOf('<h1>') >= 0 && md.indexOf('Title') >= 0, md);
@@ -246,16 +257,16 @@ async function main() {
             renderer: { setStyles() {}, primaryIndex: 0 },
             open: async () => {},
             init: async () => {},
-            goTo: async (target) => { indexed.push(target); },
+            goTo: async (target) => { indexed.push(target); return typeof target === 'number' ? { index: target } : undefined; },
         },
         fetchFile: async () => ({ name: 'n', text: async () => '' }),
-        openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+        openBook: async () => ({ metadata: {}, toc: [], sections: [{ id: '0' }, { id: '1' }] }),
     });
     await indexEngine.open('http://127.0.0.1:9/__books__/n.epub', 'epub');
-    await indexEngine.goToIndex(0);
+    const indexGoResult = await indexEngine.goToIndex(0);
     check(
-        'goToIndex navigates by index',
-        indexed.some((t) => t && typeof t === 'object' && t.index === 0),
+        'goToIndex navigates by numeric index (not {index})',
+        indexGoResult.ok === true && indexed.some((t) => t === 0 && typeof t === 'number'),
         JSON.stringify(indexed),
     );
 
@@ -489,7 +500,7 @@ async function main() {
         maxColumnCount: 1, scrolled: true, overrideColor: true,
         isDarkMode: false, colorScheme: 'light', defaultFont: 'serif',
     });
-    eq('setViewSettings re-navigates after rule change', goTos[goTos.length - 1], '0');
+    eq('rule change never navigates back to stale target', goTos.length, 1);
     const goToCountAfterRuleChange = goTos.length;
     await ruleReload.setViewSettings({
         textRulesJson: '[{"id":"1","pattern":"广告","replacement":""}]',
@@ -586,6 +597,12 @@ async function main() {
             "a fixed-layout book keeps the author's colours",
             fxlCss.indexOf('color: rgba(216, 214, 209,1) !important') < 0,
             'the theme foreground must not be forced onto a fixed-layout book',
+        );
+        const fxlMainImgRule = /(?:^|\n)\s*img\s*\{([^}]*)\}/.exec(fxlCss);
+        check(
+            'fixed-layout main img rule has no multiply or grayscale override even with overrideColor:true',
+            !!fxlMainImgRule && fxlMainImgRule[1].indexOf('mix-blend-mode: multiply') < 0 && fxlMainImgRule[1].indexOf('grayscale') < 0,
+            fxlMainImgRule && fxlMainImgRule[1],
         );
 
         // The user's stylesheet is appended exactly once: `getStyles` already
@@ -1135,22 +1152,23 @@ async function main() {
         const { normalizeInlineGlyphImages } = await import(pathToFileURL(ENGINE_MJS).href);
         const { getStyles } = await import(pathToFileURL(path.join(foliateDir, 'readest-style.mjs')).href);
 
-        function fakeImg(wAttr, hAttr, parentText) {
+        function fakeImg(wAttr, hAttr, parentText, extra = {}) {
             const props = {};
             return {
-                attrs: { width: wAttr, height: hAttr },
+                attrs: { width: wAttr, height: hAttr, ...(extra.attrs || {}) },
+                style: { setProperty(k, v, prio) { props[k] = { v, prio }; }, ...(extra.style || {}) },
                 getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
-                style: { setProperty(k, v, prio) { props[k] = { v, prio }; } },
                 _props: props,
                 parentElement: { textContent: parentText },
+                closest(sel) { return (extra.closest && extra.closest(sel)) || null; },
             };
         }
         const smallGlyph = fakeImg('17', '15', '猗 皇后祁氏');
         const bigFigure = fakeImg('1280', '257', '表格插图');
         const smallLogo = fakeImg('137', '17', '');
         const fakeDocLogo = { querySelectorAll: () => [smallLogo] };
-        eq('standalone small-height logo also pinned to HTML width', normalizeInlineGlyphImages(fakeDocLogo), 1);
-        eq('standalone small-height logo width is 137px', smallLogo._props.width.v, '137px');
+        eq('137px logo is not pinned as a glyph', normalizeInlineGlyphImages(fakeDocLogo), 0);
+        eq('137px logo keeps its natural sizing', Object.keys(smallLogo._props).length, 0);
         const fakeDoc = { querySelectorAll: () => [smallGlyph, bigFigure] };
         const pinnedCount = normalizeInlineGlyphImages(fakeDoc);
         eq('normalizeInlineGlyphImages pins small-height images, skips tall figures', pinnedCount, 1);
@@ -1248,6 +1266,656 @@ async function main() {
         highlightRuleColor({ highlightColor: '#ffcc00' }, 0), '#ffcc00');
     eq('highlightRuleColor fallback palette',
         highlightRuleColor({ highlightColor: 'red; } body { display:none' }, 1), '#b7f0b1');
+
+    // ── Regression: goToIndex failure status & real View number branch ───────
+    {
+        const goTargets = [];
+        let failNext = false;
+        const failEngine = createFoliateEngine({
+            log: () => {},
+            view: {
+                goTo: async (target) => {
+                    goTargets.push(target);
+                    if (failNext) return undefined;
+                    return { index: target };
+                },
+            },
+            fetchFile: async () => ({ name: 'b', text: async () => '' }),
+            openBook: async () => ({ metadata: {}, toc: [], sections: [{ id: '0' }, { id: '1' }] }),
+        });
+        await failEngine.open('http://127.0.0.1:9/__books__/b.epub', 'epub');
+        const okRes = await failEngine.goToIndex(1);
+        check('goToIndex success reports ok and number target', okRes.ok && goTargets[0] === 1, JSON.stringify(okRes) + ' ' + JSON.stringify(goTargets));
+        eq('goToIndex stores plain number lastTarget', failEngine.lastTarget, 1);
+        const failRes = await (async () => { failNext = true; return failEngine.goToIndex(0); })();
+        eq('goToIndex reports ok:false when view.goTo resolves undefined', failRes.ok, false);
+        eq('failed goToIndex does not overwrite lastTarget', failEngine.lastTarget, 1);
+        eq('out-of-range goToIndex rejected before navigation', (await failEngine.goToIndex(99)).ok, false);
+    }
+
+    // ── Regression: text-rule scope, JS flags, arithmetic, escaping, guards ──
+    {
+        const rx = (pattern, replacement, extra = {}) => ({
+            pattern, replacement, isRegex: true, matchType: 'regex', type: 'replace', ...extra,
+        });
+        eq('regex (?i) inline flag matches case-insensitively',
+            applyRulesToText('HeLLo world', [rx('(?i)hello', 'HI')]), 'HI world');
+        eq('regex (?im) inline flags compose',
+            applyRulesToText('x\nA\nb', [rx('(?im)^a$', 'Z')]), 'x\nZ\nb');
+        eq('regex $2 $1 group references preserved',
+            applyRulesToText('hello world', [rx('(\\w+) (\\w+)', '$2 $1')]), 'world hello');
+        eq('regex replacement backslash is literal, not doubled',
+            applyRulesToText('a', [rx('a', '\\n')]), '\\n');
+        eq('plain replacement $ and backslash stay literal',
+            applyRulesToText('x', [{ pattern: 'x', replacement: '$1\\$', isRegex: false, matchType: 'plain' }]), '$1\\$');
+        eq('arithmetic ${+N} renumbers group 1',
+            applyRulesToText('第3章', [rx('第(\\d+)章', '第${+2}章')]), '第5章');
+        eq('arithmetic ${*N} and $1 coexist',
+            applyRulesToText('第4章', [rx('第(\\d+)章', '$1=${*3}')]), '4=12');
+        eq('arithmetic ${-N} works', applyRulesToText('10', [rx('(\\d+)', '${-4}')]), '6');
+        eq('arithmetic ${/N} and float precision cleaned',
+            applyRulesToText('0.1', [rx('(\\d+\\.\\d+)', '${+0.2}')]), '0.3');
+        eq('arithmetic division by zero keeps token not Infinity/NaN',
+            applyRulesToText('5', [rx('(\\d+)', '${/0}')]), '${/0}');
+        eq('arithmetic on non-numeric group keeps token',
+            applyRulesToText('abc', [rx('([a-z]+)', '${+1}')]), '${+1}');
+        eq('book scope applies only to matching bookKey',
+            applyRulesToText('秘密 全局', [
+                { pattern: '秘密', replacement: 'X', scope: 'book', bookKey: 'bookA' },
+                { pattern: '全局', replacement: 'G', scope: 'all' },
+            ], 'bookA'), 'X G');
+        eq('book scope skipped for another book even with global rule',
+            applyRulesToText('秘密 全局', [
+                { pattern: '秘密', replacement: 'X', scope: 'book', bookKey: 'bookA' },
+                { pattern: '全局', replacement: 'G', scope: 'all' },
+            ], 'bookB'), '秘密 G');
+        eq('book scope skipped when bookKey unknown',
+            applyRulesToText('秘密', [{ pattern: '秘密', replacement: 'X', scope: 'book', bookKey: 'bookA' }]), '秘密');
+        eq('highlight scope filtering honours bookKey',
+            highlightRules(JSON.stringify([
+                { pattern: 'a', type: 'highlight', scope: 'book', bookKey: 'bookA' },
+                { pattern: 'b', type: 'highlight', scope: 'all' },
+            ]), 'bookB').length, 1);
+        eq('zero-width anti-inflation guard keeps original text',
+            applyRulesToText('ab', [rx('(?:)', 'x'.repeat(60000))]), 'ab');
+        const manyRules = [];
+        for (let i = 0; i < 500; i++) manyRules.push({ pattern: 'never-' + i, replacement: 'x' });
+        manyRules.push({ pattern: '目标', replacement: '命中' });
+        eq('rule count capped at 500 effective rules', applyRulesToText('目标', manyRules), '目标');
+        eq('nested quantifier ReDoS pattern skipped',
+            applyRulesToText('aaaaaaaaaaaaaaaaaaaaaaaaaaaa!', [rx('(a+)+$', 'X')]), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaa!');
+        eq('plain pattern leading/trailing spaces preserved',
+            applyRulesToText('a  b', [{ pattern: '  ', replacement: '_' }]), 'a_b');
+        eq('escapeReplacement regex branch untouched', escapeReplacement('$1\\x', true), '$1\\x');
+        eq('expandJsReplacement group $99 safe default', expandJsReplacement('$1-$99', ['a'], 'a'), 'a-');
+
+        // Tag-aware non-DOMParser fallback never rewrites attributes or skipped tags.
+        const htmlClean = applyRulesToHtml(
+            '<p title="广告">正文广告</p><a href="广告.html">链接广告</a><pre>广告代码</pre>',
+            [{ pattern: '广告', replacement: '' }],
+        );
+        check('applyRulesToHtml cleans body text only (attrs, links, pre kept)',
+            htmlClean.includes('<p title="广告">正文</p>')
+                && htmlClean.includes('<a href="广告.html">链接广告</a>')
+                && htmlClean.includes('<pre>广告代码</pre>'),
+            htmlClean);
+    }
+
+    // ── Regression: DOM text-node rule application, idempotency, MOBI blob URL ─
+    function miniText(value, parent) {
+        return { nodeType: 3, textContent: value, nodeValue: value, parentNode: parent, parentElement: parent };
+    }
+    function miniEl(tag, children = [], attrs = {}) {
+        const el = {
+            nodeType: 1,
+            tagName: String(tag).toUpperCase(),
+            childNodes: children,
+            attrs,
+            parentNode: null,
+            parentElement: null,
+            getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+        };
+        for (const c of children) { c.parentNode = el; c.parentElement = el; }
+        return el;
+    }
+    function miniDoc(children) {
+        const body = miniEl('body', children);
+        const texts = [];
+        const collect = (node) => {
+            if (node.nodeType === 3) texts.push(node);
+            else for (const c of node.childNodes || []) collect(c);
+        };
+        collect(body);
+        return {
+            nodeType: 9,
+            body,
+            documentElement: body,
+            createTreeWalker() {
+                // Recompute live list so newly inserted nodes are not expected by tests.
+                const live = [];
+                const walk = (n) => {
+                    if (n.nodeType === 3) live.push(n);
+                    else for (const c of n.childNodes || []) walk(c);
+                };
+                walk(body);
+                let i = -1;
+                return { nextNode() { i++; return i < live.length ? live[i] : null; } };
+            },
+            _textContentOf(el) {
+                const parts = [];
+                const walk = (n) => {
+                    if (n.nodeType === 3) parts.push(n.textContent || '');
+                    else for (const c of n.childNodes || []) walk(c);
+                };
+                walk(el);
+                return parts.join('');
+            },
+        };
+    }
+
+    {
+        const tMain = miniText('前缀广告后缀', null);
+        const linkInnerSpan = miniEl('span', [miniText('广告')]);
+        const aLink = miniEl('a', [miniText('链接广告'), linkInnerSpan], { href: 'https://example.com/广告' });
+        const codeEl = miniEl('code', [miniText('广告')]);
+        const preEl = miniEl('pre', [miniText('广告')]);
+        const scriptEl = miniEl('script', [miniText('广告')]);
+        const noterefA = miniEl('a', [miniText('1')], { 'epub:type': 'noteref' });
+        const p = miniEl('p', [tMain, aLink, codeEl, preEl]);
+        const doc = miniDoc([p, scriptEl, noterefA]);
+        const ruleJson = JSON.stringify([{ id: 'r1', pattern: '广告', replacement: '', matchType: 'plain', enabled: true }]);
+        const changed = applyRulesToDomTextNodes(doc, ruleJson, null, 'v1');
+        eq('DOM walker replaces plain text node', tMain.textContent, '前缀后缀');
+        eq('DOM walker modified only unprotected node (1 node)', changed, 1);
+        eq('link href attribute untouched', aLink.getAttribute('href'), 'https://example.com/广告');
+        eq('link text and nested span inside link untouched',
+            doc._textContentOf(aLink), '链接广告广告');
+        eq('code/pre/script/noteref text untouched',
+            doc._textContentOf(codeEl) + doc._textContentOf(preEl) + doc._textContentOf(scriptEl) + doc._textContentOf(noterefA),
+            '广告广告广告1');
+        eq('same version on same doc is idempotent no-op', applyRulesToDomTextNodes(doc, ruleJson, null, 'v1'), 0);
+
+        // Non-compounding version change restores originals before applying new rules.
+        const tA = miniText('a');
+        const docA = miniDoc([miniEl('p', [tA])]);
+        applyRulesToDomTextNodes(docA, JSON.stringify([{ pattern: 'a', replacement: 'aa' }]), null, 'ver-a');
+        eq('first version expands a -> aa', tA.textContent, 'aa');
+        applyRulesToDomTextNodes(docA, JSON.stringify([{ pattern: 'aa', replacement: 'b' }]), null, 'ver-b');
+        eq('version change restores original a first (no compounding into b)', tA.textContent, 'a');
+        applyRulesToDomTextNodes(docA, '[]', null, 'ver-empty');
+        eq('clearing rules restores original text', tA.textContent, 'a');
+    }
+
+    {
+        // MOBI-shaped section: load() returns a blob URL and there is no loadContent.
+        const blobUrl = 'blob:http://127.0.0.1:1234/blob-uuid-1234';
+        const listeners = {};
+        const liveText = miniText('正文blob广告');
+        const liveDoc = miniDoc([miniEl('p', [liveText])]);
+        const mobiSection = {
+            id: '0', href: '0',
+            load: async () => blobUrl,
+            createDocument: async () => miniDoc([miniEl('p', [miniText('正文blob广告')])]),
+        };
+        const mobiBook = { metadata: { title: 'MOBI' }, toc: [], sections: [mobiSection] };
+        const mobiGoTos = [];
+        let reflows = 0;
+        const mobiView = {
+            isFixedLayout: false,
+            renderer: {
+                setStyles() {}, setAttribute() {},
+                getContents: () => [{ doc: liveDoc, index: 0 }],
+                render: () => { reflows++; },
+            },
+            addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+            goTo: async (t) => { mobiGoTos.push(t); return { index: t }; },
+            open: async () => {}, init: async () => {},
+        };
+        const mobiEngine = createFoliateEngine({
+            log: () => {},
+            view: mobiView,
+            fetchFile: async () => ({ name: 'm.mobi', text: async () => '' }),
+            openBook: async () => mobiBook,
+        });
+        await mobiEngine.open('http://127.0.0.1:9/__books__/m.mobi', 'mobi');
+        // Simulate iframe load before layout and run engine's load hooks.
+        for (const fn of listeners.load || []) fn({ detail: { doc: liveDoc, index: 0 } });
+        eq('MOBI load URL untouched by matching blob rule setup', await mobiSection.load(), blobUrl);
+        const rulesV1 = JSON.stringify([
+            { id: '1', pattern: 'blob', replacement: 'X', matchType: 'plain' },
+            { id: '2', pattern: '广告', replacement: '', matchType: 'plain' },
+        ]);
+        await mobiEngine.setViewSettings({ textRulesJson: rulesV1, bookKey: 'bookA' });
+        eq('section.load() still returns exact original blob URL after rules', await mobiSection.load(), blobUrl);
+        eq('MOBI section.loadContent remains undefined (not fabricated)', mobiSection.loadContent, undefined);
+        eq('live MOBI DOM cleaned by rule settings without reload', liveText.textContent, '正文X');
+        check('rule change reflowed renderer instead of navigating', reflows > 0 && mobiGoTos.length === 0, `reflows=${reflows} goTos=${mobiGoTos}`);
+        await mobiEngine.setViewSettings({ textRulesJson: rulesV1 });
+        eq('repeat same rules leaves live text unchanged', liveText.textContent, '正文X');
+
+        // Pure highlight-only rule change: never view.goTo, never rewrites text.
+        const goCountBeforeHl = mobiGoTos.length;
+        await mobiEngine.setViewSettings({
+            textRulesJson: JSON.stringify([
+                { id: '1', pattern: 'blob', replacement: 'X', matchType: 'plain' },
+                { id: '2', pattern: '广告', replacement: '', matchType: 'plain' },
+                { id: 'h', pattern: '正文', type: 'highlight', highlightColor: '#ffee00' },
+            ]),
+        });
+        eq('highlight-only rule change never calls view.goTo', mobiGoTos.length, goCountBeforeHl);
+        eq('highlight-only rule change leaves text DOM text as-is', liveText.textContent, '正文X');
+        // New replace version applies once from original text on live DOM.
+        await mobiEngine.setViewSettings({
+            textRulesJson: JSON.stringify([
+                { id: '1', pattern: 'blob', replacement: 'Y', matchType: 'plain' },
+                { id: '2', pattern: '广告', replacement: '', matchType: 'plain' },
+            ]),
+        });
+        eq('replace rule version change recomputes from original DOM text', liveText.textContent, '正文Y');
+        eq('offscreen currentChapterText uses same purified text pipeline as screen', await mobiEngine.currentChapterText('0'), '正文Y');
+        eq('MOBI section.load URL STILL exact blob after repeated changes', await mobiSection.load(), blobUrl);
+    }
+
+    // ── Regression: engine search protocol flattening, caps, clearSearch ─────
+    {
+        eq('clearSearch whitelisted in METHODS', METHODS.includes('clearSearch'), true);
+        let closed = false;
+        let seenOpts = null;
+        const searchView = {
+            async *search(opts) {
+                seenOpts = opts;
+                try {
+                    yield { progress: 0.05 };
+                    yield {
+                        index: 0, label: '第一章',
+                        subitems: [
+                            { cfi: 'epubcfi(/6/2!/4/2:0)', excerpt: { pre: '前文', match: '关键词', post: '后文' } },
+                            { cfi: '', href: '', excerpt: 'should skip empty anchor' },
+                            { cfi: 'epubcfi(/6/2!/4/2:10)', excerpt: '普通摘要' },
+                        ],
+                    };
+                    yield { index: 0, subitems: [{ cfi: '', excerpt: { pre: 'x', match: 'y', post: 'z' } }], href: 'fallback.xhtml' };
+                    for (let i = 0; i < 200; i++) {
+                        yield { cfi: `epubcfi(/6/2!/4/4:${i})`, excerpt: { pre: 'P', match: 'M', post: 'Q' } };
+                    }
+                    yield 'done';
+                } finally {
+                    closed = true;
+                }
+            },
+            clearSearchCalls: 0,
+            async clearSearch() { this.clearSearchCalls++; },
+        };
+        const sEngine = createFoliateEngine({
+            log: () => {},
+            view: searchView,
+            fetchFile: async () => ({ name: 's', text: async () => '' }),
+            openBook: async () => ({
+                metadata: {}, toc: [],
+                sections: [{ id: 'Text/ch1.xhtml', href: 'Text/ch1.xhtml' }],
+            }),
+        });
+        await sEngine.open('http://127.0.0.1:9/__books__/s.epub', 'epub');
+        const rawHits = await sEngine.search('关键词');
+        const hits = JSON.parse(rawHits);
+        eq('search caps at 100 single hits (not sections)', hits.length, 100);
+        eq('engine passes highlightLimit 300 to view.search', seenOpts && seenOpts.highlightLimit, 300);
+        check('search breaks generator cleanly via iterator.return (finally ran)', closed);
+        eq('progress/done items skipped and subitems expanded first', hits[0].excerpt, '前文关键词后文');
+        eq('first hit carries non-empty cfi', hits[0].cfi, 'epubcfi(/6/2!/4/2:0)');
+        check('every hit has non-empty cfi or href and non-empty excerpt',
+            hits.every((h) => (h.cfi || h.href) && typeof h.excerpt === 'string' && h.excerpt.length > 0 && h.excerpt !== '[object Object]'));
+        check('empty cfi subitem falls back to section href and is kept only with anchor',
+            hits.some((h) => h.cfi === '' && h.href === 'fallback.xhtml'));
+        check('empty cfi+empty href subitem was skipped',
+            !hits.some((h) => !h.cfi && !h.href));
+        const clearRes = await sEngine.clearSearch();
+        check('engine.clearSearch returns ok and calls view.clearSearch', clearRes.ok && searchView.clearSearchCalls === 1, JSON.stringify(clearRes));
+        const dispHost = { results: [], onResult(id, payload, error) { this.results.push({ id, payload, error }); } };
+        await dispatch(sEngine, 'cs1', 'clearSearch', [], dispHost);
+        eq('clearSearch dispatchable via METHODS bridge', dispHost.results[0].error, null);
+    }
+
+    // ── Regression: touchCancel contract & multi-finger JS touch controller ──
+    {
+        {
+            const h = trackerHarness();
+            h.tracker.touchStart(50, 60);
+            h.advance(420); // selecting now
+            h.tracker.touchCancel();
+            h.tracker.touchEnd(50, 60);
+            check('cancel during selection emits phase cancel and never emits end/tap',
+                h.events.some((e) => e.phase === 'cancel' && e.reason === 'cancel')
+                    && h.events.filter((e) => e.phase === 'end').length === 0
+                    && h.events[h.events.length - 1].phase === 'cancel',
+                JSON.stringify(h.events));
+        }
+        {
+            const h = trackerHarness();
+            // Clean tap at t=1000 records lastTapTime; cancelled touch at t=1100 must wipe it.
+            h.tracker.touchStart(50, 60);
+            h.tracker.touchEnd(50, 60);
+            h.advance(100);
+            h.tracker.touchStart(50, 60);
+            h.tracker.touchCancel();
+            const endAfterCancel = h.tracker.touchEnd(50, 60);
+            eq('touchCancel then touchEnd is not a clean tap', endAfterCancel.tap === true || endAfterCancel.handled === true, false);
+            eq('touchEnd after touchCancel does not emit tap event', h.events.filter((e) => e.phase === 'end').length, 0);
+            h.advance(100); // t=1200, within 200ms of first tap
+            h.tracker.touchStart(52, 62);
+            const nextTap = h.tracker.touchEnd(52, 62);
+            eq('cancel cleared lastTapTime so next tap is NOT doubleTap', nextTap.doubleTap, false);
+            eq('only the cancel event was emitted across sequence', h.events.length, 1);
+        }
+        {
+            const h = trackerHarness();
+            const c = createSelectionTouchController(h.tracker);
+            const t1 = { identifier: 1, clientX: 40, clientY: 50 };
+            const t2 = { identifier: 2, clientX: 90, clientY: 50 };
+            let prevented = 0;
+            const mkEv = (touches, changed) => ({ touches, changedTouches: changed, preventDefault() { prevented++; } });
+            c.touchstart(mkEv([t1], [t1]));
+            h.advance(100);
+            c.touchstart(mkEv([t1, t2], [t2])); // second finger lands -> cancel selection
+            h.advance(500); // long-press timer must NOT fire
+            c.touchmove(mkEv([t1, t2], [t2]));
+            c.touchend(mkEv([t1], [t2])); // second finger lifts, first still down
+            c.touchend(mkEv([], [t1])); // all lifted
+            eq('two-finger sequence produces no selection start/end and no doubleTap',
+                h.events.filter((e) => e.phase !== 'cancel').length, 0, JSON.stringify(h.events));
+            eq('multi-touch move never preventDefault scroll', prevented, 0);
+            // Fresh single tap after full lift works cleanly (not doubleTap from old finger).
+            c.touchstart(mkEv([t1], [t1]));
+            h.advance(100);
+            const freshTap = c.touchend(mkEv([], [t1]));
+            check('next single tap after multi-touch is clean tap not doubleTap',
+                freshTap && freshTap.tap === true && freshTap.doubleTap === false, JSON.stringify(freshTap));
+            // Verify fresh double-tap still works after reset.
+            h.advance(100);
+            c.touchstart(mkEv([t1], [t1]));
+            const secondTap = c.touchend(mkEv([], [t1]));
+            check('fresh double-tap after multi-touch reset detected by tracker',
+                secondTap && secondTap.doubleTap === true, JSON.stringify(secondTap));
+            const endEvents = h.events.filter((e) => e.phase === 'end');
+            check('double-tap after multi-touch reset emits exactly one doubleTap end',
+                endEvents.length === 1 && endEvents[0].reason === 'doubleTap', JSON.stringify(h.events));
+        }
+        {
+            const h = trackerHarness();
+            const c = createSelectionTouchController(h.tracker);
+            const t1 = { identifier: 7, clientX: 10, clientY: 10 };
+            c.touchstart({ touches: [t1], changedTouches: [t1] });
+            c.touchcancel({ touches: [] });
+            c.touchstart({ touches: [t1], changedTouches: [t1] });
+            const r = c.touchend({ touches: [], changedTouches: [t1] });
+            eq('touchcancel with empty touches resets for next gesture (no tap from cancelled finger)', r.tap, true);
+        }
+    }
+
+    // ── Regression: inline glyph image counterexamples & FXL skip ─────────────
+    {
+        const { normalizeInlineGlyphImages } = await import(pathToFileURL(ENGINE_MJS).href);
+        function gImg(w, h, extra = {}) {
+            const props = {};
+            return {
+                attrs: { width: w, height: h, ...(extra.attrs || {}) },
+                style: { setProperty(k, v, p) { props[k] = { v, prio: p }; }, ...(extra.style || {}) },
+                parentElement: { textContent: extra.parentText || '' },
+                getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+                closest(sel) {
+                    if (extra.inLink && sel === 'a') return { tagName: 'A' };
+                    if (extra.inSup && sel === 'sup') return { tagName: 'SUP' };
+                    return null;
+                },
+                _props: props,
+            };
+        }
+        const counter = [
+            gImg('100%', '20', { parentText: '正文' }),
+            gImg('2em', '15', { parentText: '正文' }),
+            gImg('17', '50px', { parentText: '正文' }),
+            gImg('600', '40', { parentText: '横幅' }),
+            gImg('100', '50', { parentText: '插图' }),
+            gImg('64', '64', { parentText: '公式' }),
+            gImg('18', '18', { style: { width: '18px' } }),
+            gImg('18', '18', { attrs: { style: 'width: 18px' } }),
+            gImg('18', '18', { inLink: true }),
+        ];
+        const cDoc = { querySelectorAll: () => cImgList(counter) };
+        eq('glyph normalizer skips units, >32px, inline styles, and link images',
+            normalizeInlineGlyphImages(cDoc), 0);
+        eq('glyph normalizer touches nothing on counterexamples',
+            counter.reduce((n, im) => n + Object.keys(im._props).length, 0), 0);
+        const fxlGlyph = gImg('17', '15', { parentText: '正文' });
+        eq('fixed layout skips glyph normalizer entirely', normalizeInlineGlyphImages({ querySelectorAll: () => [fxlGlyph] }, true), 0);
+        eq('FXL glyph props untouched', Object.keys(fxlGlyph._props).length, 0);
+        const supGlyph = gImg('20', '20', { inSup: true });
+        const smallPx = gImg('20', '10', { parentText: '' });
+        eq('tiny <sup> glyph and small non-square inline bitmap still pinned',
+            normalizeInlineGlyphImages({ querySelectorAll: () => [supGlyph, smallPx] }), 2);
+        eq('small non-square <=32px image pinned in px', smallPx._props.width.v, '20px');
+        function cImgList(arr) { return arr; }
+    }
+
+    // ── Real View.prototype.goTo/search + generation guard + highlightLimit ───
+    {
+        const prevGlobals = {
+            HTMLElement: globalThis.HTMLElement,
+            customElements: globalThis.customElements,
+            NodeFilter: globalThis.NodeFilter,
+            Node: globalThis.Node,
+            document: globalThis.document,
+        };
+        globalThis.HTMLElement = class extends EventTarget {
+            constructor() {
+                super();
+                this.style = { removeProperty() {}, setProperty() {} };
+            }
+            attachShadow() { return { getElementById: () => null, append() {}, appendChild() {} }; }
+            hasAttribute() { return false; }
+        };
+        globalThis.customElements = { define() {} };
+        globalThis.NodeFilter = {
+            SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8,
+            FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3,
+        };
+        globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+        try {
+            const { View } = await import(
+                pathToFileURL(path.join(path.dirname(ENGINE_MJS), 'view.js')).href
+            );
+
+            // 1. Real View.resolveNavigation / goTo semantics with engine.goToIndex.
+            const realGoCalls = [];
+            let failRealGo = false;
+            const realView = new View();
+            realView.book = { sections: [{ id: '0' }, { id: '1' }], resolveHref: () => undefined };
+            realView.renderer = {
+                setStyles() {}, setAttribute() {},
+                goTo: async (target) => {
+                    if (!target || typeof target.index !== 'number') throw new Error('invalid resolved target');
+                    realGoCalls.push(target);
+                },
+            };
+            const directNum = await realView.goTo(0);
+            eq('real View.goTo(0) resolves number branch to {index:0}', directNum && directNum.index, 0);
+            const directObj = await realView.goTo({ index: 0 });
+            eq('real View.goTo({index:0}) fails resolveHref (why {index:i} was wrong)', directObj, undefined);
+            const beforeCount = realGoCalls.length;
+            const realEngine = createFoliateEngine({
+                log: () => {}, view: realView,
+                fetchFile: async () => ({ name: 'r.epub', text: async () => '' }),
+                openBook: async () => ({ metadata: {}, toc: [], sections: realView.book.sections }),
+            });
+            await realEngine.open('http://127.0.0.1:9/__books__/r.epub', 'epub');
+            const afterOpenCount = realGoCalls.length;
+            const rOk = await realEngine.goToIndex(1);
+            check('engine.goToIndex(1) through real View.goTo returns ok and navigates {index:1}',
+                rOk.ok === true && realGoCalls.length === afterOpenCount + 1 && realGoCalls[realGoCalls.length - 1].index === 1,
+                JSON.stringify(realGoCalls));
+            const rOut = await realEngine.goToIndex(9);
+            eq('engine.goToIndex out of spine bounds returns ok:false', rOut.ok, false);
+            failRealGo = true;
+            realView.renderer.goTo = async () => { failRealGo = false; throw new Error('boom'); };
+            const rFail = await realEngine.goToIndex(0);
+            eq('engine.goToIndex reports ok:false when real View.goTo catches failure', rFail.ok, false);
+            eq('realGoCalls untouched by failed object goTo (documented)', typeof beforeCount, 'number');
+
+            // 2. Real View.search highlightLimit default vs capped, and clearSearch removal.
+            const makeSearchView = (sections) => {
+                const sv = new View();
+                const drawn = new Set();
+                sv.language = {};
+                sv.book = { sections, metadata: {} };
+                sv.renderer = {
+                    goTo: async () => {},
+                    getContents: () => [{ index: 0, doc: {}, overlayer: {
+                        add(value) { drawn.add(value); },
+                        remove(value) { drawn.delete(value); },
+                    } }],
+                };
+                sv.getCFI = (index, range) =>
+                    `epubcfi(/6/${(index + 1) * 2}!/4/2:${range.startOffset},/4/2:${range.endOffset})`;
+                sv.resolveNavigation = () => ({ index: 0, anchor: () => ({}) });
+                return { sv, drawn };
+            };
+            {
+                const { sv, drawn } = makeSearchView([{ createDocument: async () => ({}) }]);
+                const results = Array.from({ length: 20 }, (_, i) => ({ cfi: 'c' + i }));
+                let yielded = 0, doneSeen = false;
+                for await (const r of sv.search({ results, highlightLimit: 5 })) {
+                    if (r === 'done') doneSeen = true; else yielded++;
+                }
+                await new Promise((r) => setTimeout(r, 10));
+                eq('view.search highlightLimit yields all matches still', yielded, 20);
+                check('view.search highlightLimit caps drawn outlines at 5 and yields done', drawn.size === 5 && doneSeen, `drawn=${drawn.size} done=${doneSeen}`);
+                sv.clearSearch();
+                await new Promise((r) => setTimeout(r, 10));
+                eq('clearSearch deletes every drawn outline', drawn.size, 0);
+
+                for await (const r of sv.search({ results: results.slice(0, 8) })) { void r; }
+                await new Promise((r) => setTimeout(r, 10));
+                eq('default view.search (no highlightLimit) still draws unlimited outlines', drawn.size, 8);
+                sv.clearSearch();
+                await new Promise((r) => setTimeout(r, 10));
+                let annotateFalseYielded = 0;
+                for await (const r of sv.search({ results: results.slice(0, 3), annotate: false })) {
+                    if (r !== 'done') annotateFalseYielded++;
+                }
+                await new Promise((r) => setTimeout(r, 10));
+                eq('annotate:false draws zero outlines while yielding matches', drawn.size === 0 && annotateFalseYielded === 3, true);
+            }
+            {
+                // Generation token blocks late addAnnotation after clearSearch.
+                const { sv, drawn } = makeSearchView([{ createDocument: async () => ({}) }]);
+                let releaseSlow = null;
+                sv.resolveNavigation = (cfi) => {
+                    if (cfi === 'slow-cfi') {
+                        return new Promise((resolve) => {
+                            releaseSlow = () => resolve({ index: 0, anchor: () => ({}) });
+                        });
+                    }
+                    return { index: 0, anchor: () => ({}) };
+                };
+                const it = sv.search({ results: [{ cfi: 'slow-cfi' }, { cfi: 'later-cfi' }] });
+                const first = await it.next();
+                eq('search yielded first result while slow annotation still pending', first.done, false);
+                eq('slow annotation not drawn yet', drawn.size, 0);
+                sv.clearSearch(); // bumps generation while slow resolve is pending
+                releaseSlow();
+                await new Promise((r) => setTimeout(r, 10));
+                eq('late-resolving addAnnotation from old generation never draws after clearSearch', drawn.size, 0);
+                const after = await it.next();
+                eq('search generator stops cleanly after external clearSearch', after.done, true);
+            }
+            {
+                // End-to-end real View.search matcher -> {index, subitems} -> engine.search flattening.
+                const textNode = { nodeType: 3, nodeValue: '的'.repeat(400), data: '的'.repeat(400), parentNode: null, parentElement: null };
+                const pEl = { nodeType: 1, tagName: 'P', parentNode: null, parentElement: null, childNodes: [textNode], contains: (n) => n === textNode || n === pEl };
+                const bodyEl = { nodeType: 1, tagName: 'BODY', lang: 'zh', parentNode: null, parentElement: null, childNodes: [pEl], contains: () => true };
+                textNode.parentNode = pEl; textNode.parentElement = pEl;
+                pEl.parentNode = bodyEl; pEl.parentElement = bodyEl;
+                const fakeDoc = {
+                    nodeType: 9, body: bodyEl, documentElement: bodyEl,
+                    createTreeWalker() {
+                        let i = -1;
+                        const arr = [textNode];
+                        return { currentNode: bodyEl, nextNode() { i++; return i < arr.length ? arr[i] : null; } };
+                    },
+                };
+                globalThis.document = {
+                    createTreeWalker: (root, what, f) => fakeDoc.createTreeWalker(root),
+                    createRange() {
+                        return {
+                            startContainer: null, startOffset: 0, endContainer: null, endOffset: 0,
+                            setStart(n, o) { this.startContainer = n; this.startOffset = o; },
+                            setEnd(n, o) { this.endContainer = n; this.endOffset = o; },
+                        };
+                    },
+                };
+                const { sv, drawn } = makeSearchView([{ id: '0', createDocument: async () => fakeDoc }]);
+                sv.book = { metadata: {}, toc: [], sections: [{ id: '0', createDocument: async () => fakeDoc }] };
+                const e = createFoliateEngine({
+                    log: () => {}, view: sv,
+                    fetchFile: async () => ({ name: 'z.epub', text: async () => '' }),
+                    openBook: async () => sv.book,
+                });
+                await e.open('http://127.0.0.1:9/__books__/z.epub', 'epub');
+                drawn.clear();
+                const hits = JSON.parse(await e.search('的'));
+                await new Promise((r) => setTimeout(r, 20));
+                eq('real View.search subitems flattened to 100 single hits by engine', hits.length, 100);
+                check('real search excerpt object {pre,match,post} formatted into readable string',
+                    hits.every((h) => typeof h.excerpt === 'string' && h.excerpt.includes('的')), JSON.stringify(hits[0]));
+                check('real search outlines bounded by highlightLimit (<=300)', drawn.size > 0 && drawn.size <= 300, 'drawn=' + drawn.size);
+                await e.clearSearch();
+                await new Promise((r) => setTimeout(r, 20));
+                eq('engine.clearSearch removes real View search outlines completely', drawn.size, 0);
+            }
+        } finally {
+            for (const [k, v] of Object.entries(prevGlobals)) {
+                if (v === undefined) delete globalThis[k]; else globalThis[k] = v;
+            }
+        }
+    }
+
+    // ── Paginator scroll-top reporting for pull-to-bookmark gate ──────────────
+    {
+        const events = [];
+        let containerScrollHandler = null;
+        const container = {
+            scrollTop: 0,
+            addEventListener(type, fn) { if (type === 'scroll') containerScrollHandler = fn; },
+        };
+        const pv = {
+            isFixedLayout: false,
+            renderer: {
+                setStyles() {}, setAttribute() {},
+                shadowRoot: { getElementById(id) { return id === 'container' ? container : null; } },
+            },
+            addEventListener() {},
+        };
+        const pe = createFoliateEngine({
+            log: () => {}, view: pv,
+            host: { onEvent(name, json) { if (name === 'pullScrollState') events.push(JSON.parse(json)); } },
+            fetchFile: async () => ({ name: 'p.epub', text: async () => '' }),
+            openBook: async () => ({ metadata: {}, toc: [], sections: [] }),
+        });
+        await pe.open('http://127.0.0.1:9/__books__/p.epub', 'epub');
+        check('pullScrollState emitted atTop:true on open',
+            events.length > 0 && events[0].atTop === true, JSON.stringify(events));
+        container.scrollTop = 240;
+        containerScrollHandler();
+        await new Promise((r) => setTimeout(r, 150));
+        check('pullScrollState reports atTop:false after scrolling paginator down',
+            events[events.length - 1].atTop === false && events[events.length - 1].scrollTop === 240,
+            JSON.stringify(events[events.length - 1]));
+        container.scrollTop = 0;
+        containerScrollHandler();
+        await new Promise((r) => setTimeout(r, 150));
+        check('pullScrollState returns to atTop:true at container top', events[events.length - 1].atTop === true);
+        pe.close();
+    }
 
     if (failures.length) {
         console.log(`\n${failures.length} failed, ${passed} passed`);

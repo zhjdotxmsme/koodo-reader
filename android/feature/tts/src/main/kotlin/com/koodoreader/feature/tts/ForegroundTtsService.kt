@@ -21,14 +21,21 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.koodoreader.engine.text.TextSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Foreground service that keeps listening alive while the screen is off (DoD [2]).
@@ -107,6 +114,27 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
     /** Set by the host: i18n lookup (`com.koodoreader.core.common.Localization::t`). */
     private var translate: ((String) -> String)? = null
 
+    /** Bumped on every new chapter load so stale async loads are discarded. */
+    private val loadGeneration = AtomicInteger(0)
+
+    /** Drives periodic UI/flow refresh while playing; cancelled with [scope]. */
+    private var uiTickerJob: Job? = null
+
+    private val _uiStateFlow = MutableStateFlow(
+        TtsControlUiState.of(
+            snapshot = TtsPlaybackSnapshot.IDLE,
+            config = TtsConfig.DEFAULT,
+            engineLabel = TtsVoiceCatalog.SYSTEM_LABEL,
+        ),
+    )
+
+    /**
+     * Live UI state for [TtsControlSheet]. Initialised to `controlState()` once
+     * `onCreate` wires the session, refreshed on every state/config/error change
+     * and by a ~1s ticker while active (sleep countdown / position).
+     */
+    val uiStateFlow: StateFlow<TtsControlUiState> = _uiStateFlow.asStateFlow()
+
     /**
      * Notification small icon. Defaults to the module's monochrome
      * `ic_tts_notification` (a notification icon is drawn as a silhouette, so a
@@ -131,17 +159,17 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             voiceForUtteranceId = ::voiceForUtteranceId,
             player = MediaPlayerAudioChunkPlayer(java.io.File(cacheDir, "tts")),
             scope = scope,
-            onUtteranceDone = {
+            onUtteranceDone = { utteranceId ->
                 // Synthesis runs off the main thread; the session is main-thread only.
                 mainHandler.post {
-                    session.onUtteranceDone()
+                    session.onUtteranceDone(utteranceId)
                     onChapterMaybeFinished()
                     refreshUi()
                 }
             },
-            onUtteranceError = { _, message ->
+            onUtteranceError = { utteranceId, message ->
                 mainHandler.post {
-                    session.onUtteranceError(message)
+                    session.onUtteranceError(message, utteranceId)
                     refreshUi()
                 }
             },
@@ -154,6 +182,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         mediaSession = MediaSessionController(this, stateProvider = { session.state }) { dispatch(it) }
         createNotificationChannel()
         isRunning = true
+        _uiStateFlow.value = controlState()
         scope.launch {
             val config = configRepository.current()
             lastConfig = config
@@ -161,6 +190,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             router.route = TtsSynthesisEngineId.fromWire(config.synthesisEngine)
             session.applyConfig(config)
             createEngine(config)
+            refreshUi()
         }
         // Sleep timer: one check per 15 s while the service lives.
         scope.launch {
@@ -169,6 +199,16 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
                 if (sleepTimer.checkExpired() && session.state == TtsPlaybackState.PLAYING) {
                     dispatch(TtsMediaCommand.PAUSE)
                     sleepTimer.cancel()
+                    refreshUi()
+                }
+            }
+        }
+        // UI ticker: advances sentence position/progress and sleep countdown while active.
+        uiTickerJob = scope.launch {
+            while (true) {
+                delay(1_000)
+                if (session.state == TtsPlaybackState.PLAYING || sleepTimer.remainingMs() >= 0L) {
+                    refreshUi()
                 }
             }
         }
@@ -184,8 +224,11 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        // Required within a few seconds of startForegroundService(), even before the
+        // engine finishes binding or while the queue is still empty.
+        ensureForeground()
         dispatch(command)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     // ------------------------------------------------------------ TextToSpeech
@@ -204,23 +247,30 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
             session.onEngineReady()
             tryFlushPendingPlay()
         } else {
-            pendingAutoPlay = false
+            cancelPendingPlay()
             // Desktop parity: `toast.error(t("Audio loading failed, stopped playback"))`.
             session.onEngineError("TextToSpeech initialisation failed (status=$status)")
         }
         refreshUi()
     }
 
-    /** Starts playback only once BOTH the TTS engine and the chapter queue are ready. */
+    /** Starts playback only once the chapter queue and the active route's engine are ready. */
     private fun tryFlushPendingPlay() {
         if (!pendingAutoPlay) return
-        if (!session.isEngineReady || queueLoading) return
+        val isCloudRoute = router.route != TtsSynthesisEngineId.SYSTEM
+        // Cloud synthesis does not use the system TextToSpeech instance.
+        if (!isCloudRoute && !session.isEngineReady) return
+        if (queueLoading) return
         if (session.utterances.isEmpty()) return
+        if (!isCloudRoute && session.state == TtsPlaybackState.PREPARING) session.onEngineReady()
+        val ok = session.play()
+        // Never leave the flag dangling forever; if play failed, state stays ERROR (or current)
+        // and an explicit user PLAY retries via TtsSessionController.play().
         pendingAutoPlay = false
-        if (session.state == TtsPlaybackState.PREPARING) session.onEngineReady()
-        requestAudioFocus()
-        ensureForeground()
-        session.play()
+        if (ok || session.state == TtsPlaybackState.PLAYING) {
+            requestAudioFocus()
+            ensureForeground()
+        }
         refreshUi()
     }
 
@@ -236,7 +286,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         override fun onDone(utteranceId: String?) {
             mainHandler.post {
                 utteranceStartedAt = System.currentTimeMillis()
-                session.onUtteranceDone()
+                session.onUtteranceDone(utteranceId)
                 onChapterMaybeFinished()
                 refreshUi()
             }
@@ -253,7 +303,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun onSynthesisError(utteranceId: String?, errorCode: Int) {
-        session.onUtteranceError("synthesis failed (code=$errorCode) for $utteranceId")
+        session.onUtteranceError("synthesis failed (code=$errorCode) for $utteranceId", utteranceId)
         refreshUi()
     }
 
@@ -303,6 +353,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
                 name = it.name,
                 locale = it.locale?.toLanguageTag().orEmpty(),
                 enginePackage = config.enginePackage,
+                isNetworkRequired = it.isNetworkConnectionRequired,
             )
         }
         val picked = pickVoice(
@@ -313,18 +364,18 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         val voice = voices.firstOrNull { it.name == picked?.name }
         if (voice != null) {
             try {
+                // Setting `voice` already applies its locale; assigning `language`
+                // afterwards would reset Google TTS back to its default voice.
                 engine.voice = voice
+                return
             } catch (_: Exception) {
-                // Fall through to language sync below.
+                // Fall through to language fallback below.
             }
-            val vl = voice.locale
-            if (vl != null && vl.language.isNotBlank()) {
-                runCatching { engine.language = vl }
-            }
-            return
         }
-        val locale = config.voiceLocale.takeIf { it.isNotBlank() }?.let { Locale.forLanguageTag(it) }
-        if (locale != null) {
+        val localeTag = config.voiceLocale.takeIf { it.isNotBlank() }
+            ?: java.util.Locale.getDefault().toLanguageTag()
+        val locale = Locale.forLanguageTag(localeTag)
+        if (locale != null && locale.language.isNotBlank()) {
             try {
                 engine.language = locale
             } catch (e: Exception) {
@@ -357,28 +408,42 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
     // ---------------------------------------------------------------- commands
 
     /** Handles a transport command (from media keys, the notification, or the host UI). */
+    private fun cancelPendingPlay() {
+        pendingAutoPlay = false
+    }
+
     private fun dispatch(raw: TtsMediaCommand) {
         val command = TtsMediaCommandMapper.resolveToggle(raw, session.state)
         when (command) {
             TtsMediaCommand.PLAY -> {
                 pendingAutoPlay = true
+                if (router.route == TtsSynthesisEngineId.SYSTEM && !session.isEngineReady) {
+                    // Engine binding failed or was never created: retry initialisation
+                    // instead of parking pendingAutoPlay forever.
+                    if (tts == null || session.state == TtsPlaybackState.ERROR) {
+                        createEngine(lastConfig)
+                    }
+                }
                 tryFlushPendingPlay()
-                if (pendingAutoPlay && session.utterances.isEmpty() && !queueLoading && session.isEngineReady) {
+                if (pendingAutoPlay && session.utterances.isEmpty() && !queueLoading &&
+                    (router.route != TtsSynthesisEngineId.SYSTEM || session.isEngineReady)
+                ) {
                     // Engine ready and no chapter loading: let the host supply text.
                     hostCommandListener?.invoke(TtsMediaCommand.PLAY)
                 }
             }
 
             TtsMediaCommand.PAUSE -> {
-                pendingAutoPlay = false
+                cancelPendingPlay()
                 session.pause()
             }
 
             TtsMediaCommand.STOP -> {
-                pendingAutoPlay = false
+                cancelPendingPlay()
                 session.stop()
                 abandonAudioFocus()
                 stopForegroundCompat()
+                stopSelf()
             }
 
             TtsMediaCommand.NEXT -> session.next()
@@ -411,9 +476,10 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         utterances: List<TtsUtterance>,
         startIndex: Int = 0,
     ) {
+        loadGeneration.incrementAndGet()
         queueLoading = false
         session.load(bookKey, bookTitle, chapterTitle, utterances, startIndex)
-        if (session.utterances.isEmpty()) pendingAutoPlay = false
+        if (session.utterances.isEmpty()) cancelPendingPlay()
         tryFlushPendingPlay()
         refreshUi()
     }
@@ -429,26 +495,34 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         text: String,
         startIndex: Int = AUTO_RESUME,
     ) {
+        val gen = loadGeneration.incrementAndGet()
         queueLoading = true
+        // Stop previous chapter audio immediately so old sentences never bleed into the new one.
+        session.stop()
         scope.launch {
             val config = configRepository.current()
-            lastConfig = config
-            session.applyConfig(config)
-            val utterances = applyMultiRole(
+            val rawUtterances = withContext(Dispatchers.Default) {
                 TtsSentenceSplitter.splitWithOffsets(
                     text,
                     config.chunkLength.takeIf { it > 0 },
-                ),
-                config,
-            )
+                )
+            }
+            if (gen != loadGeneration.get()) return@launch
+            val utterances = withContext(Dispatchers.Default) {
+                applyMultiRole(rawUtterances, config)
+            }
             val start = if (startIndex == AUTO_RESUME) {
                 resumeController.restore(bookKey, utterances.map { it.text }).sentenceIndex
             } else {
                 startIndex
             }
+            // Suspending work is done: drop stale generations before touching session/UI.
+            if (gen != loadGeneration.get()) return@launch
+            lastConfig = config
+            session.applyConfig(config)
             session.load(bookKey, bookTitle, chapterTitle, utterances, start)
             queueLoading = false
-            if (session.utterances.isEmpty()) pendingAutoPlay = false
+            if (session.utterances.isEmpty()) cancelPendingPlay()
             tryFlushPendingPlay()
             refreshUi()
         }
@@ -466,17 +540,29 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
         decode: (ByteArray) -> String,
         autoResume: Boolean = true,
     ) {
+        val gen = loadGeneration.incrementAndGet()
         queueLoading = true
+        session.stop()
         scope.launch {
             val config = configRepository.current()
+            val rawUtterances = withContext(Dispatchers.Default) {
+                TextSourceSentenceSource(source, config.chunkLength, decode).utterances()
+            }
+            if (gen != loadGeneration.get()) return@launch
+            val utterances = withContext(Dispatchers.Default) {
+                applyMultiRole(rawUtterances, config)
+            }
+            val start = if (autoResume) {
+                resumeController.restore(bookKey, rawUtterances.map { it.text }).sentenceIndex
+            } else {
+                0
+            }
+            if (gen != loadGeneration.get()) return@launch
             lastConfig = config
             session.applyConfig(config)
-            val sentenceSource = TextSourceSentenceSource(source, config.chunkLength, decode)
-            val utterances = applyMultiRole(sentenceSource.utterances(), config)
-            val start = if (autoResume) resumeController.restore(bookKey, sentenceSource).sentenceIndex else 0
             session.load(bookKey, bookTitle, chapterTitle, utterances, start)
             queueLoading = false
-            if (session.utterances.isEmpty()) pendingAutoPlay = false
+            if (session.utterances.isEmpty()) cancelPendingPlay()
             tryFlushPendingPlay()
             refreshUi()
         }
@@ -574,19 +660,31 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
 
     /** Detaches from the reader (the host calls this from `onDestroy`). */
     fun shutdown() {
+        cancelPendingPlay()
         session.stop()
         stopForegroundCompat()
         stopSelf()
+        refreshUi()
     }
 
     override fun onDestroy() {
         isRunning = false
+        cancelPendingPlay()
+        loadGeneration.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        hostCommandListener = null
+        readingPositionProvider = null
+        translate = null
+        uiTickerJob?.cancel()
+        uiTickerJob = null
+        runCatching { cloudSpeaker.stop() }
         session.stop()
         tts?.stop()
         tts?.shutdown()
         tts = null
         mediaSession.release()
         abandonAudioFocus()
+        stopForegroundCompat()
         scope.cancel()
         super.onDestroy()
     }
@@ -630,12 +728,14 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
 
     /** Rebuilds the lock-screen card; drops the notification once nothing is loaded. */
     private fun refreshUi() {
+        val ui = controlState()
+        _uiStateFlow.value = ui
         val snapshot = session.snapshot(positionMs())
         mediaSession.update(snapshot, lastConfig.voiceSpeed)
         when {
-            snapshot.state.isSessionActive -> ensureForeground()
-            snapshot.state == TtsPlaybackState.ERROR -> ensureForeground()
-            else -> Unit
+            snapshot.state.isSessionActive || snapshot.state == TtsPlaybackState.ERROR ||
+                pendingAutoPlay || queueLoading -> ensureForeground()
+            else -> stopForegroundCompat()
         }
     }
 
@@ -758,6 +858,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
                         if (change == AudioManager.AUDIOFOCUS_LOSS ||
                             change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                         ) {
+                            cancelPendingPlay()
                             session.pause()
                             refreshUi()
                         }
@@ -779,6 +880,7 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
                             if (change == AudioManager.AUDIOFOCUS_LOSS ||
                                 change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
                             ) {
+                                cancelPendingPlay()
                                 session.pause()
                                 refreshUi()
                             }
@@ -831,7 +933,12 @@ class ForegroundTtsService : Service(), TextToSpeech.OnInitListener {
 
         /** Convenience for the reader UI: `ForegroundTtsService.command(this, TtsMediaCommand.NEXT)`. */
         fun command(context: Context, command: TtsMediaCommand) {
-            context.startService(commandIntent(context, command))
+            val intent = commandIntent(context, command)
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                runCatching { context.startService(intent) }
+            }
         }
 
         /** Convenience for a media-key forward with an explicit key code. */

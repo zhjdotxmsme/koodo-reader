@@ -21,6 +21,8 @@ class BookAnnotationsViewModel(
     private val bookmarkDao: BookmarkDao,
     private val bookKey: String,
     scope: CoroutineScope,
+    private val onDeletedNoteKeys: (Collection<String>) -> Unit = {},
+    private val onDeletedBookmarkKeys: (Collection<String>) -> Unit = {},
 ) {
     val notes: StateFlow<List<NoteEntity>> = noteDao.observeForBook(bookKey)
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -54,7 +56,7 @@ class BookAnnotationsViewModel(
         percentage: String? = null,
     ): NoteEntity {
         val entity = NoteEntity(
-            key = System.currentTimeMillis().toString(),
+            key = nextRowKey(),
             bookKey = bookKey,
             date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
             chapter = chapter,
@@ -69,7 +71,23 @@ class BookAnnotationsViewModel(
         return entity
     }
 
-    suspend fun deleteNote(noteKey: String) = noteDao.deleteByKey(noteKey)
+    suspend fun deleteNote(noteKey: String) {
+        noteDao.deleteByKey(noteKey)
+        onDeletedNoteKeys(listOf(noteKey))
+    }
 
-    suspend fun deleteBookmark(key: String) = bookmarkDao.deleteByKey(key)
+    suspend fun deleteBookmark(key: String) {
+        bookmarkDao.deleteByKey(key)
+        onDeletedBookmarkKeys(listOf(key))
+    }
+
+    private companion object {
+        val keySeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+        /** Strictly increasing numeric string keys so same-millisecond inserts never REPLACE each other. */
+        fun nextRowKey(): String {
+            val base = System.currentTimeMillis() * 1000L
+            return keySeq.getAndUpdate { prev -> maxOf(prev + 1L, base) }.toString()
+        }
+    }
 }

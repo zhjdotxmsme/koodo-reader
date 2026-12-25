@@ -229,6 +229,8 @@ data class TtsVoiceOption(
     val locale: String,
     /** Engine package that offers the voice. */
     val enginePackage: String = "",
+    /** `Voice.isNetworkRequired` — network voices fail silently when offline. */
+    val isNetworkRequired: Boolean = false,
 )
 
 /**
@@ -264,15 +266,124 @@ fun pickVoice(
     }
     val wantedLocale = config.voiceLocale.trim().ifEmpty { defaultLocaleTag.trim() }
     if (wantedLocale.isNotEmpty()) {
-        voices.firstOrNull { it.locale.equals(wantedLocale, ignoreCase = true) }?.let { return it }
-        val wantedLanguage = wantedLocale.substringBefore('-').substringBefore('_')
+        val wantedTag = normalizeVoiceTag(wantedLocale)
+        val wantedLanguage = voiceTagSubtags(wantedTag).firstOrNull().orEmpty()
+        // Offline voices win ties at the same match quality: a network voice
+        // higher in the engine's list would produce silence without connectivity.
+        fun firstOfflineOrFirst(candidates: List<TtsVoiceOption>): TtsVoiceOption? =
+            candidates.firstOrNull { !it.isNetworkRequired } ?: candidates.firstOrNull()
+
+        if (wantedTag.isNotEmpty()) {
+            val exact = voices.filter { normalizeVoiceTag(it.locale).equals(wantedTag, ignoreCase = true) }
+            firstOfflineOrFirst(exact)?.let { return it }
+        }
         if (wantedLanguage.isNotEmpty()) {
-            voices.firstOrNull {
-                it.locale.isNotBlank() &&
-                    it.locale.substringBefore('-').substringBefore('_').equals(wantedLanguage, ignoreCase = true)
-            }?.let { return it }
+            val sameLanguage = voices.filter {
+                val tag = normalizeVoiceTag(it.locale)
+                tag.isNotBlank() && !tag.equals("und", ignoreCase = true) &&
+                    voiceTagSubtags(tag).firstOrNull().orEmpty().equals(wantedLanguage, ignoreCase = true)
+            }
+            // 2b. Compatible script + region (zh-CN also matches zh-Hans / zh-Hans-CN).
+            val scriptRegion = sameLanguage.filter { isLocaleCompatible(wantedLocale, it.locale) }
+            firstOfflineOrFirst(scriptRegion)?.let { return it }
+            // 2c. Same language without conflicting script (never mixes zh-Hans / zh-Hant).
+            val nonConflicting = sameLanguage.filter { !hasConflictingScript(wantedLocale, it.locale) }
+            firstOfflineOrFirst(nonConflicting)?.let { return it }
         }
     }
     // Never land on an undetermined/empty-locale voice when a real one exists.
-    return voices.firstOrNull { it.locale.isNotBlank() && !it.locale.startsWith("und") } ?: voices.first()
+    return voices.firstOrNull {
+        it.locale.isNotBlank() && !it.locale.startsWith("und") && !it.isNetworkRequired
+    } ?: voices.firstOrNull { it.locale.isNotBlank() && !it.locale.startsWith("und") } ?: voices.first()
+}
+
+private fun normalizeVoiceTag(tag: String): String = tag.trim().replace('_', '-')
+
+private fun voiceTagSubtags(tag: String): List<String> =
+    normalizeVoiceTag(tag).split('-').filter { it.isNotBlank() }
+
+/** Script subtag (`Hans` / `Hant`, 4 letters) of a locale tag, normalized case, or `""`. */
+private fun scriptOfLocale(tag: String): String {
+    val parts = voiceTagSubtags(tag)
+    val raw = parts.drop(1).firstOrNull { it.length == 4 } ?: return ""
+    return raw.lowercase().replaceFirstChar { it.uppercaseChar() }
+}
+
+/** Chinese script family: `"Hans"`, `"Hant"`, or `""` for non-Chinese. */
+private fun chineseScriptOf(tag: String): String {
+    val parts = voiceTagSubtags(tag)
+    if (!parts.firstOrNull().equals("zh", ignoreCase = true)) return ""
+    val script = scriptOfLocale(tag)
+    if (script.equals("Hans", ignoreCase = true)) return "Hans"
+    if (script.equals("Hant", ignoreCase = true)) return "Hant"
+    return when (parts.getOrNull(1)?.uppercase()) {
+        // Also look at the third subtag for zh-Hant-HK style tags.
+        "TW", "HK", "MO" -> "Hant"
+        "CN", "SG" -> "Hans"
+        else -> {
+            val region = parts.drop(1).firstOrNull { it.length == 2 || it.length == 3 }?.uppercase()
+            when (region) {
+                "TW", "HK", "MO" -> "Hant"
+                "CN", "SG" -> "Hans"
+                else -> ""
+            }
+        }
+    }
+}
+
+/** True when candidate's script/region can serve [wantedLocale] without mixing script families. */
+private fun isLocaleCompatible(wantedLocale: String, candidateLocale: String): Boolean {
+    val wantedScript = chineseScriptOf(wantedLocale)
+    val candidateScript = chineseScriptOf(candidateLocale)
+    if (wantedScript.isNotEmpty() && candidateScript.isNotEmpty()) {
+        if (wantedScript != candidateScript) return false
+        // Same script family (e.g. zh-CN vs zh-Hans-CN): compatible.
+        return true
+    }
+    val wantedSubs = voiceTagSubtags(wantedLocale)
+    val candSubs = voiceTagSubtags(candidateLocale)
+    val wantedGenericScript = scriptOfLocale(wantedLocale)
+    val candGenericScript = scriptOfLocale(candidateLocale)
+    if (wantedGenericScript.isNotEmpty() && candGenericScript.isNotEmpty() &&
+        !wantedGenericScript.equals(candGenericScript, ignoreCase = true)
+    ) {
+        return false
+    }
+    // For zh without explicit script: bare "zh" or simplified region matches Hans scripts, etc.
+    if (wantedScript.isEmpty() && candidateScript.isNotEmpty()) {
+        // Bare "zh" candidate tag wanting zh: prefer unspecified/simplified in later step.
+        if (wantedSubs.size == 1) return candidateScript == "Hans"
+    }
+    if (wantedScript.isNotEmpty() && candidateScript.isEmpty()) {
+        // Wanted zh-CN, candidate bare "zh": compatible as fallback.
+        val candRegion = candSubs.getOrNull(1)?.uppercase()
+        if (candRegion == null) return true
+        return !hasConflictingScript(wantedLocale, candidateLocale)
+    }
+    if (wantedSubs.size <= 1) return true
+    val wantedRegion = wantedSubs.getOrNull(1)?.uppercase()
+    val candRegion = candSubs.getOrNull(1)?.uppercase()
+    if (wantedRegion != null && candRegion != null) return wantedRegion == candRegion
+    return true
+}
+
+private fun hasConflictingScript(wantedLocale: String, candidateLocale: String): Boolean {
+    val wantedZh = chineseScriptOf(wantedLocale)
+    val candZh = chineseScriptOf(candidateLocale)
+    if (wantedZh.isNotEmpty() && candZh.isNotEmpty() && wantedZh != candZh) return true
+    // Bare "zh" candidate with no region is neutral; zh-TW/HK/Hant conflicts with simplified and vice versa.
+    if (wantedZh.isNotEmpty() && candZh.isEmpty()) {
+        val candTag = normalizeVoiceTag(candidateLocale)
+        val candRegion = voiceTagSubtags(candTag).getOrNull(1)?.uppercase()
+        if (wantedZh == "Hans" && candRegion in setOf("TW", "HK", "MO")) return true
+        if (wantedZh == "Hant" && candRegion in setOf("CN", "SG")) return true
+    }
+    val wantedScript = scriptOfLocale(wantedLocale)
+    val candScript = scriptOfLocale(candidateLocale)
+    if (wantedScript.isNotEmpty() && candScript.isNotEmpty() &&
+        !wantedScript.equals(candScript, ignoreCase = true)
+    ) {
+        return true
+    }
+    return false
 }

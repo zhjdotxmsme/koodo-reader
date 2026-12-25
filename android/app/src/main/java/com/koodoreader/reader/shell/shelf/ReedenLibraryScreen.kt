@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -79,9 +80,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -121,6 +125,7 @@ import com.koodoreader.reader.shell.ShelfStatusFilterSignal
 import com.koodoreader.reader.shell.ShellAppearancePrefs
 import com.koodoreader.reader.shell.ShellDataHub
 import com.koodoreader.reader.shell.SortChainSheet
+import com.koodoreader.reader.shell.SortField
 import com.koodoreader.reader.shell.SortOrder
 import com.koodoreader.reader.shell.SyncAutoHolder
 import com.koodoreader.reader.shell.WifiTransferSheet
@@ -190,6 +195,7 @@ fun ReedenLibraryScreen(
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     val lastImportFolder by viewModel.lastImportFolder.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val showPrivate by viewModel.showPrivate.collectAsStateWithLifecycle()
     val unlockRequest by viewModel.unlockRequest.collectAsStateWithLifecycle()
     val importStrategy by viewModel.importStrategy.collectAsStateWithLifecycle()
@@ -289,7 +295,7 @@ fun ReedenLibraryScreen(
     var query by remember { mutableStateOf("") }
     var searchOpen by remember { mutableStateOf(false) }
     var filterState by remember { mutableStateOf(ShelfFilterState()) }
-    var openedCategoryDetail by remember { mutableStateOf<String?>(null) }
+    var openedCategory by remember { mutableStateOf<OpenedCategoryRoute?>(null) }
     var selectionModeRequested by remember { mutableStateOf(false) }
     var overviewSuppressed by remember { mutableStateOf(false) }
 
@@ -324,9 +330,13 @@ fun ReedenLibraryScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val movedToTrashText = t("Moved to trash")
     val undoText = t("Undo")
+    val tagReservedMsg = t("Tag name is reserved")
 
-    LaunchedEffect(Unit) {
-        viewModel.bookDeletions.collect { SyncAutoHolder.get(context).pushNow() }
+    // Surface ViewModel status messages once (consume before showing so rotation/recomposition never replays).
+    LaunchedEffect(statusMessage) {
+        val message = statusMessage ?: return@LaunchedEffect
+        viewModel.consumeStatusMessage()
+        Toast.makeText(context, i18n.localization.t(message), Toast.LENGTH_SHORT).show()
     }
 
     // Initial category passed when deep-linking from elsewhere (optional).
@@ -362,9 +372,9 @@ fun ReedenLibraryScreen(
     }
     BackHandler(enabled = pulledBookKey != null) { pulledBookKey = null }
     BackHandler(enabled = pulledBookKey == null && !selection.active && !selectionModeRequested &&
-        (openedCategoryDetail != null || !filterState.isEmpty || query.isNotBlank())
+        (openedCategory != null || !filterState.isEmpty || query.isNotBlank())
     ) {
-        openedCategoryDetail = null
+        openedCategory = null
         filterState = ShelfFilterState()
         query = ""
         searchOpen = false
@@ -376,7 +386,7 @@ fun ReedenLibraryScreen(
         if (!organizePending) return@LaunchedEffect
         ShelfOrganizeSignal.consume()
         // Exit overview & drill-in so a real book list with the multi-select toolbar shows.
-        openedCategoryDetail = null
+        openedCategory = null
         overviewSuppressed = true
         selectionModeRequested = true
     }
@@ -385,7 +395,7 @@ fun ReedenLibraryScreen(
     LaunchedEffect(externalStatus) {
         val st = externalStatus ?: return@LaunchedEffect
         ShelfStatusFilterSignal.consume()
-        openedCategoryDetail = null
+        openedCategory = null
         overviewSuppressed = false
         val status = ShelfBookStatus.fromKey(st) ?: ShelfBookStatus.fromKey(st.trim().uppercase())
         if (status != null) {
@@ -421,19 +431,26 @@ fun ReedenLibraryScreen(
     }
 
     // Inside a category card drill-down or an active quick-filter tab, show books directly.
-    val activeCategoryDetail: String? = openedCategoryDetail ?: selectedCategoryTab
-    val isNonCategoryGrouping = openedCategoryDetail == null &&
+    // Synthetic 未分组 uses its own flag, never a magic name: a real category named
+    // "__ungrouped__" or "Uncategorized" opens its own books, not the ungrouped list.
+    val openedRealCategoryName: String? = openedCategory?.takeIf { !it.syntheticUngrouped }?.name
+    val isUngroupedDetailOpen: Boolean = openedCategory?.syntheticUngrouped == true
+    val activeCategoryDetail: String? = when {
+        isUngroupedDetailOpen -> null
+        else -> openedRealCategoryName ?: selectedCategoryTab
+    }
+    val isNonCategoryGrouping = openedCategory == null &&
         (settings.groupMode == "status" || settings.groupMode == "tag" || settings.groupMode == "author")
-    val showOverview = settings.groupMode == "category" && activeCategoryDetail == null &&
+    val showOverview = settings.groupMode == "category" && openedCategory == null && selectedCategoryTab == null &&
         filterState.isEmpty && query.isBlank() && !overviewSuppressed
 
     // Single source of truth for the book list rendered in flat / drill-in modes, shared with 「全选」.
     val booksToShow = remember(
-        books, activeCategoryDetail, openedCategoryDetail, categories, filterState, org, fractions,
+        books, isUngroupedDetailOpen, openedRealCategoryName, categories, filterState, org, fractions,
         query, settings, shelf.favorites, downloadedKeys,
     ) {
         when {
-            activeCategoryDetail == UNGROUPED_KEY -> {
+            isUngroupedDetailOpen -> {
                 val grouped = categories.values.flatten().toSet()
                 ShelfMultiFilterLogic.filter(
                     books = books.filter { it.key !in grouped },
@@ -443,10 +460,10 @@ fun ReedenLibraryScreen(
                     isDownloaded = { it.key in downloadedKeys },
                 )
             }
-            openedCategoryDetail != null -> {
+            openedRealCategoryName != null -> {
                 ShelfMultiFilterLogic.filter(
                     books = books,
-                    state = filterState.copy(categories = setOf(openedCategoryDetail!!)),
+                    state = filterState.copy(categories = setOf(openedRealCategoryName)),
                     org = org, fractions = fractions, categories = categories, query = query,
                     settings = settings, favoriteKeys = shelf.favorites,
                     isDownloaded = { it.key in downloadedKeys },
@@ -528,6 +545,7 @@ fun ReedenLibraryScreen(
 
     fun handleBookClick(book: BookEntity) {
         if (selection.active || selectionModeRequested) {
+            selectionModeRequested = true
             viewModel.toggleSelection(book.key)
             return
         }
@@ -536,12 +554,17 @@ fun ReedenLibraryScreen(
     }
 
     fun handleBookLongPress(book: BookEntity) {
-        if (settings.longPressAction == "select" || selection.active || selectionModeRequested) viewModel.toggleSelection(book.key)
-        else actionBookKey = book.key
+        if (settings.longPressAction == "select" || selection.active || selectionModeRequested) {
+            selectionModeRequested = true
+            viewModel.toggleSelection(book.key)
+        } else {
+            actionBookKey = book.key
+        }
     }
 
     fun handleSpineClick(book: BookEntity) {
         if (selection.active || selectionModeRequested) {
+            selectionModeRequested = true
             viewModel.toggleSelection(book.key)
             return
         }
@@ -605,6 +628,7 @@ fun ReedenLibraryScreen(
                     ReedChip(t("Delete"), false, {
                         if (selection.selected.isNotEmpty()) {
                             val batch = viewModel.trashBooks(selection.selected)
+                            selectionModeRequested = false
                             scope.launch {
                                 val r = snackbarHostState.showSnackbar(movedToTrashText, undoText, duration = SnackbarDuration.Long)
                                 if (r == SnackbarResult.ActionPerformed) viewModel.undoTrashBatch(batch) else viewModel.commitTrashBatch(batch)
@@ -614,7 +638,7 @@ fun ReedenLibraryScreen(
                 }
             } else {
                 // Big title 书架 ⌄ or ← 分类名
-                if (openedCategoryDetail != null) {
+                if (openedCategory != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -622,10 +646,10 @@ fun ReedenLibraryScreen(
                             .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ReedBackArrow { openedCategoryDetail = null }
+                        ReedBackArrow { openedCategory = null }
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (openedCategoryDetail == UNGROUPED_KEY) t("Uncategorized") else openedCategoryDetail.orEmpty(),
+                            text = if (isUngroupedDetailOpen) t("Uncategorized") else openedRealCategoryName.orEmpty(),
                             fontSize = 24.sp,
                             fontWeight = FontWeight.Bold,
                             color = Reed.primaryText,
@@ -739,7 +763,7 @@ fun ReedenLibraryScreen(
                                         ),
                                         ReedMenuItem(
                                             t("Sync now"),
-                                            { SyncAutoHolder.get(context).pushNow() },
+                                            { SyncAutoHolder.get(context).syncNow() },
                                             icon = R.drawable.ic_r_sync,
                                         ),
                                         ReedMenuItem(t("Trash"), onOpenTrash, icon = R.drawable.ic_r_trash),
@@ -777,7 +801,7 @@ fun ReedenLibraryScreen(
 
                 // Quick filter underline tabs + expand button
                 var lastQuickTabIndex by remember(settings.quickFilterType) { mutableStateOf(0) }
-                if (settings.showQuickFilter && openedCategoryDetail == null) {
+                if (settings.showQuickFilter && openedCategory == null) {
                     val (labels, selectedIdx, onSelectIdx) = quickFilterTabs(
                         settings = settings,
                         categories = categories,
@@ -957,11 +981,10 @@ fun ReedenLibraryScreen(
                     showOverview -> {
                         val openOverviewGroup: (ShelfCategoryGroup) -> Unit = { group ->
                             if (group.isSyntheticUncategorized) {
-                                // Synthetic uncategorized card: open ungrouped detail via internal key
-                                openedCategoryDetail = UNGROUPED_KEY
+                                openedCategory = OpenedCategoryRoute(group.name, syntheticUngrouped = true)
                                 filterState = filterState.copy(categories = emptySet())
                             } else {
-                                openedCategoryDetail = group.name
+                                openedCategory = OpenedCategoryRoute(group.name, syntheticUngrouped = false)
                             }
                         }
                         if (settings.layoutMode == "spine") {
@@ -1003,8 +1026,8 @@ fun ReedenLibraryScreen(
                         }
                     }
                     else -> {
-                        val detailTitle = if (activeCategoryDetail == UNGROUPED_KEY) t("Uncategorized") else activeCategoryDetail.orEmpty()
-                        if (activeCategoryDetail != null) {
+                        val detailTitle = if (isUngroupedDetailOpen) t("Uncategorized") else activeCategoryDetail.orEmpty()
+                        if (isUngroupedDetailOpen || activeCategoryDetail != null) {
                             // Title + count row for both quick-filter category tabs and category drill-in
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1083,6 +1106,13 @@ fun ReedenLibraryScreen(
                                     onLongPress = ::handleBookLongPress,
                                     onMore = { actionBookKey = it.key },
                                     state = gridScrollState,
+                                    manualReorderEnabled = ShelfFilterLogic.isManualReorderAllowed(
+                                        groupMode = settings.groupMode,
+                                        flatList = openedCategory == null && selectedCategoryTab == null && !isNonCategoryGrouping,
+                                        manualSort = shelf.sort.keys.firstOrNull()?.field == SortField.MANUAL,
+                                        selectionMode = selection.active || selectionModeRequested,
+                                    ),
+                                    onMoveManual = { fromKey, targetKey -> viewModel.moveManual(fromKey, targetKey) },
                                 )
                             }
                         }
@@ -1253,7 +1283,7 @@ fun ReedenLibraryScreen(
             onDismiss = { actionBookKey = null },
             onRead = ::openBookForReading,
             onOpenDetail = onOpenBookDetail,
-            onSelectBook = { viewModel.toggleSelection(it) },
+            onSelectBook = { selectionModeRequested = true; viewModel.toggleSelection(it) },
             onEditMetadata = { metadataBookKey = it },
             onEditChapters = { editorBookKey = it },
             onTogglePin = { viewModel.togglePinned(it) },
@@ -1446,13 +1476,18 @@ fun ReedenLibraryScreen(
             label = t("Category name"),
             initial = target,
             onConfirm = { newName ->
-                if (newName.isNotEmpty() && newName != target) {
-                    viewModel.renameShelf(target, newName)
-                    val newOrder = org.categoryOrder.map { if (it == target) newName else it }
-                    orgStore.setCategoryOrder(newOrder)
-                    if (openedCategoryDetail == target) openedCategoryDetail = newName
-                    if (target in filterState.categories) {
-                        filterState = filterState.copy(categories = (filterState.categories - target) + newName)
+                val cleanName = newName.trim()
+                if (cleanName.isNotEmpty() && cleanName != target) {
+                    val renamed: Boolean = viewModel.renameShelf(target, cleanName)
+                    if (renamed) {
+                        val newOrder = org.categoryOrder.map { if (it == target) cleanName else it }.distinct()
+                        orgStore.setCategoryOrder(newOrder)
+                        if (openedRealCategoryName == target) {
+                            openedCategory = OpenedCategoryRoute(cleanName, syntheticUngrouped = false)
+                        }
+                        if (target in filterState.categories) {
+                            filterState = filterState.copy(categories = (filterState.categories - target) + cleanName)
+                        }
                     }
                 }
                 renameCategoryTarget = null
@@ -1470,7 +1505,7 @@ fun ReedenLibraryScreen(
                 TextButton(onClick = {
                     viewModel.deleteShelf(target)
                     orgStore.setCategoryOrder(org.categoryOrder - target)
-                    if (openedCategoryDetail == target) openedCategoryDetail = null
+                    if (openedRealCategoryName == target) openedCategory = null
                     if (target in filterState.categories) {
                         filterState = filterState.copy(categories = filterState.categories - target)
                     }
@@ -1495,13 +1530,11 @@ fun ReedenLibraryScreen(
                     val singleKey = moveFolderForSingleKey
                     if (clean.isNotEmpty() && !clean.contains("..")) {
                         if (singleKey != null) {
-                            // Move single book by temporarily selecting just it
-                            if (!selection.active) viewModel.toggleSelection(singleKey)
-                            else if (singleKey !in selection.selected) viewModel.toggleSelection(singleKey)
-                            viewModel.moveSelectedTo(File(File(context.filesDir, "books"), clean))
-                        } else {
-                            viewModel.moveSelectedTo(File(File(context.filesDir, "books"), clean))
+                            // Move single book by selecting exactly it (never sweeping along prior multi-select).
+                            viewModel.selectVisibleKeys(setOf(singleKey))
                         }
+                        viewModel.moveSelectedTo(File(File(context.filesDir, "books"), clean))
+                        selectionModeRequested = false
                     }
                     moveFolderDialogOpen = false
                 }) { Text(t("Confirm")) }
@@ -1515,7 +1548,14 @@ fun ReedenLibraryScreen(
             title = t("Add tag to selected"),
             label = t("Tag name"),
             onConfirm = { tag ->
-                if (tag.isNotEmpty()) orgStore.addTagToBooks(selection.selected, tag)
+                val clean = tag.trim().removePrefix("#").trim()
+                if (clean.isNotEmpty()) {
+                    if (BookOrgStore.isReservedTagName(clean)) {
+                        Toast.makeText(context, tagReservedMsg, Toast.LENGTH_SHORT).show()
+                    } else {
+                        orgStore.addTagToBooks(selection.selected, clean)
+                    }
+                }
                 batchTagDialogOpen = false
             },
             onDismiss = { batchTagDialogOpen = false },
@@ -1588,7 +1628,7 @@ fun ReedenLibraryScreen(
     }
 }
 
-internal const val UNGROUPED_KEY = "__ungrouped__"
+private data class OpenedCategoryRoute(val name: String, val syntheticUngrouped: Boolean = false)
 
 @Composable
 private fun groupModeMenuItem(
@@ -1687,7 +1727,7 @@ private fun CategoryOverviewGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        items(groups, key = { it.name }) { group ->
+        items(groups, key = { group -> ShelfFilterLogic.categoryGroupLazyKey(group) }) { group ->
             var menuOpen by remember { mutableStateOf(false) }
             var coverPickOpen by remember { mutableStateOf(false) }
             ReedCard(onClick = { onOpenGroup(group) }) {
@@ -1827,11 +1867,16 @@ private fun ShelfGridView(
     onLongPress: (BookEntity) -> Unit,
     onMore: (BookEntity) -> Unit,
     state: LazyGridState = rememberLazyGridState(),
+    manualReorderEnabled: Boolean = false,
+    onMoveManual: (String, String) -> Unit = { _, _ -> },
 ) {
+    var gridRootOffset by remember { mutableStateOf(Offset.Zero) }
     LazyVerticalGrid(
         columns = if (settings.adaptiveColumns) GridCells.Adaptive(106.dp) else GridCells.Fixed(settings.gridColumns),
         state = state,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { gridRootOffset = it.localToRoot(Offset.Zero) },
         contentPadding = PaddingValues(horizontal = settings.horizontalMarginDp.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(settings.columnSpacingDp.dp),
         verticalArrangement = Arrangement.spacedBy(settings.rowSpacingDp.dp),
@@ -1845,6 +1890,10 @@ private fun ShelfGridView(
                 onClick = onClick,
                 onLongPress = onLongPress,
                 onMore = onMore,
+                manualReorderEnabled = manualReorderEnabled,
+                gridRootOffset = { gridRootOffset },
+                gridState = state,
+                onMoveManual = onMoveManual,
             )
         }
     }
@@ -1860,6 +1909,10 @@ private fun ShelfGridItem(
     onClick: (BookEntity) -> Unit,
     onLongPress: (BookEntity) -> Unit,
     onMore: (BookEntity) -> Unit,
+    manualReorderEnabled: Boolean = false,
+    gridRootOffset: () -> Offset = { Offset.Zero },
+    gridState: LazyGridState? = null,
+    onMoveManual: (String, String) -> Unit = { _, _ -> },
 ) {
     Column(
         modifier = Modifier
@@ -1892,6 +1945,53 @@ private fun ShelfGridItem(
                 contentAlignment = Alignment.Center,
             ) {
                 ReedIcon(R.drawable.ic_r_more_h, Modifier.size(18.dp), Reed.primaryText)
+            }
+            if (manualReorderEnabled) {
+                // Drag handle in manual order mode: reorders via moveManual without
+                // stealing long-press menu / multi-select gestures on the card itself.
+                var handleRootOffset by remember { mutableStateOf(Offset.Zero) }
+                var dragging by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Reed.cardBg.copy(alpha = 0.92f))
+                        .onGloballyPositioned { handleRootOffset = it.localToRoot(Offset.Zero) }
+                        .graphicsLayer { alpha = if (dragging) 0.55f else 1f }
+                        .pointerInput(book.key, gridState) {
+                            detectDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = { dragging = false },
+                                onDragCancel = { dragging = false },
+                            ) { change, _ ->
+                                change.consume()
+                                val gs = gridState ?: return@detectDragGestures
+                                val handlePos = handleRootOffset
+                                val gridPos = gridRootOffset()
+                                val px = handlePos.x - gridPos.x + change.position.x
+                                val py = handlePos.y - gridPos.y + change.position.y
+                                val bounds = gs.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                                    val k = info.key as? String ?: return@mapNotNull null
+                                    ShelfFilterLogic.GridItemBounds(
+                                        key = k,
+                                        left = info.offset.x.toFloat(),
+                                        top = info.offset.y.toFloat(),
+                                        width = info.size.width.toFloat(),
+                                        height = info.size.height.toFloat(),
+                                    )
+                                }
+                                val targetKey = ShelfFilterLogic.gridKeyAt(bounds, px, py)
+                                if (targetKey != null && targetKey != book.key) {
+                                    onMoveManual(book.key, targetKey)
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("⠿", fontSize = 16.sp, color = Reed.primaryText, maxLines = 1)
+                }
             }
         }
         if (!settings.showCoversOnly) {

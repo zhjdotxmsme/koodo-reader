@@ -126,6 +126,8 @@ class TtsSessionController(
         utterances: List<TtsUtterance>,
         startIndex: Int = 0,
     ): TtsPlaybackState {
+        // Never let a previous chapter's utterance keep speaking into the new queue.
+        runCatching { speaker.stop() }
         this.bookKey = bookKey
         this.bookTitle = bookTitle
         this.chapterTitle = chapterTitle
@@ -140,17 +142,19 @@ class TtsSessionController(
     /**
      * Starts or resumes speaking.
      *
-     * Allowed from IDLE, PAUSED, STOPPED and PLAYING (a no-op, returns `false`).
+     * Allowed from IDLE, PAUSED, STOPPED, ERROR and PLAYING (a no-op, returns `false`).
      * Refused while PREPARING (the engine is still initialising — the service calls
-     * [onEngineReady] and then [play]) and from ERROR, which requires a fresh
-     * [load] so the user sees why playback failed instead of an instant retry loop.
+     * [onEngineReady] and then [play]). From ERROR an explicit user [play] retries
+     * the current sentence (desktop "Audio loading failed" → tap play again).
      */
     fun play(): Boolean {
         if (utterances.isEmpty()) return false
         when (state) {
             TtsPlaybackState.PLAYING -> return false
-            TtsPlaybackState.PREPARING, TtsPlaybackState.ERROR -> return false
-            TtsPlaybackState.IDLE, TtsPlaybackState.PAUSED, TtsPlaybackState.STOPPED -> Unit
+            TtsPlaybackState.PREPARING -> return false
+            TtsPlaybackState.ERROR, TtsPlaybackState.IDLE,
+            TtsPlaybackState.PAUSED, TtsPlaybackState.STOPPED,
+            -> Unit
         }
         return speakCurrent()
     }
@@ -227,9 +231,18 @@ class TtsSessionController(
      * Advances to the next sentence, or — at the end of the chapter — leaves the
      * session STOPPED with [chapterFinished] set, exactly like the desktop loop
      * breaking out of `nodeList` and calling `rendition.nextChapter()`.
+     *
+     * Guarded against stale callbacks: ignored unless the session is PLAYING, and
+     * when [expectedUtteranceId] is supplied, only when it matches the utterance
+     * currently being spoken (late `onDone` from a stopped/skipped utterance).
      */
-    fun onUtteranceDone(): Boolean {
+    fun onUtteranceDone(expectedUtteranceId: String? = null): Boolean {
+        if (state != TtsPlaybackState.PLAYING) return false
         if (utterances.isEmpty()) return false
+        if (expectedUtteranceId != null) {
+            val active = current ?: return false
+            if (utteranceId(active) != expectedUtteranceId) return false
+        }
         if (index + 1 >= utterances.size) {
             chapterFinished = true
             state = TtsPlaybackState.STOPPED
@@ -237,14 +250,23 @@ class TtsSessionController(
             return false
         }
         index += 1
+        chapterFinished = false
         state = TtsPlaybackState.PLAYING
         recordResumePoint()
         speak(index)
         return true
     }
 
-    /** Synthesis failed for the current utterance — desktop shows "Audio loading failed, stopped playback". */
-    fun onUtteranceError(message: String): Boolean {
+    /**
+     * Synthesis failed for the current utterance — desktop shows "Audio loading failed, stopped playback".
+     * Late errors after pause/stop (or for a different utterance) are ignored.
+     */
+    fun onUtteranceError(message: String, expectedUtteranceId: String? = null): Boolean {
+        if (state != TtsPlaybackState.PLAYING) return false
+        if (expectedUtteranceId != null) {
+            val active = current ?: return false
+            if (utteranceId(active) != expectedUtteranceId) return false
+        }
         lastError = message
         state = TtsPlaybackState.ERROR
         return true
@@ -290,6 +312,7 @@ class TtsSessionController(
 
         TtsPlaybackState.ERROR -> target == TtsPlaybackState.IDLE ||
             target == TtsPlaybackState.PREPARING ||
+            target == TtsPlaybackState.PLAYING ||
             target == TtsPlaybackState.ERROR
     }
 
@@ -299,6 +322,7 @@ class TtsSessionController(
     private fun speakCurrent(): Boolean {
         val target = current ?: return false
         chapterFinished = false
+        lastError = null
         recordResumePoint()
         state = TtsPlaybackState.PLAYING
         speak(target.index)

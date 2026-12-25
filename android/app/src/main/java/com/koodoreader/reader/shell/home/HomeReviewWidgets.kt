@@ -57,6 +57,8 @@ import com.koodoreader.reader.shell.ui.noteTimestampOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.CancellationException
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -137,8 +139,8 @@ internal fun ReadingCalendarWidget(data: HomeData, actions: HomeActions) {
 @Composable
 internal fun QuoteReviewWidget(data: HomeData, actions: HomeActions) {
     var tick by remember { mutableIntStateOf(1) }
-    val pool = remember(data.annotations, data.booksByKey) {
-        data.annotations.filter { it.selectedText.isNotBlank() && data.booksByKey.containsKey(it.bookKey) }
+    val pool = remember(data.annotations, data.booksByKey, data.privateOrTrashedBookKeys) {
+        homeQuoteReviewPool(data.annotations, data.booksByKey.keys, data.privateOrTrashedBookKeys)
     }
     val item = remember(tick, pool) { pool.shuffled(Random(tick)).firstOrNull() }
 
@@ -257,8 +259,8 @@ internal fun QuoteReviewWidget(data: HomeData, actions: HomeActions) {
 @Composable
 internal fun WordCardWidget(data: HomeData, actions: HomeActions) {
     var tick by remember { mutableIntStateOf(1) }
-    val pool = remember(data.words, data.booksByKey) {
-        data.words.filter { !it.word.isNullOrBlank() && (it.bookKey == null || data.booksByKey.containsKey(it.bookKey)) }
+    val pool = remember(data.words, data.booksByKey, data.privateOrTrashedBookKeys) {
+        homeWordCardPool(data.words, data.booksByKey.keys, data.privateOrTrashedBookKeys)
     }
     val item = remember(tick, pool) { pool.shuffled(Random(tick)).firstOrNull() }
 
@@ -352,11 +354,12 @@ internal fun OnThisDayWidget(data: HomeData, actions: HomeActions) {
     val dayOfMonth = data.todayIso.day
     val thisYear = data.todayIso.year
 
-    val entries = remember(data.sessions, month, dayOfMonth, thisYear, data.booksByKey) {
+    val entries = remember(data.sessions, month, dayOfMonth, thisYear, data.booksByKey, data.privateOrTrashedBookKeys) {
         data.sessions
             .filter {
                 it.day.month == month && it.day.day == dayOfMonth && it.day.year < thisYear &&
-                    it.seconds > 0L && it.bookKey in data.booksByKey
+                    it.seconds > 0L && it.bookKey in data.booksByKey &&
+                    it.bookKey !in data.privateOrTrashedBookKeys
             }
             .groupBy { Pair(it.day.year, it.bookKey) }
             .map { (pair, list) -> Triple(pair.first, pair.second, list.sumOf { s -> s.seconds }) }
@@ -543,9 +546,10 @@ internal fun ReadingTimerWidget(data: HomeData) {
     val recentBooks = remember(data.books, data.recentMillis, data.updatedAtMillis) {
         data.openedBooksSorted().ifEmpty { data.books }.take(8)
     }
-    val selectedBook = selectedBookKey
-        ?.let { key -> recentBooks.firstOrNull { it.key == key } ?: data.booksByKey[key] }
-        ?: recentBooks.firstOrNull()
+    // Only default to the most recent book when the user has NOT explicitly
+    // chosen a book; a missing hidden/deleted selection must not fall back onto
+    // another book's stats.
+    val selectedBook = resolveReadingTimerSelectedBook(selectedBookKey, data.booksByKey, recentBooks)
     var bookMenuExpanded by remember { mutableStateOf(false) }
 
     val savedToast = t("Added to today's reading stats")
@@ -660,21 +664,53 @@ internal fun ReadingTimerWidget(data: HomeData) {
                         if (recording) return@OutlinedButton
                         recording = true
                         // Pause and settle first; only reset after a successful write.
-                        val settledMs = ReadingTimerHub.pauseAndGetElapsedMs()
-                        val secondsToRecord = (settledMs / 1000L).coerceIn(1L, 86_400L)
+                        // Use real running segments (excludes paused & auto-session-suspended time)
+                        // and write them in one batch so retries never double-insert half a batch.
+                        ReadingTimerHub.pauseAndGetElapsedMs()
                         val bookKey = selectedBook?.key
-                        val dayKey = HomeLogic.dayKeyOf(HomeLogic.todayEpochDay())
+                        val realSegments = ReadingTimerHub.consumeSegmentsForSave()
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    StatsWiring.manualStats(appContext).add(
-                                        day = dayKey,
-                                        seconds = secondsToRecord,
-                                        words = 0L,
-                                        bookKey = bookKey,
-                                        note = "Home reading timer",
-                                    )
-                                }.isSuccess
+                                val msByDay = LinkedHashMap<String, Long>()
+                                for (slice in splitTimerSegmentsAcrossDays(realSegments)) {
+                                    if (slice.durationMillis > 0L) {
+                                        msByDay[slice.day] = (msByDay[slice.day] ?: 0L) + slice.durationMillis
+                                    }
+                                }
+                                val totalSec = (msByDay.values.sum() / 1000L).coerceAtMost(86_400L * 365L)
+                                if (msByDay.isEmpty() || totalSec < 1L) {
+                                    false
+                                } else {
+                                    // Integer seconds per day, remainder ms assigned to the largest day so
+                                    // sum(seconds) == totalSec and no 0-second/0-word invalid row is created.
+                                    val secByDay = LinkedHashMap<String, Long>()
+                                    for ((day, ms) in msByDay) secByDay[day] = ms / 1000L
+                                    val largestDay = msByDay.maxByOrNull { it.value }?.key
+                                    if (largestDay != null) {
+                                        val assigned = secByDay.values.sum()
+                                        secByDay[largestDay] = (secByDay[largestDay] ?: 0L) + (totalSec - assigned).coerceAtLeast(0L)
+                                    }
+                                    val baseNow = System.currentTimeMillis()
+                                    val entries = secByDay.entries.filter { it.value > 0L }.mapIndexed { idx, (day, secs) ->
+                                        com.koodoreader.feature.stats.ManualStatEntry.validate(
+                                            day = day,
+                                            seconds = secs.coerceAtMost(com.koodoreader.feature.stats.ManualStatEntry.MAX_SECONDS),
+                                            words = 0L,
+                                            bookKey = bookKey,
+                                            note = "Home reading timer",
+                                            key = "m-timer-${baseNow}-$idx",
+                                            nowMillis = baseNow + idx,
+                                        ).getOrThrow()
+                                    }
+                                    try {
+                                        StatsWiring.manualStats(appContext).addBatch(entries)
+                                        true
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (_: Throwable) {
+                                        false
+                                    }
+                                }
                             }
                             if (ok) {
                                 ReadingTimerHub.reset()

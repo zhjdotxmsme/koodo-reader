@@ -228,6 +228,7 @@ export class View extends HTMLElement {
     #pageProgress
     #cfiProgress
     #searchResults = new Map()
+    #searchGeneration = 0
     #cursorAutohider = new CursorAutohider(this, () =>
         this.hasAttribute('autohide-cursor'))
     isFixedLayout = false
@@ -312,6 +313,7 @@ export class View extends HTMLElement {
         this.#tocProgress = null
         this.#pageProgress = null
         this.#cfiProgress = null
+        this.#searchGeneration++
         this.#searchResults = new Map()
         this.lastLocation = null
         this.history.clear()
@@ -390,8 +392,15 @@ export class View extends HTMLElement {
     async addAnnotation(annotation, remove) {
         const { value } = annotation
         if (value.startsWith(SEARCH_PREFIX)) {
+            const searchGen = annotation.searchGeneration
+            // Late async `addAnnotation` from an older search (or after clearSearch)
+            // must never draw an outline into the current page.
+            if (!remove && searchGen != null && searchGen !== this.#searchGeneration) return
             const cfi = value.replace(SEARCH_PREFIX, '')
-            const { index, anchor } = await this.resolveNavigation(cfi)
+            const resolved = await this.resolveNavigation(cfi)
+            if (!resolved) return
+            if (!remove && searchGen != null && searchGen !== this.#searchGeneration) return
+            const { index, anchor } = resolved
             const obj = this.#getOverlayer(index, anchor)
             if (obj) {
                 const { overlayer, doc } = obj
@@ -631,8 +640,12 @@ export class View extends HTMLElement {
         }
     }
     async * search(opts) {
+        opts = opts || {}
+        // Invalidate any in-flight search before clearing its outlines.
         this.clearSearch()
+        const generation = this.#searchGeneration
         const { searchMatcher } = await import('./search.js')
+        if (generation !== this.#searchGeneration || !this.book) return
         const { sections } = this.book
         const { query, index, results } = opts
         const matcher = searchMatcher(textWalker,
@@ -657,42 +670,68 @@ export class View extends HTMLElement {
         const list = []
         const seen = new Set()
         this.#searchResults.set(index, list)
-        // Add one annotation per unique CFI (a nearby-words match carries several
-        // via `cfis`); dedupe so overlapping CFIs don't collide in #searchResults.
+        // Default behaviour is unchanged when highlightLimit / annotate are omitted:
+        // unlimited outlines, drawn as before. Hosts may pass a cap (or annotate:false)
+        // to avoid painting thousands of outlines for a common character.
+        const limit = opts.highlightLimit == null
+            ? Infinity : Math.max(0, Number(opts.highlightLimit) || 0)
+        const annotate = opts.annotate !== false
+        let highlightCount = 0
+        const inFlight = new Set()
+        // One annotation per unique CFI (a nearby-words match carries several via
+        // `cfis`); dedupe so overlapping CFIs don't collide in #searchResults.
         const addHighlights = (cfis, sink, sinkSeen) => {
-            for (const cfi of cfis) {
-                if (sinkSeen.has(cfi)) continue
+            if (!annotate) return
+            for (const cfi of cfis || []) {
+                if (generation !== this.#searchGeneration) return
+                if (!cfi || sinkSeen.has(cfi)) continue
+                if (highlightCount >= limit) break
                 sinkSeen.add(cfi)
-                const item = { value: SEARCH_PREFIX + cfi }
+                highlightCount++
+                const item = { value: SEARCH_PREFIX + cfi, searchGeneration: generation }
                 sink.push(item)
-                this.addAnnotation(item)
+                const p = Promise.resolve(this.addAnnotation(item))
+                    .catch(() => {})
+                    .finally(() => inFlight.delete(p))
+                inFlight.add(p)
             }
         }
 
-        for await (const result of iter) {
-            if (result.subitems){
-                const sectionList = []
-                const sectionSeen = new Set()
-                for (const item of result.subitems)
-                    addHighlights(item.cfis ?? [item.cfi], sectionList, sectionSeen)
-                this.#searchResults.set(result.index, sectionList)
-                yield {
-                    index: result.index,
-                    label: this.#tocProgress?.getProgress(result.index)?.label ?? '',
-                    subitems: result.subitems,
+        try {
+            for await (const result of iter) {
+                if (generation !== this.#searchGeneration) return
+                if (!result || typeof result !== 'object') continue
+                if (result.subitems){
+                    const sectionList = []
+                    const sectionSeen = new Set()
+                    for (const item of result.subitems)
+                        if (item) addHighlights(item.cfis ?? [item.cfi], sectionList, sectionSeen)
+                    if (sectionList.length) this.#searchResults.set(result.index, sectionList)
+                    yield {
+                        index: result.index,
+                        label: this.#tocProgress?.getProgress(result.index)?.label ?? '',
+                        subitems: result.subitems,
+                    }
+                }
+                else {
+                    if (result.cfi) addHighlights(result.cfis ?? [result.cfi], list, seen)
+                    yield result
                 }
             }
-            else {
-                if (result.cfi) addHighlights(result.cfis ?? [result.cfi], list, seen)
-                yield result
-            }
+            if (generation === this.#searchGeneration) yield 'done'
+        } finally {
+            // `for await` + return inside this generator calls iter.return() automatically;
+            // clear bookkeeping for outlines that were never added is handled by clearSearch.
         }
-        yield 'done'
     }
     clearSearch() {
-        for (const list of this.#searchResults.values())
-            for (const item of list) this.deleteAnnotation(item)
+        this.#searchGeneration++
+        const lists = Array.from(this.#searchResults.values())
         this.#searchResults.clear()
+        for (const list of lists)
+            for (const item of list) {
+                try { Promise.resolve(this.deleteAnnotation(item)).catch(() => {}) } catch (e) {}
+            }
     }
     async initTTS(granularity = 'word', nodeFilter, highlighter) {
         const contents = this.renderer.getContents()

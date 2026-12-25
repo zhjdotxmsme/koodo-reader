@@ -195,6 +195,7 @@ fun BookNotesScreen(
     val exportSuccessMsg = t("Export succeeded")
     val exportEmptyMsg = t("No items to export")
     val exportFailedMsg = t("Export failed")
+    val bookmarkLabel = t("Bookmark")
     val bookAuthors = remember(books) { books.associate { it.key to it.author } }
     val searchPlaceholder = noteKindSearchPlaceholder(kindFilter, baseScopeItems.size)
     val scopeCountTotal = NoteAlignmentLogic.alignedTotalCount(baseScopeItems)
@@ -217,6 +218,7 @@ fun BookNotesScreen(
                     successMessage = exportSuccessMsg,
                     emptyMessage = exportEmptyMsg,
                     failureMessage = exportFailedMsg,
+                    bookmarkLabel = bookmarkLabel,
                 )
             }
         }
@@ -559,7 +561,7 @@ fun BookNotesScreen(
                     )
                     bookTags.forEach { tag ->
                         ReedChip(
-                            label = tag,
+                            label = noteTagDisplayLabel(tag),
                             selected = tagFilter == tag,
                             onClick = { if (!filtersLocked) tagFilter = if (tagFilter == tag) null else tag },
                             capsuleBorder = true,
@@ -667,6 +669,7 @@ fun BookNotesScreen(
                                             successMessage = exportSuccessMsg,
                                             emptyMessage = exportEmptyMsg,
                                             failureMessage = exportFailedMsg,
+                                            bookmarkLabel = bookmarkLabel,
                                         )
                                     }
                                 }
@@ -758,7 +761,7 @@ fun BookNotesScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmBatchDelete = false
-                    selectedItems.forEach { viewModel.delete(it) }
+                    viewModel.deleteAll(selectedItems)
                     selectedKeys = hashSetOf()
                     selectionMode = false
                 }) { Text(t("Delete"), color = Reed.danger) }
@@ -781,9 +784,10 @@ fun BookNotesScreen(
 
     tagEditingItem?.let { item ->
         if (item.kind != AnnotationKind.BOOKMARK) {
+            val editTagSuggestions = remember(bookTags) { bookTags.filter { it != BOOK_REVIEW_TAG } }
             NoteTagEditSheet(
                 item = item,
-                suggestedTags = bookTags,
+                suggestedTags = editTagSuggestions,
                 onDismiss = { tagEditingItem = null },
                 onSave = { newTags -> viewModel.updateNote(item, item.noteText, newTags) },
             )

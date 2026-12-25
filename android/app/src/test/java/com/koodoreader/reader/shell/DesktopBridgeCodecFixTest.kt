@@ -36,84 +36,101 @@ class DesktopBridgeCodecFixTest {
 
     @Test
     fun `noteRowForExport never falls back to 1970 for null kindle or json dates`() {
-        val dayMs = utcMillis(2026, 12, 22)
-        val localNote = NoteEntity(
-            key = dayMs.toString(),
-            bookKey = "b1",
-            date = null,
-            text = "t",
-            cfi = pointCfi,
-            color = HighlightColor.GREEN.code.toLong(),
-        )
-        val exported = DesktopBridge.noteRowForExport(localNote, emptyMap())
-        assertEquals(Date(dayMs), exported.date)
-        val json = DataExport.encode(listOf(exported), DataExport.Format.JSON)
-        assertTrue(json.contains("\"date\":\"2026-12-22\""), "unexpected export json: $json")
-        assertFalse(json.contains("1970-01-01"))
+        val prevTz = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("GMT+08:00"))
+        try {
+            val dayMs = utcMillis(2026, 12, 22)
+            val localNote = NoteEntity(
+                key = dayMs.toString(),
+                bookKey = "b1",
+                date = null,
+                text = "t",
+                cfi = pointCfi,
+                color = HighlightColor.GREEN.code.toLong(),
+            )
+            val exported = DesktopBridge.noteRowForExport(localNote, emptyMap())
+            assertEquals(Date(dayMs), exported.date)
+            val json = DataExport.encode(listOf(exported), DataExport.Format.JSON)
+            assertTrue(json.contains("\"date\":\"2026-12-22\""), "unexpected export json: $json")
+            assertFalse(json.contains("1970-01-01"))
 
-        // Room 1..8 color codes are packed so DataExport emits the palette hex, not #000002.
-        val (styleType, hex) = DataExport.splitColor(exported.color)
-        assertEquals("background", styleType)
-        assertEquals(HighlightColor.GREEN.hex, hex)
+            // Room 1..8 color codes are packed so DataExport emits the palette hex, not #000002.
+            val (styleType, hex) = DataExport.splitColor(exported.color)
+            assertEquals("background", styleType)
+            assertEquals(HighlightColor.GREEN.hex, hex)
 
-        val kindle = localNote.copy(key = "999999", date = "2025-08-09 10:00:00")
-        assertEquals("2025-08-09", exportDateOnly(DesktopBridge.noteRowForExport(kindle, emptyMap()).date))
+            val kindle = localNote.copy(key = "999999", date = "2025-08-09 10:00:00")
+            assertEquals("2025-08-09", exportDateOnly(DesktopBridge.noteRowForExport(kindle, emptyMap()).date))
 
-        val jsonDate = localNote.copy(key = "not-a-number", date = """{"year":2024,"month":3,"day":7}""")
-        assertEquals("2024-03-07", exportDateOnly(DesktopBridge.noteRowForExport(jsonDate, emptyMap()).date))
+            val jsonDate = localNote.copy(key = "not-a-number", date = """{"year":2024,"month":3,"day":7}""")
+            assertEquals("2024-03-07", exportDateOnly(DesktopBridge.noteRowForExport(jsonDate, emptyMap()).date))
 
-        // Last-resort fallback is `now`, never epoch 0.
-        val nowMs = 1_700_000_000_000L
-        assertEquals(Date(nowMs), DesktopBridge.resolveExportDate(null, "non-numeric-key", nowMs))
+            // Last-resort fallback is `now`, never epoch 0.
+            val nowMs = 1_700_000_000_000L
+            assertEquals(Date(nowMs), DesktopBridge.resolveExportDate(null, "non-numeric-key", nowMs))
 
-        val word = WordEntity(key = dayMs.toString(), date = null)
-        assertEquals(Date(dayMs), DesktopBridge.wordRowForExport(word, emptyMap()).date)
+            val word = WordEntity(key = dayMs.toString(), date = null)
+            assertEquals(Date(dayMs), DesktopBridge.wordRowForExport(word, emptyMap()).date)
+        } finally {
+            TimeZone.setDefault(prevTz)
+        }
     }
 
     @Test
     fun `desktop backup export writes recordLocation JSON hex color date object and JSON tags`() {
-        val dayMs = utcMillis(2026, 12, 22)
-        val rangeCfi = CfiAnchor.rangeCfi(startCfi, endCfi)
-        val note = NoteEntity(
-            key = dayMs.toString(),
-            bookKey = "bk-1",
-            date = null,
-            chapter = "Chapter 1",
-            chapterIndex = 4L,
-            text = "marked text",
-            cfi = rangeCfi,
-            range = """{"characterRange":{"start":0,"end":10}}""",
-            notes = "我的想法",
-            percentage = "0.42",
-            color = HighlightColor.PURPLE.code.toLong(),
-            tag = """["sci-fi","quote,with comma"]""",
-        )
-        val row = DesktopBridge.noteToDesktopRow(note, nowMillis = dayMs)
+        val prevTz = TimeZone.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("GMT+08:00"))
+        try {
+            val dayMs = utcMillis(2026, 12, 22)
+            val rangeCfi = CfiAnchor.rangeCfi(startCfi, endCfi)
+            val note = NoteEntity(
+                key = dayMs.toString(),
+                bookKey = "bk-1",
+                date = null,
+                chapter = "Chapter 1",
+                chapterIndex = 4L,
+                text = "marked text",
+                cfi = rangeCfi,
+                range = """{"characterRange":{"start":0,"end":10}}""",
+                notes = "我的想法",
+                percentage = "0.42",
+                color = HighlightColor.PURPLE.code.toLong(),
+                tag = """["sci-fi","quote,with comma"]""",
+            )
+            val row = DesktopBridge.noteToDesktopRow(note, nowMillis = dayMs)
 
-        // Desktop SQLite writer compatibility: only String/Long/Double/null values.
-        assertTrue(row.values.all { it == null || it is String || it is Long || it is Double })
+            // Desktop SQLite writer compatibility: only String/Long/Double/null values.
+            assertTrue(row.values.all { it == null || it is String || it is Long || it is Double })
 
-        val cfiText = row["cfi"] as String
-        val cfiJson = parseJson(cfiText) as JsonValue.JsonObject
-        assertEquals(startCfi, cfiJson["cfi"].asString())
-        assertNotNull(cfiJson["cfiEnd"].asString())
+            val cfiText = row["cfi"] as String
+            val cfiJson = parseJson(cfiText) as JsonValue.JsonObject
+            assertEquals(startCfi, cfiJson["cfi"].asString())
+            assertNotNull(cfiJson["cfiEnd"].asString())
 
-        assertEquals(HighlightColor.PURPLE.hex, row["color"])
-        assertTrue(row["date"] is String, "desktop sqliteToJson.notes JSON.parses date column")
-        val dateObj = parseJson(row["date"] as String) as JsonValue.JsonObject
-        assertEquals(2026L, dateObj["year"].asLong())
-        assertEquals(12L, dateObj["month"].asLong()) // 1-based month
-        assertEquals(22L, dateObj["day"].asLong())
+            // Desktop `export.ts` splits `styleType-color` on "-".
+            assertEquals("background-${HighlightColor.PURPLE.hex}", row["color"])
+            assertEquals(
+                HighlightColor.PURPLE.code.toLong(),
+                DesktopBridge.parseColorToCode(row["color"]),
+            )
+            assertTrue(row["date"] is String, "desktop sqliteToJson.notes JSON.parses date column")
+            val dateObj = parseJson(row["date"] as String) as JsonValue.JsonObject
+            assertEquals(2026L, dateObj["year"].asLong())
+            assertEquals(12L, dateObj["month"].asLong()) // 1-based month
+            assertEquals(22L, dateObj["day"].asLong())
 
-        assertTrue(row["tag"] is String, "desktop sqliteToJson.notes JSON.parses tag column")
-        val tags = parseJson(row["tag"] as String) as JsonValue.JsonArray
-        assertEquals(listOf("sci-fi", "quote,with comma"), tags.items.mapNotNull { it.asString() })
-        assertEquals(4L, row["chapterIndex"])
+            assertTrue(row["tag"] is String, "desktop sqliteToJson.notes JSON.parses tag column")
+            val tags = parseJson(row["tag"] as String) as JsonValue.JsonArray
+            assertEquals(listOf("sci-fi", "quote,with comma"), tags.items.mapNotNull { it.asString() })
+            assertEquals(4L, row["chapterIndex"])
 
-        // Re-importing our own export yields the same range CFI and color in Room.
-        val backToRoom = DesktopBridge.noteFromDesktopRow(row)
-        assertEquals(rangeCfi, backToRoom.cfi)
-        assertEquals(HighlightColor.PURPLE.code.toLong(), backToRoom.color)
+            // Re-importing our own export yields the same range CFI and color in Room.
+            val backToRoom = DesktopBridge.noteFromDesktopRow(row)
+            assertEquals(rangeCfi, backToRoom.cfi)
+            assertEquals(HighlightColor.PURPLE.code.toLong(), backToRoom.color)
+        } finally {
+            TimeZone.setDefault(prevTz)
+        }
     }
 
     @Test
@@ -314,12 +331,5 @@ class DesktopBridgeCodecFixTest {
         return cal.timeInMillis
     }
 
-    private fun exportDateOnly(date: Date): String {
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        cal.time = date
-        return String.format(
-            Locale.US, "%04d-%02d-%02d",
-            cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH),
-        )
-    }
+    private fun exportDateOnly(date: Date): String = DataExport.formatLocalDate(date)
 }

@@ -123,6 +123,24 @@ fun ShelfFilterSheet(
             }
         }
 
+        // Quick filter toggle capsules (always accessible regardless of active tab).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ReedChip(
+                label = t("Favorites"),
+                selected = state.favoritesOnly,
+                onClick = { onStateChange(state.copy(favoritesOnly = !state.favoritesOnly)) },
+                icon = R.drawable.ic_r_star,
+                capsuleBorder = true,
+            )
+        }
+
         // Pill tabs (标签 / 分类 / 作者 / 格式 / 评分)
         Row(
             modifier = Modifier

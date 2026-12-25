@@ -1,5 +1,6 @@
 package com.koodoreader.reader.shell.shelf
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -332,8 +333,10 @@ fun ShelfBookActionSheet(
 
                     "tags" -> {
                         var input by remember { mutableStateOf("") }
+                        val reservedTagMsg = t("Tag name is reserved")
                         val selected = org.bookTags[book.key].orEmpty().toSet()
                         val allTags = (org.bookTags.values.flatten() + selected).toSet().sorted()
+                            .filterNot { BookOrgStore.isReservedTagName(it) }
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(
@@ -346,10 +349,14 @@ fun ShelfBookActionSheet(
                                 Spacer(Modifier.width(8.dp))
                                 Button(
                                     onClick = {
-                                        val clean = input.trim().removePrefix("#")
+                                        val clean = input.trim().removePrefix("#").trim()
                                         if (clean.isNotEmpty()) {
-                                            orgStore.setBookTags(book.key, (selected + clean).toList())
-                                            input = ""
+                                            if (BookOrgStore.isReservedTagName(clean)) {
+                                                Toast.makeText(context, reservedTagMsg, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                orgStore.setBookTags(book.key, (selected + clean).toList())
+                                                input = ""
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = Reed.primary),

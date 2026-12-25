@@ -137,16 +137,25 @@ class StreamingTextIndexTest {
     }
     @Test
     fun `custom parser regex overrides the built-in title rules`() {
-        // The built-in rules would never match "SECTION 1/2"; the custom
-        // regex must, and a built-in title line must then be body text.
-        val text = "intro\nSECTION 1\nbody one\nSECTION 2\nbody two"
-        val source = RecordingSource(text.toByteArray(StandardCharsets.UTF_8))
+        // `^@` never matches any built-in title rule; the built-in Chinese title
+        // line inside the text must be treated as body text, not a chapter break.
+        val text = "@第一章 起点\n正文一\n第一章 内置规则本可匹配但不生效\n正文续\n@第二章 终点\n正文二"
+        val bytes = text.toByteArray(StandardCharsets.UTF_8)
+        val source = RecordingSource(bytes)
         val index = openIndex(
             source,
-            options = StreamingTextIndex.Options(parserRegex = "^SECTION\\s+\\d+.*$"),
+            options = StreamingTextIndex.Options(parserRegex = "^@"),
         )
-        val titles = index.spans.filter { !it.preface }.map { it.title }
-        assertTrue(titles.any { it.contains("SECTION 1") }, "custom regex chapters, got: $titles")
+        assertEquals(2, index.spans.size, "expected exactly 2 custom chapters, got: ${index.spans}")
+        assertEquals(listOf("@第一章 起点", "@第二章 终点"), index.spans.map { it.title })
+
+        val loader = TextChapterLoader.open(source, index)
+        assertTrue(loader.load("c0").blocks.joinToString("\n") { it.text }.contains("内置规则本可匹配但不生效"))
+        assertTrue(loader.load("c1").blocks.joinToString("\n") { it.text }.contains("正文二"))
+
+        // Sanity check: built-in rules on the same file DO match the 第一章 line.
+        val builtinIndex = openIndex(RecordingSource(bytes))
+        assertTrue(builtinIndex.spans.map { it.title }.any { it.contains("内置规则本可匹配") })
     }
 
     @Test
@@ -155,5 +164,78 @@ class StreamingTextIndexTest {
         val source = RecordingSource(text.toByteArray(StandardCharsets.UTF_8))
         val index = openIndex(source, options = StreamingTextIndex.Options(parserRegex = "["))
         assertEquals(3, index.spans.size, "invalid regex must fall back, not crash")
+    }
+
+    @Test
+    fun `utf8 with and without BOM via real CharsetDetector never duplicates BOM offset`() {
+        val text = "第一章 开始\n正文甲\n\n第二章 后续\n正文乙"
+
+        // With UTF-8 BOM (EF BB BF): CharsetDetector returns bomLength = 3.
+        val bomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + text.toByteArray(StandardCharsets.UTF_8)
+        val bomSource = RecordingSource(bomBytes)
+        val bomGuess = CharsetDetector.detect(bomBytes)
+        assertEquals(3, bomGuess.bomLength)
+        val bomIndex = StreamingTextIndex(bomSource, bomGuess).buildIndex()
+        assertEquals(2, bomIndex.spans.size, "title on very first line must not emit a preface span")
+        assertEquals(3L, bomIndex.spans[0].byteStart)
+        assertEquals("第一章 开始", bomIndex.spans[0].title)
+        assertEquals("第二章 后续", bomIndex.spans[1].title)
+        val bomLoader = TextChapterLoader.open(bomSource, bomIndex)
+        val ch0 = bomLoader.load("c0").blocks.joinToString("\n") { it.text }
+        val ch1 = bomLoader.load("c1").blocks.joinToString("\n") { it.text }
+        assertFalse(ch0.contains('\uFEFF'), "chapter 0 must not contain BOM character: $ch0")
+        assertFalse(ch1.contains('\uFEFF'), "chapter 1 must not contain BOM character: $ch1")
+        assertTrue(ch0.startsWith("第一章 开始"))
+        assertTrue(ch1.startsWith("第二章 后续"), "chapter 1 must start with 第, got: $ch1")
+
+        // Without BOM: CharsetDetector returns bomLength = 0, offsets from 0.
+        val plainBytes = text.toByteArray(StandardCharsets.UTF_8)
+        val plainSource = RecordingSource(plainBytes)
+        val plainGuess = CharsetDetector.detect(plainBytes)
+        assertEquals(0, plainGuess.bomLength)
+        val plainIndex = StreamingTextIndex(plainSource, plainGuess).buildIndex()
+        assertEquals(0L, plainIndex.spans[0].byteStart)
+        val plainLoader = TextChapterLoader.open(plainSource, plainIndex)
+        assertTrue(plainLoader.load("c1").blocks.joinToString("\n") { it.text }.startsWith("第二章 后续"))
+    }
+
+    @Test
+    fun `utf16le and utf16be with BOM split on 2 byte aligned newlines only`() {
+        // 「上」 is U+4E0A: LE bytes [0A, 4E], BE bytes [4E, 0A]. A raw 0x0A byte scan
+        // splits right through this character. Odd windowBytes (5) also forces
+        // window boundaries onto odd byte offsets unless alignment is enforced.
+        val text = "第一章 标题\r\n上面有 上 字混排 English A\n第二章 后续\r\n正文乙 上"
+        for ((charsetName, bom) in listOf(
+            Pair("UTF-16LE", byteArrayOf(0xFF.toByte(), 0xFE.toByte())),
+            Pair("UTF-16BE", byteArrayOf(0xFE.toByte(), 0xFF.toByte())),
+        )) {
+            val bodyBytes = text.toByteArray(Charset.forName(charsetName))
+            val bytes = bom + bodyBytes
+            val source = RecordingSource(bytes)
+            val guess = CharsetDetector.detect(bytes)
+            assertEquals(charsetName, guess.charset)
+            assertEquals(2, guess.bomLength)
+            val options = StreamingTextIndex.Options(windowBytes = 5)
+            val index = StreamingTextIndex(source, guess, options).buildIndex()
+
+            assertEquals(2, index.spans.size, "$charsetName chapter count, spans=${index.spans}")
+            assertEquals(2L, index.spans[0].byteStart)
+            assertEquals("第一章 标题", index.spans[0].title)
+            assertEquals("第二章 后续", index.spans[1].title)
+            for (span in index.spans) {
+                assertEquals(0L, (span.byteStart - 2L) % 2L, "$charsetName byteStart must be code-unit aligned")
+                assertEquals(0L, (span.byteEnd - 2L) % 2L, "$charsetName byteEnd must be code-unit aligned")
+            }
+
+            val loader = TextChapterLoader.open(source, index)
+            val ch0 = loader.load("c0").blocks.joinToString("\n") { it.text }
+            val ch1 = loader.load("c1").blocks.joinToString("\n") { it.text }
+            assertFalse(ch0.contains('\uFEFF'))
+            assertFalse(ch1.contains('\uFEFF'))
+            assertTrue(ch0.contains("上"), "$charsetName chapter 0 lost 上: $ch0")
+            assertTrue(ch0.contains("English"), "$charsetName chapter 0 lost English: $ch0")
+            assertTrue(ch1.startsWith("第二章 后续"), "$charsetName chapter 1 lost 第: $ch1")
+            assertTrue(ch1.contains("正文乙 上"), "$charsetName chapter 1 lost tail 上: $ch1")
+        }
     }
 }

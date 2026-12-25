@@ -173,13 +173,21 @@ fun ReaderControlCenterSheet(
                         Spacer(Modifier.height(SpaceTokens.lg.dp))
                         PageInfoBarSection(
                             settings = pageInfoSettings,
-                            onChange = onPageInfoSettings,
+                            onChange = { next ->
+                                val (p, h) = HeaderFooterMutualExclusion.pageInfoChanged(next, headerConfig)
+                                onPageInfoSettings(p)
+                                if (h != headerConfig) onHeaderConfig(h)
+                            },
                         )
                         Spacer(Modifier.height(SpaceTokens.lg.dp))
                         // P0-5: the configurable header/footer bar.
                         HeaderChromeSection(
                             config = headerConfig,
-                            onChange = onHeaderConfig,
+                            onChange = { next ->
+                                val (h, p) = HeaderFooterMutualExclusion.legacyHeaderChanged(next, pageInfoSettings)
+                                onHeaderConfig(h)
+                                if (p != pageInfoSettings) onPageInfoSettings(p)
+                            },
                         )
                     }
                 }
@@ -188,6 +196,33 @@ fun ReaderControlCenterSheet(
     }
 }
 
+
+/** Pure mutual-exclusion policy for the two page header/footer implementations. */
+object HeaderFooterMutualExclusion {
+    /**
+     * Enabling new always-on page info header/footer turns off the legacy
+     * [HeaderChromeConfig.enabled] strip; turning page info off never force-enables legacy.
+     */
+    fun pageInfoChanged(
+        next: com.koodoreader.reader.shell.ReaderPageInfoSettings,
+        header: HeaderChromeConfig,
+    ): Pair<com.koodoreader.reader.shell.ReaderPageInfoSettings, HeaderChromeConfig> {
+        val legacy = if (next.showHeader || next.showFooter) header.copy(enabled = false) else header
+        return next to legacy
+    }
+
+    /**
+     * Enabling the legacy header/footer strip turns off new page info header
+     * and footer (keeping `doubleTapLookup` untouched).
+     */
+    fun legacyHeaderChanged(
+        next: HeaderChromeConfig,
+        pageInfo: com.koodoreader.reader.shell.ReaderPageInfoSettings,
+    ): Pair<HeaderChromeConfig, com.koodoreader.reader.shell.ReaderPageInfoSettings> {
+        val info = if (next.enabled) pageInfo.copy(showHeader = false, showFooter = false) else pageInfo
+        return next to info
+    }
+}
 
 @Composable
 private fun PageInfoBarSection(

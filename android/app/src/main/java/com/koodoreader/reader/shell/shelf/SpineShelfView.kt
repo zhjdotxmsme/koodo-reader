@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -147,8 +148,8 @@ private fun SpineSkin(
                 )
             }
             else -> {
-                if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                    val srcW = (bmp.width * 0.14f).toInt().coerceIn(2, bmp.width)
+                val crop = if (bmp != null) ShelfFilterLogic.standingSpineCrop(bmp.width, bmp.height) else null
+                if (bmp != null && crop != null) {
                     val dstW = size.width.roundToInt().coerceAtLeast(1)
                     val dstH = size.height.roundToInt().coerceAtLeast(1)
                     drawIntoCanvas { canvas ->
@@ -157,7 +158,7 @@ private fun SpineSkin(
                         )
                         canvas.nativeCanvas.drawBitmap(
                             bmp,
-                            android.graphics.Rect(0, 0, srcW, bmp.height),
+                            android.graphics.Rect(crop.left, crop.top, crop.right, crop.bottom),
                             android.graphics.RectF(0f, 0f, dstW.toFloat(), dstH.toFloat()),
                             paint,
                         )
@@ -383,19 +384,18 @@ private fun HorizontalStackBook(
             .clip(RoundedCornerShape(1.5.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongPress),
     ) {
-        if (bmp != null) {
+        val crop = if (bmp != null) ShelfFilterLogic.horizontalStackCrop(bmp.width, bmp.height) else null
+        if (bmp != null && crop != null) {
             // Top band of cover as horizontal spine art, blended over cloth color.
             Canvas(Modifier.fillMaxSize()) {
                 drawRect(color = cloth)
-                val srcH = (bmp.height * 0.13f).toInt().coerceIn(2, bmp.height)
-                val srcW = (bmp.width * 0.86f).toInt().coerceAtLeast(2)
                 drawIntoCanvas { canvas ->
                     val paint = android.graphics.Paint(
                         android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG,
                     )
                     canvas.nativeCanvas.drawBitmap(
                         bmp,
-                        android.graphics.Rect(0, (bmp.height * 0.04f).toInt(), srcW, (bmp.height * 0.04f).toInt() + srcH),
+                        android.graphics.Rect(crop.left, crop.top, crop.right, crop.bottom),
                         android.graphics.RectF(0f, 0f, size.width, size.height),
                         paint,
                     )
@@ -636,7 +636,7 @@ internal fun SpineCategoryWall(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = sideMargin, vertical = 16.dp),
         ) {
-            items(items = boards, key = { board -> "cat-board-" + board.first().name }) { clusters ->
+            itemsIndexed(boards, key = { index, board -> "cat-board-$index-" + (board.firstOrNull()?.name ?: "") }) { _, clusters ->
                 Column(modifier = Modifier.fillMaxWidth().padding(bottom = 26.dp)) {
                     Box(
                         modifier = Modifier

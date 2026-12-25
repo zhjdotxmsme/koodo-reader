@@ -48,6 +48,12 @@ data class AnnotationSnapshot(
     val range: String? = null,
     /** Room `notes.tag` payload (JSON array string or legacy comma list). */
     val tag: String? = null,
+    /**
+     * Last content-modified time (epoch millis), tracked outside Room because
+     * `notes` has no `updatedAt` column (schema.lock). Optional on the wire so
+     * legacy peers decode unchanged; `null` falls back to legacy local-first fill.
+     */
+    val updatedAt: Long? = null,
 )
 
 data class BookmarkSnapshot(
@@ -59,6 +65,8 @@ data class BookmarkSnapshot(
     val percentage: String? = null,
     /** Chapter title — distinct from the bookmark `label` (user caption). */
     val chapter: String? = null,
+    /** Last content-modified time (epoch millis); optional for legacy peers. */
+    val updatedAt: Long? = null,
 )
 
 data class ReadingSessionSnapshot(
@@ -76,6 +84,16 @@ data class SyncSnapshot(
     val bookmarks: List<BookmarkSnapshot> = emptyList(),
     val settings: Map<String, String> = emptyMap(),
     val statistics: List<ReadingSessionSnapshot> = emptyList(),
+    /**
+     * Tombstones for deleted notes/highlights. Keys are also listed in
+     * [deletedAnnotationKeys] for readers that only understand string lists;
+     * [deletedAnnotations] carries `key -> deletedAtMillis` so peers can apply
+     * LWW between a tombstone and a newer re-created/modified row.
+     */
+    val deletedAnnotationKeys: List<String> = emptyList(),
+    val deletedBookmarkKeys: List<String> = emptyList(),
+    val deletedAnnotations: Map<String, Long> = emptyMap(),
+    val deletedBookmarks: Map<String, Long> = emptyMap(),
 ) {
     companion object {
         fun fixture(): SyncSnapshot = SyncSnapshot(

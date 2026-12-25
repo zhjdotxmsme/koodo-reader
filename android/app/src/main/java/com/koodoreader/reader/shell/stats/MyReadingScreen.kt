@@ -77,6 +77,7 @@ private class ReadingTimelineEntry(
     val fraction: Double,
     val totalSeconds: Long,
     val words: Long,
+    val estimatedWords: Boolean = false,
 )
 
 private class TimelineYearGroup(
@@ -114,7 +115,6 @@ fun MyReadingScreen(
 
     val libraryPrefs = remember(context) { LibraryPrefs(context) }
     val trashedKeys = remember(libraryPrefs, resumeTick) { libraryPrefs.trashed() }
-    val showPrivate = remember(libraryPrefs, resumeTick) { libraryPrefs.showPrivate }
     val progressPrefs = remember(context) { ReaderProgressPrefs(context) }
 
     var tabIndex by rememberSaveable { mutableStateOf(0) }
@@ -126,10 +126,10 @@ fun MyReadingScreen(
     val collapsedMonths = remember { mutableStateMapOf<String, Boolean>() }
 
     val entries = remember(
-        books, sessions, manualEntries, progressFractions, recentMillis, trashedKeys, showPrivate, progressPrefs,
+        books, sessions, manualEntries, progressFractions, recentMillis, trashedKeys, orgSnapshot, progressPrefs,
     ) {
         val hiddenKeys = books.filter { it.key in trashedKeys || it.isPrivate }.map { it.key }.toSet() + trashedKeys
-        val nonTrashed = books.filter { it.key !in trashedKeys && (!it.isPrivate || showPrivate) }
+        val nonTrashed = books.filter { it.key !in trashedKeys && !it.isPrivate }
         val sessionByBook = sessions.filter { it.bookKey !in hiddenKeys }.groupBy { it.bookKey }
         val manualByBook = manualEntries.filter { it.bookKey != null && it.bookKey !in hiddenKeys }.groupBy { it.bookKey!! }
 
@@ -187,12 +187,11 @@ fun MyReadingScreen(
             val totalSec = bSessions.sumOf { it.seconds } + bManual.sumOf { it.seconds }
             val recordedWords = bSessions.sumOf { it.words } + bManual.sumOf { it.words }
             val frac = (progressFractions[key] ?: 0.0).coerceIn(0.0, 1.0)
-            val estWords = if (recordedWords > 0L) {
-                recordedWords
-            } else {
-                val chars = b.totalChars ?: 0
-                if (chars > 0) (chars * frac).toLong() else 0L
-            }
+            val (estWords, isEstimatedWords) = timelineWordsWithEstimate(
+                recordedWords = recordedWords,
+                totalChars = b.totalChars,
+                fraction = frac,
+            )
 
             ReadingTimelineEntry(
                 book = b,
@@ -205,6 +204,7 @@ fun MyReadingScreen(
                 fraction = frac,
                 totalSeconds = totalSec,
                 words = estWords,
+                estimatedWords = isEstimatedWords,
             )
         }
     }
@@ -423,7 +423,8 @@ private fun buildTimelineShareText(title: String, entries: List<ReadingTimelineE
             .append(" — ")
             .append(statsPercentText(e.fraction))
         if (e.words > 0L) {
-            sb.append(" · ").append(sepWords.replace("{w}", formatCompactCount(e.words)))
+            val wText = formatTimelineWordsValue(e.words, e.estimatedWords, formatCompactCount(e.words))
+            sb.append(" · ").append(sepWords.replace("{w}", wText))
         }
         if (e.totalSeconds > 0L) {
             sb.append(" · ").append(statsFormatDuration(e.totalSeconds))
@@ -566,7 +567,12 @@ private fun TimelineBookRow(
                         }
                         metaParts.add(startedText)
                         if (entry.words > 0L) {
-                            metaParts.add(t("{w} words").replace("{w}", formatCompactCount(entry.words)))
+                            val wText = formatTimelineWordsValue(
+                                entry.words,
+                                entry.estimatedWords,
+                                formatCompactCount(entry.words),
+                            )
+                            metaParts.add(t("{w} words").replace("{w}", wText))
                         }
                         if (entry.totalSeconds > 0L) {
                             metaParts.add(statsFormatDuration(entry.totalSeconds))

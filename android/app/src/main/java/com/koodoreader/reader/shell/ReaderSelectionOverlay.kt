@@ -135,26 +135,34 @@ fun ReedenSelectionHandle(
     onDragProbe: (x: Float, y: Float) -> Unit,
     onDragEnd: () -> Unit,
     modifier: Modifier = Modifier,
+    minCenterXPx: Float = Float.NEGATIVE_INFINITY,
+    maxCenterXPx: Float = Float.POSITIVE_INFINITY,
+    minCenterYPx: Float = Float.NEGATIVE_INFINITY,
+    maxCenterYPx: Float = Float.POSITIVE_INFINITY,
 ) {
     val density = LocalDensity.current
     val stemPx = with(density) { 10.dp.toPx() }
     val dotR = with(density) { 6.dp.toPx() }
+    val fallbackLineHeightPx = with(density) { 24.dp.toPx() }
     val dotCenterY = SelectionCardGeometry.handleDotCenterY(lineTop, lineBottom, isStartHandle, stemPx, dotR)
-    val probeYOffset = if (isStartHandle) (stemPx + dotR) else -(stemPx + dotR)
+    val baseDrawX = SelectionCardGeometry.clampAxis(anchorX, minCenterXPx, maxCenterXPx)
+    val baseDrawDotY = SelectionCardGeometry.clampAxis(dotCenterY, minCenterYPx, maxCenterYPx)
+    val probeYOffset = SelectionCardGeometry.handleProbeY(lineTop, lineBottom, isStartHandle, fallbackLineHeightPx) - baseDrawDotY
 
-    val currentX by rememberUpdatedState(anchorX)
-    val currentDotY by rememberUpdatedState(dotCenterY)
+    val currentX by rememberUpdatedState(baseDrawX)
+    val currentDotY by rememberUpdatedState(baseDrawDotY)
+    val currentProbeOffset by rememberUpdatedState(probeYOffset)
     val posRef = remember { floatArrayOf(0f, 0f) }
     var visualDelta by remember { mutableStateOf(Offset.Zero) }
     var dragging by remember { mutableStateOf(false) }
-    LaunchedEffect(anchorX, lineTop, lineBottom) {
+    LaunchedEffect(baseDrawX, baseDrawDotY, lineTop, lineBottom) {
         if (!dragging) visualDelta = Offset.Zero
     }
 
     val boxSizeDp = 44.dp
     val halfBoxPx = with(density) { (boxSizeDp / 2).toPx() }
-    val drawX = anchorX + visualDelta.x
-    val drawDotY = dotCenterY + visualDelta.y
+    val drawX = SelectionCardGeometry.clampAxis(baseDrawX + visualDelta.x, minCenterXPx, maxCenterXPx)
+    val drawDotY = SelectionCardGeometry.clampAxis(baseDrawDotY + visualDelta.y, minCenterYPx, maxCenterYPx)
     val topLeftY = drawDotY - halfBoxPx
 
     Box(
@@ -185,7 +193,7 @@ fun ReedenSelectionHandle(
                         posRef[0] += dragAmount.x
                         posRef[1] += dragAmount.y
                         visualDelta = Offset(posRef[0] - currentX, posRef[1] - currentDotY)
-                        onDragProbe(posRef[0], posRef[1] + probeYOffset)
+                        onDragProbe(posRef[0], posRef[1] + currentProbeOffset)
                     },
                 )
             },

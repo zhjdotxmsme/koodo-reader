@@ -21,7 +21,7 @@ class NotesCenterLogicTest {
         val b = item("3", "b1", AnnotationKind.BOOKMARK, "").copy(label = "书签1")
         val all = listOf(h, n, b, standalone)
 
-        assertEquals(listOf("1", "2", "4"), all.filter { NoteKindFilter.HIGHLIGHT.matches(it) }.map { it.key })
+        assertEquals(listOf("1", "2"), all.filter { NoteKindFilter.HIGHLIGHT.matches(it) }.map { it.key })
         assertEquals(listOf("2", "4"), all.filter { NoteKindFilter.NOTE.matches(it) }.map { it.key })
         assertEquals(listOf("3"), all.filter { NoteKindFilter.BOOKMARK.matches(it) }.map { it.key })
         assertEquals(4, all.filter { NoteKindFilter.ALL.matches(it) }.size)

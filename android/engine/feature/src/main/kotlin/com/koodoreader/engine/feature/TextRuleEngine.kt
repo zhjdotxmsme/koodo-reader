@@ -62,16 +62,22 @@ class TextRuleEngine(
 
             val replacement = if (rule.type == TextRule.TYPE_DELETE) "" else rule.replacement
             current = if (rule.isRegex && replacement.contains("\${")) {
-                // D-EDIT-02 arithmetic: ${+N} / ${-N} offsets capture group 1.
-                // Kotlin's MatchResult gives typed groups, so expansion and
-                // escaping run per match.
+                // D-EDIT-02 arithmetic + group refs: ${+N}/${-N}/${*N}/${/N} offset
+                // group 1 arithmetically; $1/$2/${1} expand to group text. The
+                // Regex.replace(input, transform) lambda inserts its result
+                // LITERALLY, so backslashes (`\path`) and `$` in group text are
+                // never re-interpreted or corrupted by escapeReplacement.
                 try {
-                    regex.replace(current) { m ->
-                        // groupValues[1] = the first capture group (index 0 is
-                        // the whole match).
-                        val expanded = expandArithmetic(replacement, m.groupValues.drop(1))
-                        escapeReplacement(expanded, isRegex = true)
+                    val ruleWarnings = LinkedHashSet<String>()
+                    val replaced = regex.replace(current) { m ->
+                        val (expanded, tokenWarnings) = expandReplacementTokens(replacement, m)
+                        ruleWarnings.addAll(tokenWarnings)
+                        expanded
                     }
+                    if (ruleWarnings.isNotEmpty()) {
+                        warnings += ruleWarnings.map { "rule '${rule.id}': $it" }
+                    }
+                    replaced
                 } catch (e: Exception) {
                     warnings += "rule '${rule.id}': replacement failed " +
                         "(${e.message ?: e::class.simpleName}) skipped"
@@ -125,22 +131,123 @@ class TextRuleEngine(
     }
 
     /**
-     * D-EDIT-02 arithmetic in regex replacements: `${+N}` / `${-N}` takes the
-     * FIRST capture group's number, adds/subtracts N and emits the result —
-     * the common form of Reeden's "arithmetic in replacement" (e.g.
-     * `第(\d+)章` → `第${+1}章` renumbers every chapter by one). Surrounding
-     * text is kept as-is; a non-numeric group emits the token untouched.
+     * D-EDIT-02 token expansion for `${...}` regex replacements.
+     *
+     * Scans [template] left-to-right and returns `(expandedText, warnings)`:
+     *  - `${+N}` / `${-N}` / `${*N}` / `${/N}` apply `+ - * /` to capture group 1's
+     *    number via [BigDecimal] (no Long overflow, no NaN/Infinity; division uses
+     *    scale 10 `HALF_UP` then `stripTrailingZeros().toPlainString()`). Division
+     *    by zero or non-numeric group 1 keeps the original token verbatim and warns.
+     *  - `$1`..`$99` (including `${1}`) expand to `match.groups[idx]?.value ?: ""`.
+     *    Out-of-range group indices keep the original token verbatim and warn.
+     *  - All other characters — including `\` — are kept literally untouched.
      */
-    private fun expandArithmetic(replacement: String, groups: List<String>): String {
-        if (!replacement.contains("\${")) return replacement
-        return ARITHMETIC_TOKEN.replace(replacement) { match ->
-            val op = match.groupValues[1]
-            val delta = match.groupValues[2].toInt()
-            // [groups] excludes the whole-match entry: index 0 = capture 1.
-            val base = groups.getOrNull(0)?.toLongOrNull() ?: return@replace match.value
-            (if (op == "+") base + delta else base - delta).toString()
+    internal fun expandReplacementTokens(
+        template: String,
+        match: MatchResult,
+    ): Pair<String, List<String>> {
+        val out = StringBuilder(template.length + 16)
+        val warnings = ArrayList<String>()
+        // Kotlin MatchResult 无 groupCount 属性；groupValues 含 group 0，故 size - 1 即最大组号。
+        val groupCount = (match.groupValues.size - 1).coerceAtLeast(0)
+        var i = 0
+        while (i < template.length) {
+            val c = template[i]
+            if (c != '$' || i + 1 >= template.length) {
+                out.append(c)
+                i++
+                continue
+            }
+            val next = template[i + 1]
+            if (next == '{') {
+                val end = template.indexOf('}', i + 2)
+                if (end < 0) {
+                    out.append(template, i, template.length)
+                    break
+                }
+                val token = template.substring(i, end + 1)
+                val inner = template.substring(i + 2, end).trim()
+                val arithMatch = ARITHMETIC_EXPR.matchEntire(inner)
+                when {
+                    arithMatch != null -> {
+                        val op = arithMatch.groupValues[1][0]
+                        val operandText = arithMatch.groupValues[2]
+                        val operand = operandText.toBigDecimalOrNull()
+                        val base = match.groups[1]?.value?.trim()?.toBigDecimalOrNull()
+                        if (operand == null || base == null) {
+                            warnings += "arithmetic token '$token' skipped (group 1 '${match.groups[1]?.value}' is not numeric)"
+                            out.append(token)
+                        } else {
+                            val value = try {
+                                when (op) {
+                                    '+' -> base.add(operand)
+                                    '-' -> base.subtract(operand)
+                                    '*' -> base.multiply(operand)
+                                    '/' -> {
+                                        if (operand.compareTo(java.math.BigDecimal.ZERO) == 0) {
+                                            null
+                                        } else {
+                                            base.divide(operand, 10, java.math.RoundingMode.HALF_UP)
+                                        }
+                                    }
+                                    else -> null
+                                }?.stripTrailingZeros()?.toPlainString()
+                            } catch (e: ArithmeticException) {
+                                null
+                            } catch (e: NumberFormatException) {
+                                null
+                            }
+                            if (value == null) {
+                                warnings += "arithmetic token '$token' could not be evaluated (e.g. division by zero); kept as-is"
+                                out.append(token)
+                            } else {
+                                out.append(value)
+                            }
+                        }
+                    }
+                    inner.isNotEmpty() && inner.all { it.isDigit() } -> {
+                        val idx = inner.toIntOrNull()
+                        if (idx != null && idx in 0..groupCount) {
+                            out.append(match.groups[idx]?.value.orEmpty())
+                        } else {
+                            warnings += "group reference '$token' is out of range (groupCount=${groupCount}); kept as-is"
+                            out.append(token)
+                        }
+                    }
+                    else -> {
+                        warnings += "unrecognized replacement token '$token' kept as-is"
+                        out.append(token)
+                    }
+                }
+                i = end + 1
+            } else if (next.isDigit()) {
+                // $1..$99: greedy digits while the group index exists (Java Matcher parity).
+                var groupIdx = next - '0'
+                var j = i + 2
+                while (j < template.length && template[j].isDigit()) {
+                    val candidate = groupIdx * 10 + (template[j] - '0')
+                    if (candidate in 0..groupCount && candidate > 0) {
+                        groupIdx = candidate
+                        j++
+                    } else {
+                        break
+                    }
+                }
+                if (groupIdx in 0..groupCount) {
+                    out.append(match.groups[groupIdx]?.value.orEmpty())
+                } else {
+                    warnings += "group reference '$${groupIdx}' is out of range; kept as-is"
+                    out.append(template, i, j)
+                }
+                i = j
+            } else {
+                // Literal `$` (or `$x`) — lambda result is inserted literally.
+                out.append('$')
+                i++
+            }
         }
+        return out.toString() to warnings
     }
 
-    private val ARITHMETIC_TOKEN = Regex("""\$\{([+-])(\d+)\}""")
+    private val ARITHMETIC_EXPR = Regex("""^([+\-*/])(\d+(?:\.\d+)?)$""")
 }

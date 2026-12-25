@@ -77,6 +77,31 @@ object SelectionCardGeometry {
         lineBottom + stemLengthPx + dotRadiusPx
     }
 
+    /**
+     * Text probe point pushed inside the handle's line (never exactly on
+     * `lineTop`/`lineBottom`, where caret hit-testing lands on the neighbouring
+     * line): start probes at 40% into line 1, end probes at 60% into last line.
+     * Degenerate zero-height bounds fall back to [fallbackLineHeightPx].
+     */
+    fun handleProbeY(
+        lineTop: Float,
+        lineBottom: Float,
+        isStartHandle: Boolean,
+        fallbackLineHeightPx: Float = 24f,
+    ): Float {
+        val h = (lineBottom - lineTop).takeIf { it.isFinite() && it > 0f }
+            ?: fallbackLineHeightPx.coerceAtLeast(1f)
+        val effectiveBottom = if (lineBottom - lineTop > 0f) lineBottom else lineTop + h
+        return if (isStartHandle) lineTop + h * 0.4f else effectiveBottom - h * 0.4f
+    }
+
+    /** Clamp [value] into `[minValue, maxValue]` allowing infinite outer bounds. */
+    fun clampAxis(value: Float, minValue: Float, maxValue: Float): Float {
+        val lo = if (minValue.isFinite()) minValue else -Float.MAX_VALUE
+        val hi = if (maxValue.isFinite()) maxValue else Float.MAX_VALUE
+        return value.coerceIn(lo, maxOf(lo, hi))
+    }
+
     /** Bubble that prefers sitting above the anchor (footnote preview, Reeden style). */
     fun placeBubbleAbove(
         anchorLeft: Float,

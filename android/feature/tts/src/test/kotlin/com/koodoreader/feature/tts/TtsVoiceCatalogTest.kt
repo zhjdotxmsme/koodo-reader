@@ -134,4 +134,67 @@ class TtsVoiceCatalogTest {
         val withUnd = listOf(TtsVoiceOption("broken", "", "e"), TtsVoiceOption("zh-female-soft", "zh-CN", "e"))
         assertEquals("zh-female-soft", pickVoice(withUnd, TtsConfig())?.name)
     }
+
+    @Test
+    fun `simplified and traditional Chinese voices never mix when both exist`() {
+        val voices = listOf(
+            TtsVoiceOption("zh-tw-standard", "zh-TW"),
+            TtsVoiceOption("zh-hk-standard", "zh-HK"),
+            TtsVoiceOption("zh-cn-standard", "zh-CN"),
+            TtsVoiceOption("zh-hans-script", "zh-Hans"),
+            TtsVoiceOption("zh-hant-script", "zh-Hant"),
+        )
+        assertEquals("zh-cn-standard", pickVoice(voices, TtsConfig(voiceLocale = "zh-CN"))?.name)
+        assertEquals("zh-hans-script", pickVoice(voices, TtsConfig(voiceLocale = "zh_Hans"))?.name)
+        assertEquals("zh-hans-script", pickVoice(voices, TtsConfig(voiceLocale = "zh-hans"))?.name)
+        assertEquals("zh-tw-standard", pickVoice(voices, TtsConfig(voiceLocale = "zh-TW"))?.name)
+        assertEquals("zh-hk-standard", pickVoice(voices, TtsConfig(voiceLocale = "zh_HK"))?.name)
+        assertEquals("zh-hant-script", pickVoice(voices, TtsConfig(voiceLocale = "zh-Hant"))?.name)
+        assertEquals("zh-tw-standard", pickVoice(voices, TtsConfig(voiceLocale = "zh-Hant-TW"))?.name)
+        // Bare zh defaults to a simplified match before traditional.
+        assertEquals("zh-cn-standard", pickVoice(voices, TtsConfig(voiceLocale = "zh"))?.name)
+    }
+
+    @Test
+    fun `simplified preference excludes traditional candidates even without exact match`() {
+        val simplifiedOnly = listOf(
+            TtsVoiceOption("zh-tw", "zh-TW"),
+            TtsVoiceOption("zh-hk", "zh-HK"),
+            TtsVoiceOption("zh-hant", "zh-Hant"),
+            TtsVoiceOption("zh-hans-cn", "zh-Hans-CN"),
+        )
+        assertEquals("zh-hans-cn", pickVoice(simplifiedOnly, TtsConfig(voiceLocale = "zh-CN"))?.name)
+
+        val traditionalOnly = listOf(
+            TtsVoiceOption("zh-cn", "zh-CN"),
+            TtsVoiceOption("zh-sg", "zh-SG"),
+            TtsVoiceOption("zh-hant-hk", "zh-Hant-HK"),
+        )
+        assertEquals("zh-hant-hk", pickVoice(traditionalOnly, TtsConfig(voiceLocale = "zh-TW"))?.name)
+        assertEquals("zh-hant-hk", pickVoice(traditionalOnly, TtsConfig(voiceLocale = "zh-Hant"))?.name)
+    }
+
+    @Test
+    fun `network voices only win locale ties when no offline voice exists`() {
+        val voices = listOf(
+            TtsVoiceOption("en-us-net", "en-US", isNetworkRequired = true),
+            TtsVoiceOption("en-us-local", "en-US", isNetworkRequired = false),
+            TtsVoiceOption("zh-cn-net", "zh-CN", isNetworkRequired = true),
+            TtsVoiceOption("zh-cn-local", "zh-CN", isNetworkRequired = false),
+        )
+        assertEquals("en-us-local", pickVoice(voices, TtsConfig(voiceLocale = "en-US"))?.name)
+        assertEquals("zh-cn-local", pickVoice(voices, TtsConfig(voiceLocale = "zh-CN"))?.name)
+
+        val onlyNetwork = listOf(
+            TtsVoiceOption("en-us-net", "en-US", isNetworkRequired = true),
+        )
+        assertEquals("en-us-net", pickVoice(onlyNetwork, TtsConfig(voiceLocale = "en-US"))?.name)
+        // Explicit name selection still wins over offline preference.
+        assertEquals(
+            "en-us-net",
+            pickVoice(voices, TtsConfig(voiceName = "en-us-net", voiceLocale = "en-US"))?.name,
+        )
+        // TtsVoiceOption keeps source compatibility without isNetworkRequired.
+        assertFalse(TtsVoiceOption("v", "en-US").isNetworkRequired)
+    }
 }

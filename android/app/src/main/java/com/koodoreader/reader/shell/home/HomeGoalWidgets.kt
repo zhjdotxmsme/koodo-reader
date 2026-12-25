@@ -140,6 +140,13 @@ internal fun ReportBannerWidget(onOpenReport: () -> Unit, onDismissBanner: () ->
 
 // ── TODAY_GOAL ────────────────────────────────────────────────────────────────
 
+/**
+ * Ring sweep fraction for the daily time goal. Without a configured time goal
+ * there is no denominator, so draw an empty ring (never a fake 10-minute arc).
+ */
+internal fun homeGoalRingFraction(dailyMinutesGoal: Int = 0, computedFraction: Float = 0f): Float =
+    if (dailyMinutesGoal > 0) computedFraction.coerceIn(0f, 1f) else 0f
+
 @Composable
 internal fun TodayGoalWidget(data: HomeData, actions: HomeActions) {
     val context = LocalContext.current
@@ -151,11 +158,7 @@ internal fun TodayGoalWidget(data: HomeData, actions: HomeActions) {
         todayWords = todayWords,
         finishedBooksThisYear = data.finishedThisYear.size,
     )
-    val fraction = if (data.goals.dailyMinutes > 0) {
-        gp.time.fraction
-    } else {
-        (todaySec.toFloat() / (10f * 60f)).coerceIn(0f, 1f)
-    }
+    val fraction = homeGoalRingFraction(data.goals.dailyMinutes, gp.time.fraction)
     val shareTitle = t("Today's Goal")
     val shareProgressLabel = t("Today's reading progress")
     val shareWordsLabel = t("Daily words goal")

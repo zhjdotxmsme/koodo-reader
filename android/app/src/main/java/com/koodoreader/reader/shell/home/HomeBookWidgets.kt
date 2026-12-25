@@ -177,22 +177,22 @@ internal fun CurrentlyReadingWidget(data: HomeData, actions: HomeActions) {
                                 is HomeRemainingEstimate.Label.HoursMinutes -> {
                                     val raw = t("Remaining hours minutes")
                                     if (raw.contains("{h}") && raw.contains("{m}")) {
-                                        raw.replace("{h}", remainingLabel.hours.toString())
+                                        raw.replace("{h}", "~${remainingLabel.hours}")
                                             .replace("{m}", remainingLabel.minutes.toString())
                                     } else {
                                         val hm = t("{h} hr {m} min")
                                             .replace("{h}", remainingLabel.hours.toString())
                                             .replace("{m}", remainingLabel.minutes.toString())
-                                        t("Remaining {time}").replace("{time}", hm)
+                                        t("Remaining {time}").replace("{time}", "~$hm")
                                     }
                                 }
                                 is HomeRemainingEstimate.Label.MinutesOnly -> {
                                     val raw = t("Remaining minutes")
                                     if (raw.contains("{m}")) {
-                                        raw.replace("{m}", remainingLabel.minutes.toString())
+                                        raw.replace("{m}", "~${remainingLabel.minutes}")
                                     } else {
                                         val mOnly = t("{m} min").replace("{m}", remainingLabel.minutes.toString())
-                                        t("Remaining {time}").replace("{time}", mOnly)
+                                        t("Remaining {time}").replace("{time}", "~$mOnly")
                                     }
                                 }
                                 HomeRemainingEstimate.Label.ReadPercentFallback ->
