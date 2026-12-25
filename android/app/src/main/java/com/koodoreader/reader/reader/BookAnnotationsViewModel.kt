@@ -82,12 +82,7 @@ class BookAnnotationsViewModel(
     }
 
     private companion object {
-        val keySeq = java.util.concurrent.atomic.AtomicLong(0L)
-
-        /** Strictly increasing numeric string keys so same-millisecond inserts never REPLACE each other. */
-        fun nextRowKey(): String {
-            val base = System.currentTimeMillis() * 1000L
-            return keySeq.getAndUpdate { prev -> maxOf(prev + 1L, base) }.toString()
-        }
+        /** Delegates to shared MonotonicKeyGen (millisecond-epoch, never 0, strictly increasing). */
+        fun nextRowKey(): String = MonotonicKeyGen.next()
     }
 }

@@ -221,6 +221,9 @@ data class TtsControlUiState(
          *   ? this.state.isPaused ? t("Resume") : t("Pause")
          *   : t("Play")
          * ```
+         * Android uses the dedicated "Resume playback" key instead of "Resume":
+         * zh-CN's "Resume" ("继续计时") is written for the reading-timer context and
+         * would read wrong on the TTS panel.
          */
         fun of(
             snapshot: TtsPlaybackSnapshot,
@@ -233,7 +236,7 @@ data class TtsControlUiState(
                 snapshot.state == TtsPlaybackState.STOPPED
             val labelKey = when {
                 snapshot.state == TtsPlaybackState.PLAYING || snapshot.state == TtsPlaybackState.PREPARING -> "Pause"
-                paused -> "Resume"
+                paused -> "Resume playback"
                 else -> "Play"
             }
             val primary = when {

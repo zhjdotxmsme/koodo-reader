@@ -177,4 +177,30 @@ class HomePrivacyAndTimerFixTest {
         assertEquals(720L, HomeLogic.secondsByDay(countedSessions, countedManual)[ep])
         assertEquals(1_500L, HomeLogic.wordsByDay(countedSessions, countedManual)[ep])
     }
+
+    @Test
+    fun `finished-this-month cards exclude private books even when shelf shows them`() {
+        // Regression 2026-12-25 (device): with 显示私密书籍 on and gate unlocked, the
+        // "Finished this month" card leaked a private book; stats-facing lists must
+        // reuse the hiddenStatsBookKeys hard exclusion like sessions/manual/badges.
+        val visible = listOf(
+            BookEntity(key = "normal", name = "Normal"),
+            BookEntity(key = "priv", name = "Private", isPrivate = true),
+        )
+        val hidden = setOf("priv", "gone")
+        val statsBooks = HomeLogic.statsVisibleBooks(visible, hidden)
+        assertEquals(listOf("normal"), statsBooks.map { it.key })
+
+        val zone = TimeZone.getDefault()
+        val cal = Calendar.getInstance(zone).apply { clear(); set(2026, 11, 25, 10, 0, 0) }
+        val finishedAt = mapOf("normal" to cal.timeInMillis, "priv" to cal.timeInMillis)
+        val day = IsoDay.parse("2026-12-25").epochDay
+        val finishedThisMonth = HomeLogic.finishedBooksInPeriod(
+            books = statsBooks,
+            finishedAtByKey = finishedAt,
+            startDay = day,
+            endDay = day,
+        )
+        assertEquals(listOf("normal"), finishedThisMonth.map { it.key })
+    }
 }

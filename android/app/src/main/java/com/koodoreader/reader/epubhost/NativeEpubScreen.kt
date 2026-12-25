@@ -5380,13 +5380,9 @@ private fun lineSpanTintsForPage(
         com.koodoreader.reader.reader.NativeNoteHighlights.lineSpanTintsFor(bookNotes, layout, page, isDarkPage)
     }
 
-private val localAnnotationKeySeq = java.util.concurrent.atomic.AtomicLong(0L)
-
-/** Strictly increasing numeric string key per process so same-ms inserts never REPLACE each other. */
-private fun nextLocalAnnotationKey(): String {
-    val base = System.currentTimeMillis() * 1000L
-    return localAnnotationKeySeq.getAndUpdate { prev -> maxOf(prev + 1L, base) }.toString()
-}
+/** Strictly increasing millisecond-epoch key shared with other annotation writers. */
+private fun nextLocalAnnotationKey(): String =
+    com.koodoreader.reader.reader.MonotonicKeyGen.next()
 
 private fun DrawScope.drawLayoutLine(
     line: LayoutLine,

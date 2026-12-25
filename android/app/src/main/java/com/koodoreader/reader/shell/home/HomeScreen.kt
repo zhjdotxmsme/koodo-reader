@@ -155,6 +155,10 @@ fun ReedenHomeScreen(
         hiddenStatsBookKeys, resumeTick, minSessionSeconds,
     ) {
         val updatedAtMillis = shelfBooks.associate { b -> b.key to (progressPrefs.updatedAtOf(b.key) ?: 0L) }
+        // 统计聚合口径：即使私密书因「显示私密书籍 + 已解锁」暂时出现在 shelfBooks 里，
+        // 「本年/本月读完」这类统计型卡片也必须沿用 hiddenStatsBookKeys 硬排除，
+        // 与 sessions/manualEntries/badges 的口径保持一致（145 行注释的契约）。
+        val statsBooks = HomeLogic.statsVisibleBooks(shelfBooks, hiddenStatsBookKeys)
         val countedSessions = filterHomeStatsSessions(sessions, hiddenStatsBookKeys, minSessionSeconds.toLong())
         val countedManual = filterHomeStatsManual(manualEntries, hiddenStatsBookKeys)
         val secondsByDay = HomeLogic.secondsByDay(countedSessions, countedManual)
@@ -197,13 +201,13 @@ fun ReedenHomeScreen(
                 ),
             ),
             finishedThisYear = HomeLogic.finishedBooksInPeriod(
-                books = shelfBooks,
+                books = statsBooks,
                 finishedAtByKey = finishedAtMap,
                 startDay = yearRange.first,
                 endDay = yearRange.second,
             ),
             finishedThisMonth = HomeLogic.finishedBooksInPeriod(
-                books = shelfBooks,
+                books = statsBooks,
                 finishedAtByKey = finishedAtMap,
                 startDay = monthRange.first,
                 endDay = monthRange.second,

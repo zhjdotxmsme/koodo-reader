@@ -112,6 +112,18 @@ object HomeLogic {
     }
 
     /**
+     * Statistics-visible subset of the shelf list: drops every key in
+     * [hiddenStatsBookKeys] (private + trashed). "Finished this year/month"
+     * cards feed from this so the stats-facing aggregates keep excluding
+     * private books even while they are temporarily visible on the shelf
+     * (显示私密书籍 + unlocked), matching the sessions/manual/badges scope.
+     */
+    fun statsVisibleBooks(
+        shelfBooks: List<BookEntity>,
+        hiddenStatsBookKeys: Set<String>,
+    ): List<BookEntity> = shelfBooks.filterNot { it.key in hiddenStatsBookKeys }
+
+    /**
      * Books finished during [startDay]..[endDay] (inclusive local civil epochDays).
      * A book counts iff its completion timestamp in [finishedAtByKey] falls inside
      * [localDayStartMillis(startDay), localDayStartMillis(endDay + 1)).

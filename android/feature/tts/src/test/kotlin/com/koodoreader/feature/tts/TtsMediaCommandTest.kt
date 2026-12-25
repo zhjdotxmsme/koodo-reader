@@ -137,7 +137,8 @@ class TtsMediaCommandTest {
         assertEquals(TtsPitch.DEFAULT, playing.pitch, 0.0001f)
 
         val paused = TtsControlUiState.of(playingSnapshot.copy(state = TtsPlaybackState.PAUSED), config)
-        assertEquals("Resume", paused.primaryLabelKey)
+        // 专用 key："Resume" 的中文值是计时器语境的「继续计时」，TTS 面板必须是播放语境。
+        assertEquals("Resume playback", paused.primaryLabelKey)
         assertEquals(TtsMediaCommand.PLAY, paused.primaryCommand)
 
         val errored = TtsControlUiState.of(
